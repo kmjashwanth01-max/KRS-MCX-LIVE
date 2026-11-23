@@ -26,7 +26,8 @@ import com.example.ui.theme.*
 /**
  * Separate Table 1: Physical Bullion Spot Rates
  * Features Yellow Header (PHYSICAL BULLION | BUY | SELL | H|L) on Grey surface,
- * while BUY and SELL rate boxes dynamically change between Green and Red according to live price ticks.
+ * always displaying the latest / last-updated Gold 999 (10g) and Silver 1kg prices
+ * including after 12:00 AM IST and during market closures without showing "Market Closed".
  */
 @Composable
 fun PhysicalBullionTableView(
@@ -38,39 +39,22 @@ fun PhysicalBullionTableView(
     modifier: Modifier = Modifier
 ) {
     val isDark = LocalIsDarkTheme.current
-    val tableBorderColor = if (!isPhysicalBullionOpen) {
-        Color(0xFFFF5252).copy(alpha = 0.75f)
-    } else if (isDark) {
+    val tableBorderColor = if (isDark) {
         BullionYellow.copy(alpha = 0.65f)
     } else {
         Color(0xFFD97706)
     }
-    val headerBgColor = if (!isPhysicalBullionOpen) {
-        if (isDark) Color(0xFF7F1D1D) else Color(0xFFDC2626)
-    } else if (isDark) {
+    val headerBgColor = if (isDark) {
         BullionYellow
     } else {
         Color(0xFFFACC15)
     }
-    val headerTextColor = if (!isPhysicalBullionOpen) Color.White else Color(0xFF111827)
-    val bodyBgColor = if (!isPhysicalBullionOpen) {
-        if (isDark) Color(0xFF241010) else Color(0xFFFEF2F2)
-    } else if (isDark) {
+    val headerTextColor = Color(0xFF111827)
+    val bodyBgColor = if (isDark) {
         TitaniumDarkSurface
     } else {
         Color(0xFFE5E7EB)
     }
-
-    val closedPulseTransition = rememberInfiniteTransition(label = "physicalClosedPulse")
-    val closedDotAlpha by closedPulseTransition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(550, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "closedDotAlpha"
-    )
 
     Column(
         modifier = modifier
@@ -80,7 +64,7 @@ fun PhysicalBullionTableView(
             .background(bodyBgColor)
             .testTag("physical_bullion_table_view")
     ) {
-        // Table Header Row (Yellow when Open, Red when Closed)
+        // Table Header Row (Always Yellow with BUY | SELL | H|L)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -96,56 +80,30 @@ fun PhysicalBullionTableView(
                 letterSpacing = 0.5.sp,
                 modifier = Modifier.weight(1.3f)
             )
-            if (isPhysicalBullionOpen) {
-                Text(
-                    text = "BUY",
-                    color = headerTextColor,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.weight(1.1f)
-                )
-                Text(
-                    text = "SELL",
-                    color = headerTextColor,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.weight(1.1f)
-                )
-                Text(
-                    text = "H|L",
-                    color = headerTextColor,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    textAlign = TextAlign.End,
-                    modifier = Modifier.weight(0.9f)
-                )
-            } else {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.End,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xFF450A0A))
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFFFF5252).copy(alpha = closedDotAlpha))
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = "MARKET CLOSED",
-                        color = Color(0xFFFFC5C5),
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 0.4.sp
-                    )
-                }
-            }
+            Text(
+                text = "BUY",
+                color = headerTextColor,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.ExtraBold,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.weight(1.1f)
+            )
+            Text(
+                text = "SELL",
+                color = headerTextColor,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.ExtraBold,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.weight(1.1f)
+            )
+            Text(
+                text = "H|L",
+                color = headerTextColor,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.ExtraBold,
+                textAlign = TextAlign.End,
+                modifier = Modifier.weight(0.9f)
+            )
         }
 
         Box(
@@ -155,73 +113,30 @@ fun PhysicalBullionTableView(
                 .background(tableBorderColor)
         )
 
-        if (!isPhysicalBullionOpen) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 18.dp)
-                    .testTag("physical_bullion_closed_notice"),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(9.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFFFF5252).copy(alpha = closedDotAlpha))
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "PHYSICAL BULLION IS CLOSED",
-                        color = if (isDark) Color(0xFFFF8A80) else Color(0xFFB91C1C),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 0.5.sp
-                    )
-                }
-                Text(
-                    text = "Gold 999 (10g) & Silver 1kg rates are closed at 12:00 AM IST and hidden until the market reopens.",
-                    color = if (isDark) Color(0xFFFFD6D6) else Color(0xFF7F1D1D),
-                    fontSize = 11.5.sp,
-                    textAlign = TextAlign.Center,
-                    lineHeight = 16.sp
-                )
-                val reopenDisplay = marketSessionDetail.ifBlank { "Reopens at 09:00 AM IST" }
-                Text(
-                    text = listOf(reopenDisplay, liveIstClock)
-                        .filter { it.isNotBlank() }
-                        .joinToString(" • "),
-                    color = if (isDark) Color(0xFFFFAB91) else Color(0xFF991B1B),
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center
-                )
-            }
-        } else {
-            // Row 1: GOLD 999
-            PhysicalBullionRowItem(
-                name = "GOLD 999 (₹)",
-                unitLabel = "10g RTGS",
-                contract = physicalGold,
-                nameColor = if (isDark) BullionYellow else Color(0xFFB45309)
-            )
+        // Row 1: GOLD 999 (Always shows latest / last-updated rate)
+        PhysicalBullionRowItem(
+            name = "GOLD 999 (₹)",
+            unitLabel = "10g RTGS",
+            contract = physicalGold,
+            isLiveSession = isPhysicalBullionOpen,
+            nameColor = if (isDark) BullionYellow else Color(0xFFB45309)
+        )
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(tableBorderColor)
-            )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(tableBorderColor)
+        )
 
-            // Row 2: SILVER 1KG
-            PhysicalBullionRowItem(
-                name = "SILVER 1KG (₹)",
-                unitLabel = "1kg Bar",
-                contract = physicalSilver,
-                nameColor = if (isDark) BullionYellow else Color(0xFF1E293B)
-            )
-        }
+        // Row 2: SILVER 1KG (Always shows latest / last-updated rate)
+        PhysicalBullionRowItem(
+            name = "SILVER 1KG (₹)",
+            unitLabel = "1kg Bar",
+            contract = physicalSilver,
+            isLiveSession = isPhysicalBullionOpen,
+            nameColor = if (isDark) BullionYellow else Color(0xFF1E293B)
+        )
     }
 }
 
@@ -230,16 +145,17 @@ private fun PhysicalBullionRowItem(
     name: String,
     unitLabel: String,
     contract: CommodityContract?,
+    isLiveSession: Boolean,
     nameColor: Color
 ) {
     val isDark = LocalIsDarkTheme.current
     val buyPrice = contract?.bidPrice ?: contract?.ltp ?: 0.0
-    val sellPrice = contract?.askPrice ?: (buyPrice + if (name.contains("GOLD")) 60.0 else 100.0)
-    val highPrice = contract?.high ?: (buyPrice + 400.0)
-    val lowPrice = contract?.low ?: (buyPrice - 400.0)
+    val sellPrice = contract?.askPrice ?: buyPrice
+    val highPrice = contract?.high ?: buyPrice
+    val lowPrice = contract?.low ?: buyPrice
 
     val infiniteTransition = rememberInfiniteTransition(label = "physRowPulse")
-    val pulseAlpha by infiniteTransition.animateFloat(
+    val animatedAlpha by infiniteTransition.animateFloat(
         initialValue = 0.35f,
         targetValue = 1.0f,
         animationSpec = infiniteRepeatable(
@@ -248,19 +164,20 @@ private fun PhysicalBullionRowItem(
         ),
         label = "pulseAlpha"
     )
+    val dotAlpha = if (isLiveSession) animatedAlpha else 0.9f
 
-    // Dynamic Green & Red according to live price tick direction
-    val buyIsUp = (contract?.bidTickDirection ?: PriceTickDirection.UP) == PriceTickDirection.UP
+    // Dynamic Green & Red according to live/last price tick direction
+    val buyIsUp = (contract?.bidTickDirection ?: PriceTickDirection.UP) != PriceTickDirection.DOWN
     val buyLightColor = if (buyIsUp) (if (isDark) MarketGreen else MarketGreenDark) else (if (isDark) MarketRed else MarketRedDark)
 
-    val sellIsUp = (contract?.askTickDirection ?: PriceTickDirection.UP) == PriceTickDirection.UP
+    val sellIsUp = (contract?.askTickDirection ?: PriceTickDirection.UP) != PriceTickDirection.DOWN
     val sellLightColor = if (sellIsUp) (if (isDark) MarketGreen else MarketGreenDark) else (if (isDark) MarketRed else MarketRedDark)
 
     val buyBgColor by animateColorAsState(
         targetValue = when (contract?.bidTickDirection) {
             PriceTickDirection.UP -> if (isDark) MarketGreen.copy(alpha = 0.35f) else Color(0xFFDCFCE7)
             PriceTickDirection.DOWN -> if (isDark) MarketRed.copy(alpha = 0.35f) else Color(0xFFFEE2E2)
-            else -> if (isDark) MarketGreen.copy(alpha = 0.35f) else Color(0xFFDCFCE7)
+            else -> if (isDark) MarketGreen.copy(alpha = 0.25f) else Color(0xFFDCFCE7)
         },
         animationSpec = tween(400),
         label = "buyFlash"
@@ -270,7 +187,7 @@ private fun PhysicalBullionRowItem(
         targetValue = when (contract?.askTickDirection) {
             PriceTickDirection.UP -> if (isDark) MarketGreen.copy(alpha = 0.35f) else Color(0xFFDCFCE7)
             PriceTickDirection.DOWN -> if (isDark) MarketRed.copy(alpha = 0.35f) else Color(0xFFFEE2E2)
-            else -> if (isDark) MarketRed.copy(alpha = 0.35f) else Color(0xFFFEE2E2)
+            else -> if (isDark) MarketGreen.copy(alpha = 0.25f) else Color(0xFFDCFCE7)
         },
         animationSpec = tween(400),
         label = "sellFlash"
@@ -323,7 +240,7 @@ private fun PhysicalBullionRowItem(
                     modifier = Modifier
                         .size(6.dp)
                         .clip(CircleShape)
-                        .background(buyLightColor.copy(alpha = pulseAlpha))
+                        .background(buyLightColor.copy(alpha = dotAlpha))
                 )
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
@@ -360,7 +277,7 @@ private fun PhysicalBullionRowItem(
                     modifier = Modifier
                         .size(6.dp)
                         .clip(CircleShape)
-                        .background(sellLightColor.copy(alpha = pulseAlpha))
+                        .background(sellLightColor.copy(alpha = dotAlpha))
                 )
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(

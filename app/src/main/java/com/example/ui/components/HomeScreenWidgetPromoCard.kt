@@ -65,7 +65,15 @@ fun HomeScreenWidgetPromoCard(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val reopenNote = marketSessionDetail.ifBlank { "Reopens 09:00 AM IST" }
+    val widgetMarketStatus = com.example.data.McxRatesRepository.getWidgetMarketStatusInfo(
+        serverExplicitlyClosed = !isMarketOpen && com.example.data.McxRatesRepository.isMcxMarketOpenForCalendar(
+            com.example.data.McxRatesRepository.getIstCalendar()
+        )
+    )
+    val badgeBg = if (isMarketOpen) Color(0xFF0E3B22) else Color(0xFF450A0A)
+    val badgeBorder = if (isMarketOpen) MarketGreen.copy(alpha = 0.65f) else Color(0xFFFF5252).copy(alpha = 0.65f)
+    val badgeTextColor = if (isMarketOpen) MarketGreen else Color(0xFFFF5252)
+    val scheduleText = widgetMarketStatus.nextTransitionShort
 
     Card(
         shape = RoundedCornerShape(16.dp),
@@ -121,11 +129,12 @@ fun HomeScreenWidgetPromoCard(
 
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = if (isMarketOpen) MarketGreenGlow else Color(0xFF450A0A)
+                    color = badgeBg,
+                    border = androidx.compose.foundation.BorderStroke(0.8.dp, badgeBorder)
                 ) {
                     Text(
-                        text = if (isMarketOpen) "1s SYNC" else "CLOSED",
-                        color = if (isMarketOpen) MarketGreen else Color(0xFFFF8A80),
+                        text = if (isMarketOpen) "● OPEN" else "● CLOSED",
+                        color = badgeTextColor,
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
@@ -159,35 +168,48 @@ fun HomeScreenWidgetPromoCard(
                                     .clip(RoundedCornerShape(4.dp))
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "K.R.S. Live Widget",
-                                color = TextWhitePrimary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Column {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = "K.R.S. Live MCX",
+                                        color = TextWhitePrimary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(5.dp),
+                                        color = badgeBg,
+                                        border = androidx.compose.foundation.BorderStroke(0.7.dp, badgeBorder)
+                                    ) {
+                                        Text(
+                                            text = if (isMarketOpen) "● OPEN" else "● CLOSED",
+                                            color = badgeTextColor,
+                                            fontSize = 7.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "$scheduleText${if (liveIstClock.isNotBlank()) " • $liveIstClock" else ""}",
+                                    color = if (isMarketOpen) Color(0xFF69F0AE) else Color(0xFFFF8A80),
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
-                        Text(
-                            text = if (isMarketOpen) {
-                                "🟢 Live 1s${if (liveIstClock.isNotBlank()) " • $liveIstClock" else ""}"
-                            } else {
-                                "🔴 Closed • $reopenNote"
-                            },
-                            color = if (isMarketOpen) MarketGreen else Color(0xFFFF8A80),
-                            fontSize = 8.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
                     }
 
                     Spacer(modifier = Modifier.height(6.dp))
 
-                    // Row 1: Physical Bullion Spot
+                    // Row 1: Physical Bullion Spot (always displays latest updated price)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        val physOpen = isMarketOpen && isPhysicalBullionOpen
                         val goldTick = goldContract?.bidTickDirection
-                        val goldColor = if (physOpen) tickColor(goldTick) else Color(0xFFFF5252)
+                        val goldColor = tickColor(goldTick)
                         // Rate 1: Gold 999
                         Column(
                             modifier = Modifier
@@ -198,20 +220,20 @@ fun HomeScreenWidgetPromoCard(
                         ) {
                             Text("GOLD 999 (10g)", color = GoldLight, fontSize = 8.5.sp, fontWeight = FontWeight.Bold)
                             Text(
-                                text = if (physOpen) "₹${String.format("%,.0f", goldContract?.ltp ?: 146040.0)}" else "CLOSED",
+                                text = "₹${String.format("%,.0f", goldContract?.ltp ?: 126650.0)}",
                                 color = goldColor,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )
                             Text(
-                                text = if (physOpen) "Physical ${tickArrow(goldTick)}" else reopenNote,
-                                color = if (physOpen) goldColor.copy(alpha = 0.85f) else Color(0xFFFF8A80),
+                                text = if (isMarketOpen) "Physical ${tickArrow(goldTick)}" else "Last Updated",
+                                color = if (isMarketOpen) goldColor.copy(alpha = 0.85f) else Color(0xFFB0B8C4),
                                 fontSize = 7.5.sp
                             )
                         }
 
                         val silverTick = silverContract?.bidTickDirection
-                        val silverColor = if (physOpen) tickColor(silverTick) else Color(0xFFFF5252)
+                        val silverColor = tickColor(silverTick)
                         // Rate 2: Silver 1kg
                         Column(
                             modifier = Modifier
@@ -222,14 +244,14 @@ fun HomeScreenWidgetPromoCard(
                         ) {
                             Text("SILVER 1KG", color = Color(0xFFE0E0E0), fontSize = 8.5.sp, fontWeight = FontWeight.Bold)
                             Text(
-                                text = if (physOpen) "₹${String.format("%,.0f", silverContract?.ltp ?: 189240.0)}" else "CLOSED",
+                                text = "₹${String.format("%,.0f", silverContract?.ltp ?: 153611.0)}",
                                 color = silverColor,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )
                             Text(
-                                text = if (physOpen) "Physical ${tickArrow(silverTick)}" else reopenNote,
-                                color = if (physOpen) silverColor.copy(alpha = 0.85f) else Color(0xFFFF8A80),
+                                text = if (isMarketOpen) "Physical ${tickArrow(silverTick)}" else "Last Updated",
+                                color = if (isMarketOpen) silverColor.copy(alpha = 0.85f) else Color(0xFFB0B8C4),
                                 fontSize = 7.5.sp
                             )
                         }
@@ -237,13 +259,13 @@ fun HomeScreenWidgetPromoCard(
 
                     Spacer(modifier = Modifier.height(4.dp))
 
-                    // Row 2: International Spot Cent Rates (hidden when market closes at 12 AM)
+                    // Row 2: International Spot Cent Rates (always displays latest updated price)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         val spotGoldTick = spotGoldContract?.bidTickDirection
-                        val spotGoldColor = if (isMarketOpen) tickColor(spotGoldTick) else Color(0xFFFF5252)
+                        val spotGoldColor = tickColor(spotGoldTick)
                         // Rate 3: Gold Cent ($)
                         Column(
                             modifier = Modifier
@@ -254,20 +276,20 @@ fun HomeScreenWidgetPromoCard(
                         ) {
                             Text("GOLD CENT ($)", color = GoldLight, fontSize = 8.5.sp, fontWeight = FontWeight.Bold)
                             Text(
-                                text = if (isMarketOpen) "$${String.format("%.2f", spotGoldContract?.ltp ?: 4070.77)}" else "CLOSED",
+                                text = "$${String.format("%.2f", spotGoldContract?.ltp ?: 3537.83)}",
                                 color = spotGoldColor,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )
                             Text(
-                                text = if (isMarketOpen) "Spot Cent/Oz ${tickArrow(spotGoldTick)}" else reopenNote,
-                                color = spotGoldColor.copy(alpha = 0.85f),
+                                text = if (isMarketOpen) "Spot Cent/Oz ${tickArrow(spotGoldTick)}" else "Spot • Last Rate",
+                                color = if (isMarketOpen) spotGoldColor.copy(alpha = 0.85f) else Color(0xFFB0B8C4),
                                 fontSize = 7.5.sp
                             )
                         }
 
                         val spotSilverTick = spotSilverContract?.bidTickDirection
-                        val spotSilverColor = if (isMarketOpen) tickColor(spotSilverTick) else Color(0xFFFF5252)
+                        val spotSilverColor = tickColor(spotSilverTick)
                         // Rate 4: Silver Cent ($)
                         Column(
                             modifier = Modifier
@@ -278,14 +300,14 @@ fun HomeScreenWidgetPromoCard(
                         ) {
                             Text("SILVER CENT ($)", color = Color(0xFFE0E0E0), fontSize = 8.5.sp, fontWeight = FontWeight.Bold)
                             Text(
-                                text = if (isMarketOpen) "$${String.format("%.2f", spotSilverContract?.ltp ?: 52.01)}" else "CLOSED",
+                                text = "$${String.format("%.2f", spotSilverContract?.ltp ?: 41.22)}",
                                 color = spotSilverColor,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )
                             Text(
-                                text = if (isMarketOpen) "Spot Cent/Oz ${tickArrow(spotSilverTick)}" else reopenNote,
-                                color = spotSilverColor.copy(alpha = 0.85f),
+                                text = if (isMarketOpen) "Spot Cent/Oz ${tickArrow(spotSilverTick)}" else "Spot • Last Rate",
+                                color = if (isMarketOpen) spotSilverColor.copy(alpha = 0.85f) else Color(0xFFB0B8C4),
                                 fontSize = 7.5.sp
                             )
                         }
@@ -406,34 +428,47 @@ fun HomeScreenWidgetPromoCard(
                                     .clip(RoundedCornerShape(4.dp))
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "K.R.S. Silver Live",
-                                color = Color(0xFFE2E8F0),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Column {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = "K.R.S. Silver Live",
+                                        color = Color(0xFFE2E8F0),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(5.dp),
+                                        color = badgeBg,
+                                        border = androidx.compose.foundation.BorderStroke(0.7.dp, badgeBorder)
+                                    ) {
+                                        Text(
+                                            text = if (isMarketOpen) "● OPEN" else "● CLOSED",
+                                            color = badgeTextColor,
+                                            fontSize = 7.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "$scheduleText${if (liveIstClock.isNotBlank()) " • $liveIstClock" else ""}",
+                                    color = if (isMarketOpen) Color(0xFF69F0AE) else Color(0xFFFF8A80),
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
-                        Text(
-                            text = if (isMarketOpen) {
-                                "🟢 Live 1s${if (liveIstClock.isNotBlank()) " • $liveIstClock" else ""}"
-                            } else {
-                                "🔴 Closed • $reopenNote"
-                            },
-                            color = if (isMarketOpen) MarketGreen else Color(0xFFFF8A80),
-                            fontSize = 8.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
                     }
 
                     Spacer(modifier = Modifier.height(6.dp))
 
-                    val physOpenSilver = isMarketOpen && isPhysicalBullionOpen
                     val mcxSilverTick = mcxSilverContract?.bidTickDirection
-                    val mcxSilverColor = if (isMarketOpen) tickColor(mcxSilverTick) else Color(0xFFFF5252)
+                    val mcxSilverColor = tickColor(mcxSilverTick)
                     val physSilverTick = silverContract?.bidTickDirection
-                    val physSilverColor = if (physOpenSilver) tickColor(physSilverTick) else Color(0xFFFF5252)
+                    val physSilverColor = tickColor(physSilverTick)
                     val silverCentTick = spotSilverContract?.bidTickDirection
-                    val silverCentColor = if (isMarketOpen) tickColor(silverCentTick) else Color(0xFFFF5252)
+                    val silverCentColor = tickColor(silverCentTick)
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -453,18 +488,14 @@ fun HomeScreenWidgetPromoCard(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = if (isMarketOpen) "₹${String.format("%,.0f", mcxSilverContract?.ltp ?: 185139.0)}" else "CLOSED",
+                                text = "₹${String.format("%,.0f", mcxSilverContract?.ltp ?: 147813.0)}",
                                 color = mcxSilverColor,
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )
                             Text(
-                                text = if (isMarketOpen) {
-                                    "${tickArrow(mcxSilverTick)} B:₹${String.format("%,.0f", mcxSilverContract?.bidPrice ?: 185085.0)} • A:₹${String.format("%,.0f", mcxSilverContract?.askPrice ?: 185139.0)}"
-                                } else {
-                                    reopenNote
-                                },
-                                color = mcxSilverColor.copy(alpha = 0.85f),
+                                text = "${if (isMarketOpen) "${tickArrow(mcxSilverTick)} " else ""}B:₹${String.format("%,.0f", mcxSilverContract?.bidPrice ?: 148900.0)} • A:₹${String.format("%,.0f", mcxSilverContract?.askPrice ?: 148911.0)}",
+                                color = if (isMarketOpen) mcxSilverColor.copy(alpha = 0.85f) else Color(0xFF94A3B8),
                                 fontSize = 7.5.sp
                             )
                         }
@@ -483,14 +514,14 @@ fun HomeScreenWidgetPromoCard(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = if (physOpenSilver) "₹${String.format("%,.0f", silverContract?.ltp ?: 189440.0)}" else "CLOSED",
+                                text = "₹${String.format("%,.0f", silverContract?.ltp ?: 153611.0)}",
                                 color = physSilverColor,
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )
                             Text(
-                                text = if (physOpenSilver) "Physical 1kg ${tickArrow(physSilverTick)}" else reopenNote,
-                                color = if (physOpenSilver) physSilverColor.copy(alpha = 0.85f) else Color(0xFFFF8A80),
+                                text = if (isMarketOpen) "Physical 1kg ${tickArrow(physSilverTick)}" else "Last Updated",
+                                color = if (isMarketOpen) physSilverColor.copy(alpha = 0.85f) else Color(0xFF94A3B8),
                                 fontSize = 7.5.sp
                             )
                         }
@@ -516,14 +547,14 @@ fun HomeScreenWidgetPromoCard(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = if (isMarketOpen) "Spot Cent/Oz 1s ${tickArrow(silverCentTick)}" else reopenNote,
-                                color = silverCentColor.copy(alpha = 0.85f),
+                                text = if (isMarketOpen) "Spot Cent/Oz 1s ${tickArrow(silverCentTick)}" else "Spot Cent/Oz • Last Rate",
+                                color = if (isMarketOpen) silverCentColor.copy(alpha = 0.85f) else Color(0xFF94A3B8),
                                 fontSize = 8.5.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }
                         Text(
-                            text = if (isMarketOpen) "$${String.format("%.2f", spotSilverContract?.ltp ?: 52.01)}" else "CLOSED",
+                            text = "$${String.format("%.2f", spotSilverContract?.ltp ?: 41.22)}",
                             color = silverCentColor,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.ExtraBold

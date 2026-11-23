@@ -706,4 +706,298 @@ class ExampleUnitTest {
         val founderAns = JashxKnowledgeDatabase.queryKnowledgeBaseAsync("who created you", feed)
         assertTrue(founderAns.contains("K.M. Jashwanth"))
     }
+
+    @Test
+    fun testAuthorizedAdminEmailAllowlist() {
+        assertTrue(com.example.data.repository.AdminCloudDatabaseRepository.isAuthorizedAdminEmail("kmjashwanth01@gmail.com"))
+        assertTrue(com.example.data.repository.AdminCloudDatabaseRepository.isAuthorizedAdminEmail("KMJashwanth01@gmail.com"))
+        assertTrue(com.example.data.repository.AdminCloudDatabaseRepository.isAuthorizedAdminEmail("  krsmcxofficial@gmail.com  "))
+        assertTrue(com.example.data.repository.AdminCloudDatabaseRepository.isAuthorizedAdminEmail("KRSMCXOFFICIAL@GMAIL.COM"))
+        assertTrue(com.example.data.repository.AdminCloudDatabaseRepository.isAuthorizedAdminEmail("ks95025@gmail.com"))
+        assertTrue(com.example.data.repository.AdminCloudDatabaseRepository.isAuthorizedAdminEmail("  KS95025@GMAIL.COM  "))
+
+        assertFalse(com.example.data.repository.AdminCloudDatabaseRepository.isAuthorizedAdminEmail(null))
+        assertFalse(com.example.data.repository.AdminCloudDatabaseRepository.isAuthorizedAdminEmail(""))
+        assertFalse(com.example.data.repository.AdminCloudDatabaseRepository.isAuthorizedAdminEmail("jashwanth"))
+        assertFalse(com.example.data.repository.AdminCloudDatabaseRepository.isAuthorizedAdminEmail("preview_tester@gmail.com"))
+        assertFalse(com.example.data.repository.AdminCloudDatabaseRepository.isAuthorizedAdminEmail("kmjashwanth02@gmail.com"))
+        assertFalse(com.example.data.repository.AdminCloudDatabaseRepository.isAuthorizedAdminEmail("ks95026@gmail.com"))
+    }
+
+    @Test
+    fun testHasReleasedAppUpdatesAndLastUsedDateTimeFormatting() {
+        val baselineDoc = com.example.data.repository.CloudAppUpdateRecord(
+            id = "v1_0_initial",
+            versionCode = 1L,
+            versionName = "1.0",
+            apkDownloadUrl = "",
+            isUpdateEnabled = false
+        )
+        val baselineConfig = com.example.data.repository.CloudAppUpdateConfig(
+            id = "app_update",
+            latestVersionCode = 1L,
+            latestVersionName = "1.0",
+            apkDownloadUrl = "",
+            isUpdateEnabled = false
+        )
+
+        // No released updates -> false
+        assertFalse(com.example.ui.components.hasReleasedAppUpdates(emptyList(), null))
+        assertFalse(com.example.ui.components.hasReleasedAppUpdates(listOf(baselineDoc), baselineConfig))
+
+        // Released update in history -> true
+        val releasedDoc = com.example.data.repository.CloudAppUpdateRecord(
+            id = "v1_1_b2",
+            versionCode = 2L,
+            versionName = "1.1",
+            apkDownloadUrl = "https://example.com/app.apk",
+            isUpdateEnabled = true
+        )
+        assertTrue(com.example.ui.components.hasReleasedAppUpdates(listOf(baselineDoc, releasedDoc), baselineConfig))
+
+        // Active released config -> true
+        val activeConfig = baselineConfig.copy(latestVersionCode = 2L, latestVersionName = "1.1", isUpdateEnabled = true)
+        assertTrue(com.example.ui.components.hasReleasedAppUpdates(emptyList(), activeConfig))
+
+        // Last used date and time formatting
+        assertEquals("Not recorded yet", com.example.ui.components.formatLastUsedDateTime(null))
+        assertEquals("Not recorded yet", com.example.ui.components.formatLastUsedDateTime(0L))
+
+        val ist = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+        val cal = java.util.Calendar.getInstance(ist).apply {
+            set(2026, java.util.Calendar.NOVEMBER, 18, 21, 6, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val formatted = com.example.ui.components.formatLastUsedDateTime(cal.timeInMillis, ist)
+        assertTrue("Expected date '18 Nov 2026' in '$formatted'", formatted.contains("18 Nov 2026"))
+        assertTrue("Expected time '09:06' in '$formatted'", formatted.contains("09:06"))
+    }
+
+    @Test
+    fun testClosedMarketRetainsExactLastUpdatedPricesAndWidgetSchedule() {
+        val istZone = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+        fun istCalendar(year: Int, monthZeroBased: Int, day: Int, hour24: Int, minute: Int): java.util.Calendar {
+            return java.util.Calendar.getInstance(istZone).apply {
+                set(year, monthZeroBased, day, hour24, minute, 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }
+        }
+
+        // 1. Auto-correct retains exact previous prices when broadcast omits rates during closure/after 12 AM
+        val lastKnown = VijayBullionFeed(
+            goldBarRate10g = 148250.0,
+            silverBarRate1kg = 192480.0,
+            mcxGoldBid = 144110.0,
+            mcxGoldAsk = 144155.0,
+            mcxGoldHigh = 144800.0,
+            mcxGoldLow = 143200.0,
+            mcxGoldLtp = 144132.0,
+            mcxSilverBid = 187250.0,
+            mcxSilverAsk = 187315.0,
+            mcxSilverHigh = 188100.0,
+            mcxSilverLow = 186400.0,
+            mcxSilverLtp = 187290.0,
+            spotGoldBid = 4112.45,
+            spotGoldAsk = 4112.90,
+            spotSilverBid = 53.18,
+            spotSilverAsk = 53.24,
+            spotInrBid = 94.12,
+            spotInrAsk = 94.16,
+            isBroadcastOpen = true,
+            hasPhysicalBullionQuotes = true
+        )
+        val closedZeroFeed = VijayBullionFeed(
+            goldBarRate10g = 0.0,
+            silverBarRate1kg = 0.0,
+            mcxGoldBid = 0.0,
+            mcxGoldAsk = 0.0,
+            mcxGoldLtp = 0.0,
+            mcxSilverBid = 0.0,
+            mcxSilverAsk = 0.0,
+            mcxSilverLtp = 0.0,
+            spotGoldBid = 0.0,
+            spotGoldAsk = 0.0,
+            spotSilverBid = 0.0,
+            spotSilverAsk = 0.0,
+            spotInrBid = 0.0,
+            spotInrAsk = 0.0,
+            isBroadcastOpen = false,
+            hasPhysicalBullionQuotes = false,
+            isServerExplicitlyClosed = true
+        )
+
+        val retained = com.example.data.VijayBullionApiClient.autoCorrectAndValidateFeed(closedZeroFeed, lastKnown)
+        assertEquals(148250.0, retained.goldBarRate10g, 0.001)
+        assertEquals(192480.0, retained.silverBarRate1kg, 0.001)
+        assertEquals(144110.0, retained.mcxGoldBid, 0.001)
+        assertEquals(144155.0, retained.mcxGoldAsk, 0.001)
+        assertEquals(144132.0, retained.mcxGoldLtp, 0.001)
+        assertEquals(187250.0, retained.mcxSilverBid, 0.001)
+        assertEquals(187315.0, retained.mcxSilverAsk, 0.001)
+        assertEquals(187290.0, retained.mcxSilverLtp, 0.001)
+        assertEquals(4112.45, retained.spotGoldBid, 0.001)
+        assertEquals(53.18, retained.spotSilverBid, 0.001)
+        assertEquals(94.12, retained.spotInrBid, 0.001)
+
+        // 2. Widget market status info across Open, Post-Midnight Closed, Weekend Closed, and Server Closed
+        val wedAfternoon = istCalendar(2026, java.util.Calendar.NOVEMBER, 18, 14, 30)
+        val openInfo = com.example.data.McxRatesRepository.getWidgetMarketStatusInfo(wedAfternoon, serverExplicitlyClosed = false)
+        assertTrue(openInfo.isOpen)
+        assertEquals("OPEN", openInfo.badgeText)
+        assertTrue("Expected 'Closes 12:00 AM' in '${openInfo.nextTransitionShort}'", openInfo.nextTransitionShort.contains("Closes 12:00 AM"))
+
+        val tueAfterMidnight = istCalendar(2026, java.util.Calendar.NOVEMBER, 17, 0, 5)
+        val midnightInfo = com.example.data.McxRatesRepository.getWidgetMarketStatusInfo(tueAfterMidnight, serverExplicitlyClosed = false)
+        assertFalse(midnightInfo.isOpen)
+        assertEquals("CLOSED", midnightInfo.badgeText)
+        assertTrue("Expected 'Opens 9:00 AM' in '${midnightInfo.nextTransitionShort}'", midnightInfo.nextTransitionShort.contains("Opens 9:00 AM"))
+
+        val sunAfternoon = istCalendar(2026, java.util.Calendar.NOVEMBER, 22, 14, 0)
+        val weekendInfo = com.example.data.McxRatesRepository.getWidgetMarketStatusInfo(sunAfternoon, serverExplicitlyClosed = false)
+        assertFalse(weekendInfo.isOpen)
+        assertEquals("CLOSED", weekendInfo.badgeText)
+        assertEquals("Opens Mon 9:00 AM", weekendInfo.nextTransitionShort)
+
+        val friServerClosed = istCalendar(2026, java.util.Calendar.NOVEMBER, 20, 15, 0)
+        val serverClosedInfo = com.example.data.McxRatesRepository.getWidgetMarketStatusInfo(friServerClosed, serverExplicitlyClosed = true)
+        assertFalse(serverClosedInfo.isOpen)
+        assertEquals("CLOSED", serverClosedInfo.badgeText)
+        assertEquals("Opens Mon 9:00 AM", serverClosedInfo.nextTransitionShort)
+
+        // 3. Silver widget always displays latest prices when closed (never "CLOSED" in price slots)
+        val closedSilverDisplay = com.example.widget.SilverAppWidgetProvider.formatSilverRatesForWidget(
+            feed = retained,
+            marketOpen = false,
+            physicalOpen = false,
+            scheduleNote = midnightInfo.nextTransitionShort
+        )
+        assertEquals("₹187,290", closedSilverDisplay.mcxSilverPrice)
+        assertEquals("₹192,480", closedSilverDisplay.physicalSilver1kgPrice)
+        assertEquals("$53.18", closedSilverDisplay.silverCentPrice)
+        assertFalse(closedSilverDisplay.mcxSilverPrice.contains("CLOSED", ignoreCase = true))
+        assertFalse(closedSilverDisplay.physicalSilver1kgPrice.contains("CLOSED", ignoreCase = true))
+        assertFalse(closedSilverDisplay.silverCentPrice.contains("CLOSED", ignoreCase = true))
+        assertEquals("● CLOSED", closedSilverDisplay.marketBadgeText)
+        assertTrue(closedSilverDisplay.scheduleText.contains("Opens 9:00 AM"))
+
+        val openSilverDisplay = com.example.widget.SilverAppWidgetProvider.formatSilverRatesForWidget(
+            feed = retained,
+            marketOpen = true,
+            physicalOpen = true,
+            scheduleNote = openInfo.nextTransitionShort
+        )
+        assertEquals("● OPEN", openSilverDisplay.marketBadgeText)
+        assertTrue(openSilverDisplay.scheduleText.contains("Closes 12:00 AM"))
+    }
+
+    @Test
+    fun testRavindranJewellersBackupParsingAndVijayMerge() {
+        val ravindranPayload = """
+            	5816	GOLD (${'$'})	3537.89	3538.06	3538.06	3538.06	
+            	5817	SILVER (${'$'})	41.22	41.28	43.23	40.75	
+            	5818	INR ₹	92.675	92.685	93.200	92.528	
+            	5819	GOLD FUTURE	121800	121950	123975	121424	
+            	6183	SILVER FUTURE	148900	148911	148911	148911	
+            	6093	SILVER RTGS  	-	153611	153611	153611	
+            	5823	SILVER 	148550	148911	148911	148911	
+            	5824	GOLD RTGS 99.9 	-	12665	12665	12665	
+            	5821	GOLD ${'$'} offline view	0	12687	31037	30545	
+            	5874	Silver ${'$'} Offline View 	-	153171	166171	166171	
+        """.trimIndent()
+
+        val ravindranFeed = com.example.data.VijayBullionApiClient.parseRavindranBroadcast(ravindranPayload)
+        // Gold RTGS 99.9 per 1g (12665) scales cleanly to 10g (126650) and offline view is ignored
+        assertEquals(126650.0, ravindranFeed.goldBarRate10g, 0.001)
+        // SILVER RTGS (153611) preferred over generic SILVER (148911) and offline view ignored
+        assertEquals(153611.0, ravindranFeed.silverBarRate1kg, 0.001)
+        assertEquals(121800.0, ravindranFeed.mcxGoldBid, 0.001)
+        assertEquals(121950.0, ravindranFeed.mcxGoldAsk, 0.001)
+        assertEquals(148900.0, ravindranFeed.mcxSilverBid, 0.001)
+        assertEquals(148911.0, ravindranFeed.mcxSilverAsk, 0.001)
+        assertEquals(3537.89, ravindranFeed.spotGoldBid, 0.001)
+        assertEquals(41.22, ravindranFeed.spotSilverBid, 0.001)
+        assertEquals(92.675, ravindranFeed.spotInrBid, 0.001)
+        assertEquals("Ravindran Jewellers", ravindranFeed.priceSource)
+
+        // When Vijay Bullion returns MCX & Spot but omits type 3 Physical Bullion rows,
+        // mergeWithRavindranBackup fills ONLY missing Physical rates and keeps exact Vijay MCX/Spot rates!
+        val vijayPartialPayload = """
+            2	GOLDDEC	GOLDMCX	121800	121950	123975	121424	121778			-
+            2	SILVERDEC	SILVERMCX	148900	148911	153100	146868	147813			-
+            1	SPOT-GOLD	GOLD(${'$'})	3537.83	3539.30	3636.73	3502.00	3537.83			-
+            1	SPOT-SILVER	SILVER(${'$'})	41.22	41.24	43.23	40.76	41.22			-
+            1	SPOT-INR	INR(₹)	92.66	92.71	93.39	92.52	92.67			-
+        """.trimIndent()
+        val vijayParsed = com.example.data.VijayBullionApiClient.parseBroadcast(vijayPartialPayload)
+        assertEquals(0.0, vijayParsed.goldBarRate10g, 0.001)
+        val merged = com.example.data.VijayBullionApiClient.mergeWithRavindranBackup(vijayParsed, ravindranFeed)
+        // Missing Physical filled from Ravindran
+        assertEquals(126650.0, merged.goldBarRate10g, 0.001)
+        assertEquals(153611.0, merged.silverBarRate1kg, 0.001)
+        // Live Vijay Bullion MCX & Spot preserved untouched
+        assertEquals(121778.0, merged.mcxGoldLtp, 0.001)
+        assertEquals(147813.0, merged.mcxSilverLtp, 0.001)
+        assertEquals(3537.83, merged.spotGoldBid, 0.001)
+        assertEquals(92.66, merged.spotInrBid, 0.001)
+        assertEquals("Vijay Bullion + Ravindran Jewellers", merged.priceSource)
+    }
+
+    @Test
+    fun testUpdateNoRepeatPopupAfterDownloadUntilNewUpdate() {
+        val v2Config = com.example.data.repository.CloudAppUpdateConfig(
+            id = "app_update",
+            latestVersionCode = 2L,
+            latestVersionName = "1.1",
+            apkDownloadUrl = "https://example.com/krs_v1.1.apk",
+            releaseNotes = "Latest fixes",
+            isForceUpdate = false,
+            isUpdateEnabled = true,
+            targetUsername = ""
+        )
+
+        // Before user downloads v1.1 -> update popup/banner IS shown
+        assertTrue(
+            com.example.ui.components.isRemoteUpdateAvailable(
+                config = v2Config,
+                currentUsername = "trader1",
+                downloadedReleaseKey = null
+            )
+        )
+
+        // User downloads v1.1 -> releaseKey saved -> popup/banner MUST NOT appear again!
+        val downloadedKey = v2Config.releaseKey()
+        assertFalse(
+            com.example.ui.components.isRemoteUpdateAvailable(
+                config = v2Config,
+                currentUsername = "trader1",
+                downloadedReleaseKey = downloadedKey
+            )
+        )
+
+        // Admin publishes a NEW update v1.2 (Build 3) -> popup/banner immediately reappears!
+        val v3Config = v2Config.copy(
+            latestVersionCode = 3L,
+            latestVersionName = "1.2",
+            apkDownloadUrl = "https://example.com/krs_v1.2.apk"
+        )
+        assertTrue(
+            com.example.ui.components.isRemoteUpdateAvailable(
+                config = v3Config,
+                currentUsername = "trader1",
+                downloadedReleaseKey = downloadedKey
+            )
+        )
+
+        // Even if Admin republishes same versionCode with a new APK link, releaseKey changes and re-notifies
+        val v2NewLinkConfig = v2Config.copy(
+            apkDownloadUrl = "https://example.com/krs_v1.1_hotfix.apk"
+        )
+        assertTrue(
+            com.example.ui.components.isRemoteUpdateAvailable(
+                config = v2NewLinkConfig,
+                currentUsername = "trader1",
+                downloadedReleaseKey = downloadedKey
+            )
+        )
+    }
 }

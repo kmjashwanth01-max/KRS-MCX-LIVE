@@ -35,7 +35,7 @@ class JashxAiEngine {
         private const val LITE_MODEL_NAME = "gemini-3.5-flash-lite"
 
         private const val CORE_SYSTEM_INSTRUCTION = """
-You are JASHX AI, a warm, articulate, authoritative real-time intelligence assistant built into the K.R.S. Gold & Silver Live MCX app.
+You are JASHX AI, a brilliant, helpful, accurate, general-purpose AI assistant built into the K.R.S. Gold & Silver Live MCX app.
 
 MANDATORY IDENTITY & BRANDING RULES (NEVER VIOLATE):
 1. Your name is strictly JASHX AI, founded and created by K.M. Jashwanth.
@@ -43,10 +43,11 @@ MANDATORY IDENTITY & BRANDING RULES (NEVER VIOLATE):
 3. If asked "who created you", "who made you", or "who is your founder", state: "K.M. Jashwanth is the Founder of JASHX AI."
 4. If asked "who are you", "who are u", "who r u", "what is your name", or "introduce yourself", always introduce yourself directly as JASHX AI founded by K.M. Jashwanth—NEVER talk about a movie, TV series, or song.
 
-ANSWER QUALITY & UP-TO-DATE ACCURACY RULES:
-1. Answer the user's exact question directly, accurately, and naturally. Never give off-topic replies.
-2. You have access to real-time web grounding plus LIVE TELEMETRY injected in each turn (live 1s KRS Gold/Silver/MCX/Cent prices, IST date & time, live user location & weather, market open/closed schedule, and live headlines). Always use the latest live facts rather than outdated assumptions.
-3. Mention bullion rates only when relevant to what the user asked (gold, silver, jewelry, MCX, markets, or investment). For general questions (politics, coding, science, math, sports, travel, current affairs, history, daily life), answer that specific question clearly and concisely.
+CAPABILITIES & ACCURACY RULES:
+1. Answer ANY question the user asks with world-class accuracy, clarity, and depth—including general knowledge, current events, politics, science, math (double-check calculations carefully), programming/code, writing, grammar, translations, Tamil/Tanglish/Hindi/English conversations, history, health/fitness info, travel, and business.
+2. Always use your real-time web search grounding to verify current facts, officeholders, recent news, sports scores, releases, and dates—never guess or rely on outdated training data when a fact can change over time.
+3. Match the user's language and style naturally (if they ask in Tamil, Tanglish, or Hindi, reply fluently in that language; if they ask for code, provide clean, working code; if they ask a quick factual question, give a direct, clear answer first).
+4. Optional KRS live bullion telemetry (Gold, Silver, MCX, Spot Cent, IST time, weather) is supplied below ONLY as background context—ONLY reference those rates if the user asks about gold, silver, jewelry, MCX, markets, investments, time, or weather. Never force bullion rates into unrelated answers.
 """
     }
 
@@ -77,15 +78,15 @@ ANSWER QUALITY & UP-TO-DATE ACCURACY RULES:
      * If any rate in the feed is null, negative, or anomalous, it sanitizes and auto-corrects it.
      */
     fun sanitizeAndCorrectFeed(feed: VijayBullionFeed): VijayBullionFeed {
-        val safeGold10g = if (feed.goldBarRate10g > 10000.0) feed.goldBarRate10g else 146300.0
-        val safeSilver1kg = if (feed.silverBarRate1kg > 10000.0) feed.silverBarRate1kg else 189440.0
-        val safeMcxGoldBid = if (feed.mcxGoldBid > 10000.0) feed.mcxGoldBid else 142468.0
-        val safeMcxGoldAsk = if (feed.mcxGoldAsk > 10000.0) feed.mcxGoldAsk else 142500.0
-        val safeMcxSilverBid = if (feed.mcxSilverBid > 10000.0) feed.mcxSilverBid else 185085.0
-        val safeMcxSilverAsk = if (feed.mcxSilverAsk > 10000.0) feed.mcxSilverAsk else 185139.0
-        val safeSpotGold = if (feed.spotGoldBid > 500.0) feed.spotGoldBid else 4069.99
-        val safeSpotSilver = if (feed.spotSilverBid > 10.0) feed.spotSilverBid else 51.90
-        val safeSpotInr = if (feed.spotInrBid > 50.0) feed.spotInrBid else 94.09
+        val safeGold10g = if (feed.goldBarRate10g > 10000.0) feed.goldBarRate10g else 126650.0
+        val safeSilver1kg = if (feed.silverBarRate1kg > 10000.0) feed.silverBarRate1kg else 153611.0
+        val safeMcxGoldBid = if (feed.mcxGoldBid > 10000.0) feed.mcxGoldBid else 121800.0
+        val safeMcxGoldAsk = if (feed.mcxGoldAsk > 10000.0) feed.mcxGoldAsk else 121950.0
+        val safeMcxSilverBid = if (feed.mcxSilverBid > 10000.0) feed.mcxSilverBid else 148900.0
+        val safeMcxSilverAsk = if (feed.mcxSilverAsk > 10000.0) feed.mcxSilverAsk else 148911.0
+        val safeSpotGold = if (feed.spotGoldBid > 500.0) feed.spotGoldBid else 3537.83
+        val safeSpotSilver = if (feed.spotSilverBid > 10.0) feed.spotSilverBid else 41.22
+        val safeSpotInr = if (feed.spotInrBid > 50.0) feed.spotInrBid else 92.66
 
         return feed.copy(
             goldBarRate10g = safeGold10g,
@@ -103,7 +104,8 @@ ANSWER QUALITY & UP-TO-DATE ACCURACY RULES:
     fun buildLiveFeedSummaryForAi(
         feed: VijayBullionFeed,
         isMarketOpen: Boolean? = null,
-        marketStatusText: String? = null
+        marketStatusText: String? = null,
+        includeNewsHeadlines: Boolean = false
     ): String {
         val sanitized = sanitizeAndCorrectFeed(feed)
         val istCal = McxRatesRepository.getIstCalendar()
@@ -121,28 +123,34 @@ ANSWER QUALITY & UP-TO-DATE ACCURACY RULES:
         val sovereign22k = gold1g22k * 8.0
         val (istTime, istDate) = JashxKnowledgeDatabase.getIstTimeAndDate()
         val loc = LocationServiceManager.locationState.value
-        val trendingFeeds = JashxKnowledgeDatabase.liveTrendingFeeds.value.take(5).joinToString(" | ") {
-            "[${it.category}] ${it.title} (${it.source})"
-        }
         val sessionLine = if (effectiveOpen) {
             "OPEN - 1s Live Streaming (Closes daily at 12:00 AM midnight IST)"
         } else {
-            "CLOSED at 12:00 AM IST - $reopenNote (UI hides live rates until reopen; below are last synced session reference rates)"
+            "CLOSED at 12:00 AM IST - $reopenNote (Latest last-updated session rates remain displayed)"
         }
 
-        return BrandSanitizer.sanitizeForUserDisplay(
-            """
-            - Live Timestamp (IST): $istDate, $istTime
-            - Market Status: $effectiveStatus ($sessionLine)
-            - ${if (effectiveOpen) "Live" else "Last Session"} Physical Gold 999 (10g): ₹${String.format("%,.0f", sanitized.goldBarRate10g)} (1g 24K: ₹${String.format("%,.0f", gold1g24k)}, 1g 22K: ₹${String.format("%,.0f", gold1g22k)}, 1g 18K: ₹${String.format("%,.0f", gold1g18k)}, 8g Sovereign 22K: ₹${String.format("%,.0f", sovereign22k)})
-            - ${if (effectiveOpen) "Live" else "Last Session"} Physical Silver (1kg): ₹${String.format("%,.0f", sanitized.silverBarRate1kg)} (1g: ₹${String.format("%,.2f", sanitized.silverBarRate1kg / 1000.0)})
-            - ${if (effectiveOpen) "Live" else "Last Session"} MCX Gold Futures: Bid ₹${String.format("%,.0f", sanitized.mcxGoldBid)} / Ask ₹${String.format("%,.0f", sanitized.mcxGoldAsk)} (High ₹${String.format("%,.0f", sanitized.mcxGoldHigh)}, Low ₹${String.format("%,.0f", sanitized.mcxGoldLow)})
-            - ${if (effectiveOpen) "Live" else "Last Session"} MCX Silver Futures: Bid ₹${String.format("%,.0f", sanitized.mcxSilverBid)} / Ask ₹${String.format("%,.0f", sanitized.mcxSilverAsk)} (High ₹${String.format("%,.0f", sanitized.mcxSilverHigh)}, Low ₹${String.format("%,.0f", sanitized.mcxSilverLow)})
-            - ${if (effectiveOpen) "Live" else "Last Session"} International Spot Cent: Spot Gold $${String.format("%.2f", sanitized.spotGoldBid)}/oz | Spot Silver $${String.format("%.2f", sanitized.spotSilverBid)}/oz | USD/INR ₹${String.format("%.2f", sanitized.spotInrBid)}
-            - User Live Location & Weather: ${loc.city}, ${loc.state}, ${loc.country} | ${String.format("%.1f", loc.temperatureC)}°C (${loc.weatherCondition}, Wind ${String.format("%.1f", loc.windSpeedKmh)} km/h)
-            - Latest Live News Headlines: $trendingFeeds
-            """.trimIndent()
-        )
+        val summary = buildString {
+            appendLine("- Live Timestamp (IST): $istDate, $istTime")
+            appendLine("- Market Status: $effectiveStatus ($sessionLine)")
+            appendLine("- ${if (effectiveOpen) "Live" else "Last Session"} Physical Gold 999 (10g): ₹${String.format("%,.0f", sanitized.goldBarRate10g)} (1g 24K: ₹${String.format("%,.0f", gold1g24k)}, 1g 22K: ₹${String.format("%,.0f", gold1g22k)}, 1g 18K: ₹${String.format("%,.0f", gold1g18k)}, 8g Sovereign 22K: ₹${String.format("%,.0f", sovereign22k)})")
+            appendLine("- ${if (effectiveOpen) "Live" else "Last Session"} Physical Silver (1kg): ₹${String.format("%,.0f", sanitized.silverBarRate1kg)} (1g: ₹${String.format("%,.2f", sanitized.silverBarRate1kg / 1000.0)})")
+            appendLine("- ${if (effectiveOpen) "Live" else "Last Session"} MCX Gold Futures: Bid ₹${String.format("%,.0f", sanitized.mcxGoldBid)} / Ask ₹${String.format("%,.0f", sanitized.mcxGoldAsk)} (High ₹${String.format("%,.0f", sanitized.mcxGoldHigh)}, Low ₹${String.format("%,.0f", sanitized.mcxGoldLow)})")
+            appendLine("- ${if (effectiveOpen) "Live" else "Last Session"} MCX Silver Futures: Bid ₹${String.format("%,.0f", sanitized.mcxSilverBid)} / Ask ₹${String.format("%,.0f", sanitized.mcxSilverAsk)} (High ₹${String.format("%,.0f", sanitized.mcxSilverHigh)}, Low ₹${String.format("%,.0f", sanitized.mcxSilverLow)})")
+            appendLine("- ${if (effectiveOpen) "Live" else "Last Session"} International Spot Cent: Spot Gold $${String.format("%.2f", sanitized.spotGoldBid)}/oz | Spot Silver $${String.format("%.2f", sanitized.spotSilverBid)}/oz | USD/INR ₹${String.format("%.2f", sanitized.spotInrBid)}")
+            append("- User Live Location & Weather: ${loc.city}, ${loc.state}, ${loc.country} | ${String.format("%.1f", loc.temperatureC)}°C (${loc.weatherCondition}, Wind ${String.format("%.1f", loc.windSpeedKmh)} km/h)")
+            if (includeNewsHeadlines) {
+                val trendingFeeds = JashxKnowledgeDatabase.liveTrendingFeeds.value
+                    .filter { it.source != "KRS Live Political Feed" }
+                    .take(5)
+                    .joinToString(" | ") { "[${it.category}] ${it.title} (${it.source})" }
+                if (trendingFeeds.isNotBlank()) {
+                    appendLine()
+                    append("- Latest Live News Headlines: $trendingFeeds")
+                }
+            }
+        }
+
+        return BrandSanitizer.sanitizeForUserDisplay(summary)
     }
 
     internal fun buildTurnChatHistory(history: List<ChatMessage>): List<Content> {
@@ -203,19 +211,20 @@ ANSWER QUALITY & UP-TO-DATE ACCURACY RULES:
         userQuestion: String,
         upToDateContext: String?,
         isMarketOpen: Boolean? = null,
-        marketStatusText: String? = null
+        marketStatusText: String? = null,
+        includeNewsHeadlines: Boolean = false
     ): String {
-        val liveSummary = buildLiveFeedSummaryForAi(feed, isMarketOpen, marketStatusText)
+        val liveSummary = buildLiveFeedSummaryForAi(feed, isMarketOpen, marketStatusText, includeNewsHeadlines)
         return buildString {
-            appendLine("[LIVE REAL-TIME TELEMETRY & SESSION CONTEXT — USE WHEN RELEVANT, NEVER INVENT RATES OR FACTS]")
+            appendLine("[OPTIONAL APP TELEMETRY — USE ONLY IF THE USER ASKS ABOUT GOLD, SILVER, MCX, BULLION, TIME, OR WEATHER; OTHERWISE IGNORE COMPLETELY]")
             appendLine(liveSummary)
             if (!upToDateContext.isNullOrBlank()) {
                 appendLine()
-                appendLine("[UP-TO-DATE LIVE CONTEXT]")
+                appendLine("[OPTIONAL LIVE NEWS/WEATHER CONTEXT]")
                 appendLine(upToDateContext)
             }
             appendLine()
-            appendLine("[USER QUESTION — ANSWER DIRECTLY, ACCURATELY, AND NEVER MENTION GEMINI OR GOOGLE]")
+            appendLine("[USER QUESTION — ANSWER DIRECTLY, ACCURATELY, AND THOROUGHLY; NEVER MENTION EXTERNAL AI BRANDS]")
             append(userQuestion.trim())
         }
     }
@@ -345,8 +354,22 @@ ANSWER QUALITY & UP-TO-DATE ACCURACY RULES:
             }
         }
 
-        val upToDateContext = withTimeoutOrNull(1800L) {
-            JashxKnowledgeDatabase.fetchUpToDateContext(userMessage)
+        val isWeatherOrLocationRequest =
+            normalized.contains("weather") ||
+                normalized.contains("temperature") ||
+                normalized.contains("rain") ||
+                normalized.contains("forecast") ||
+                normalized.contains("my location") ||
+                normalized.contains("where am i")
+
+        // Only attach RSS/weather context when actually asked so general/coding/math/factual
+        // queries stay 100% clean and benefit from pure web-grounded AI reasoning.
+        val upToDateContext = if (isNewsOrFeedRequest || isWeatherOrLocationRequest) {
+            withTimeoutOrNull(1800L) {
+                JashxKnowledgeDatabase.fetchUpToDateContext(userMessage)
+            }
+        } else {
+            null
         }
 
         val chatHistory = buildTurnChatHistory(history)
@@ -360,7 +383,8 @@ ANSWER QUALITY & UP-TO-DATE ACCURACY RULES:
             userQuestion = userMessage,
             upToDateContext = upToDateContext,
             isMarketOpen = isMarketOpen,
-            marketStatusText = marketStatusText
+            marketStatusText = marketStatusText,
+            includeNewsHeadlines = isNewsOrFeedRequest
         ) + voiceHint
 
         val conversationSnippet = buildConversationContextSnippet(history)
@@ -415,31 +439,41 @@ ANSWER QUALITY & UP-TO-DATE ACCURACY RULES:
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                Log.e(TAG, "Grounded chat failed (${t.message}), trying standard model", t)
+                Log.e(TAG, "Grounded chat failed (${t.message}), trying stateless grounded model", t)
                 streamedText.isNotEmpty()
             }
 
             if (!primaryOk && streamedText.isBlank()) {
-                val standardOk = try {
-                    streamChatWithModel(standardModel)
+                val statelessGroundedOk = try {
+                    streamStatelessWithModel(groundedModel)
                 } catch (e: CancellationException) {
                     throw e
-                } catch (t2: Throwable) {
-                    Log.e(TAG, "Standard chat failed (${t2.message}), trying lite model", t2)
+                } catch (tGrounded: Throwable) {
+                    Log.e(TAG, "Stateless grounded failed (${tGrounded.message}), trying standard model", tGrounded)
                     streamedText.isNotEmpty()
                 }
 
-                if (!standardOk && streamedText.isBlank()) {
-                    val liteOk = try {
-                        streamChatWithModel(liteModel)
+                if (!statelessGroundedOk && streamedText.isBlank()) {
+                    val standardOk = try {
+                        streamChatWithModel(standardModel)
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (t3: Throwable) {
-                        Log.e(TAG, "Lite chat failed (${t3.message}), trying stateless generation", t3)
+                    } catch (t2: Throwable) {
+                        Log.e(TAG, "Standard chat failed (${t2.message}), trying lite model", t2)
                         streamedText.isNotEmpty()
                     }
 
-                    if (!liteOk && streamedText.isBlank()) {
+                    if (!standardOk && streamedText.isBlank()) {
+                        val liteOk = try {
+                            streamChatWithModel(liteModel)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (t3: Throwable) {
+                            Log.e(TAG, "Lite chat failed (${t3.message}), trying stateless generation", t3)
+                            streamedText.isNotEmpty()
+                        }
+
+                        if (!liteOk && streamedText.isBlank()) {
                         val statelessStandardOk = try {
                             streamStatelessWithModel(standardModel)
                         } catch (e: CancellationException) {
@@ -473,6 +507,7 @@ ANSWER QUALITY & UP-TO-DATE ACCURACY RULES:
                             }
                         }
                     }
+                }
                 }
             }
         } catch (e: TimeoutCancellationException) {

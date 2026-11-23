@@ -60,12 +60,16 @@ fun AnnouncementsTabView(
     isDarkMode: Boolean,
     isRefreshing: Boolean,
     onRefresh: () -> Unit,
+    isAdmin: Boolean = false,
+    isDeleting: Boolean = false,
+    onDeleteAnnouncement: ((CloudAnnouncement) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val cardBg = if (isDarkMode) TitaniumDarkSurface else Color.White
     val primaryText = if (isDarkMode) Color.White else Color(0xFF0F172A)
     val secondaryText = if (isDarkMode) Color.LightGray else Color(0xFF334155)
     val borderCol = if (isDarkMode) TitaniumBorder else Color(0xFFCBD5E1)
+    var announcementToDelete by remember { mutableStateOf<CloudAnnouncement?>(null) }
 
     Column(
         modifier = modifier
@@ -276,12 +280,77 @@ fun AnnouncementsTabView(
                             fontSize = 12.5.sp,
                             lineHeight = 18.sp
                         )
+
+                        if (isAdmin && onDeleteAnnouncement != null) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            OutlinedButton(
+                                onClick = { announcementToDelete = item },
+                                enabled = !isDeleting,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, MarketRed.copy(alpha = 0.85f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFF8A80)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("btn_delete_announcement_${item.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Delete,
+                                    contentDescription = "Delete Notice",
+                                    tint = MarketRed,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Delete Notice (Admin)",
+                                    color = Color(0xFFFF8A80),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
 
         Spacer(modifier = Modifier.height(16.dp))
+    }
+
+    val pendingDelete = announcementToDelete
+    if (isAdmin && onDeleteAnnouncement != null && pendingDelete != null) {
+        AlertDialog(
+            onDismissRequest = { announcementToDelete = null },
+            title = {
+                Text("Delete Official Notice?", fontWeight = FontWeight.Bold, color = Color(0xFFFF8A80))
+            },
+            text = {
+                Text(
+                    text = "Permanently delete \"${pendingDelete.title}\" from Cloud Database so it is removed for all users?",
+                    color = Color.White,
+                    fontSize = 12.5.sp,
+                    lineHeight = 18.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteAnnouncement(pendingDelete)
+                        announcementToDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MarketRed, contentColor = Color.White),
+                    modifier = Modifier.testTag("btn_confirm_delete_announcement")
+                ) {
+                    Text("Delete Notice", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { announcementToDelete = null }) {
+                    Text("Cancel", color = Color.LightGray)
+                }
+            },
+            containerColor = TitaniumDarkSurface
+        )
     }
 }
 

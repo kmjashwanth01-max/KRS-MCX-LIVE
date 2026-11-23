@@ -25,8 +25,9 @@ import com.example.ui.theme.*
 
 /**
  * Separate Table 3: International Spot Rates & Currency
- * Features Yellow Header (SPOT RATES | BID | ASK | H|L) on Grey surface,
- * while BID and ASK rate boxes dynamically change between Green and Red according to live price ticks.
+ * Features Yellow Header (SPOT CENT (1s) | BID | ASK | H|L) on Grey surface,
+ * always displaying the latest / last-updated Gold Cent ($), Silver Cent ($), and USD/INR rates
+ * even when the market is closed or after 12:00 AM IST.
  */
 @Composable
 fun SpotRatesCentTableView(
@@ -39,24 +40,18 @@ fun SpotRatesCentTableView(
     modifier: Modifier = Modifier
 ) {
     val isDark = LocalIsDarkTheme.current
-    val tableBorderColor = if (!isMarketOpen) {
-        Color(0xFFFF5252).copy(alpha = 0.75f)
-    } else if (isDark) {
+    val tableBorderColor = if (isDark) {
         BullionYellow.copy(alpha = 0.65f)
     } else {
         Color(0xFFD97706)
     }
-    val headerBgColor = if (!isMarketOpen) {
-        if (isDark) Color(0xFF7F1D1D) else Color(0xFFDC2626)
-    } else if (isDark) {
+    val headerBgColor = if (isDark) {
         BullionYellow
     } else {
         Color(0xFFFACC15)
     }
-    val headerTextColor = if (!isMarketOpen) Color.White else Color(0xFF111827)
-    val bodyBgColor = if (!isMarketOpen) {
-        if (isDark) Color(0xFF241010) else Color(0xFFFEF2F2)
-    } else if (isDark) {
+    val headerTextColor = Color(0xFF111827)
+    val bodyBgColor = if (isDark) {
         TitaniumDarkSurface
     } else {
         Color(0xFFE5E7EB)
@@ -70,7 +65,7 @@ fun SpotRatesCentTableView(
             .background(bodyBgColor)
             .testTag("spot_rates_cent_table_view")
     ) {
-        // Table Header
+        // Table Header (Always Yellow with SPOT CENT (1s) | BID | ASK | H|L)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -79,56 +74,37 @@ fun SpotRatesCentTableView(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (isMarketOpen) "SPOT CENT (1s)" else "SPOT CENT & FOREX",
+                text = "SPOT CENT (1s)",
                 color = headerTextColor,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.ExtraBold,
                 letterSpacing = 0.5.sp,
                 modifier = Modifier.weight(1.3f)
             )
-            if (isMarketOpen) {
-                Text(
-                    text = "BID",
-                    color = headerTextColor,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.weight(1.1f)
-                )
-                Text(
-                    text = "ASK",
-                    color = headerTextColor,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.weight(1.1f)
-                )
-                Text(
-                    text = "H|L",
-                    color = headerTextColor,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    textAlign = TextAlign.End,
-                    modifier = Modifier.weight(0.9f)
-                )
-            } else {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.End,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xFF450A0A))
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                ) {
-                    Text(
-                        text = "MARKET CLOSED",
-                        color = Color(0xFFFFC5C5),
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 0.4.sp
-                    )
-                }
-            }
+            Text(
+                text = "BID",
+                color = headerTextColor,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.ExtraBold,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.weight(1.1f)
+            )
+            Text(
+                text = "ASK",
+                color = headerTextColor,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.ExtraBold,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.weight(1.1f)
+            )
+            Text(
+                text = "H|L",
+                color = headerTextColor,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.ExtraBold,
+                textAlign = TextAlign.End,
+                modifier = Modifier.weight(0.9f)
+            )
         }
 
         Box(
@@ -138,88 +114,58 @@ fun SpotRatesCentTableView(
                 .background(tableBorderColor)
         )
 
-        if (!isMarketOpen) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 16.dp)
-                    .testTag("spot_rates_closed_notice"),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Text(
-                    text = "SPOT CENT ($) & FOREX CLOSED",
-                    color = if (isDark) Color(0xFFFF8A80) else Color(0xFFB91C1C),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    textAlign = TextAlign.Center
-                )
-                Text(
-                    text = "Market closes at 12:00 AM IST. Gold Cent ($), Silver Cent ($) & USD/INR rates are hidden until the next session opens.",
-                    color = if (isDark) Color(0xFFFFD6D6) else Color(0xFF7F1D1D),
-                    fontSize = 11.5.sp,
-                    textAlign = TextAlign.Center
-                )
-                val reopenNote = marketSessionDetail.ifBlank { "Reopens at 09:00 AM IST" }
-                Text(
-                    text = listOf(reopenNote, liveIstClock).filter { it.isNotBlank() }.joinToString(" • "),
-                    color = if (isDark) Color(0xFFFFAB91) else Color(0xFF991B1B),
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center
-                )
-            }
-        } else {
-            // Row 1: GOLD CENT ($)
-            SpotRateCentRowItem(
-                name = "GOLD CENT ($)",
-                symbol = "XAU/USD • Live 1s",
-                contract = spotGold,
-                defaultBid = 4070.77,
-                defaultAsk = 4071.09,
-                defaultHigh = 4107.00,
-                defaultLow = 4035.58,
-                isDollar = true
-            )
+        // Row 1: GOLD CENT ($) (Always shows latest / last-updated rate)
+        SpotRateCentRowItem(
+            name = "GOLD CENT ($)",
+            symbol = "XAU/USD • 1s",
+            contract = spotGold,
+            defaultBid = 3537.83,
+            defaultAsk = 3539.30,
+            defaultHigh = 3636.73,
+            defaultLow = 3502.00,
+            isDollar = true,
+            isLiveSession = isMarketOpen
+        )
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(tableBorderColor)
-            )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(tableBorderColor)
+        )
 
-            // Row 2: SILVER CENT ($)
-            SpotRateCentRowItem(
-                name = "SILVER CENT ($)",
-                symbol = "XAG/USD • Live 1s",
-                contract = spotSilver,
-                defaultBid = 52.01,
-                defaultAsk = 52.02,
-                defaultHigh = 52.21,
-                defaultLow = 51.17,
-                isDollar = true
-            )
+        // Row 2: SILVER CENT ($) (Always shows latest / last-updated rate)
+        SpotRateCentRowItem(
+            name = "SILVER CENT ($)",
+            symbol = "XAG/USD • 1s",
+            contract = spotSilver,
+            defaultBid = 41.22,
+            defaultAsk = 41.24,
+            defaultHigh = 43.23,
+            defaultLow = 40.76,
+            isDollar = true,
+            isLiveSession = isMarketOpen
+        )
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(tableBorderColor)
-            )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(tableBorderColor)
+        )
 
-            // Row 3: INR(₹)
-            SpotRateCentRowItem(
-                name = "INR(₹)",
-                symbol = "USD/INR • Live 1s",
-                contract = spotInr,
-                defaultBid = 93.90,
-                defaultAsk = 93.94,
-                defaultHigh = 94.52,
-                defaultLow = 93.81,
-                isDollar = false
-            )
-        }
+        // Row 3: INR(₹) (Always shows latest / last-updated rate)
+        SpotRateCentRowItem(
+            name = "INR(₹)",
+            symbol = "USD/INR • 1s",
+            contract = spotInr,
+            defaultBid = 92.66,
+            defaultAsk = 92.71,
+            defaultHigh = 93.39,
+            defaultLow = 92.52,
+            isDollar = false,
+            isLiveSession = isMarketOpen
+        )
     }
 }
 
@@ -232,7 +178,8 @@ private fun SpotRateCentRowItem(
     defaultAsk: Double,
     defaultHigh: Double,
     defaultLow: Double,
-    isDollar: Boolean
+    isDollar: Boolean,
+    isLiveSession: Boolean
 ) {
     val isDark = LocalIsDarkTheme.current
     val bidVal = contract?.bidPrice ?: defaultBid
@@ -241,7 +188,7 @@ private fun SpotRateCentRowItem(
     val lowVal = contract?.low ?: defaultLow
 
     val infiniteTransition = rememberInfiniteTransition(label = "spotRowPulse")
-    val pulseAlpha by infiniteTransition.animateFloat(
+    val animatedAlpha by infiniteTransition.animateFloat(
         initialValue = 0.35f,
         targetValue = 1.0f,
         animationSpec = infiniteRepeatable(
@@ -250,6 +197,7 @@ private fun SpotRateCentRowItem(
         ),
         label = "pulseAlpha"
     )
+    val dotAlpha = if (isLiveSession) animatedAlpha else 0.9f
 
     val bidIsUp = (contract?.bidTickDirection ?: PriceTickDirection.UP) != PriceTickDirection.DOWN
     val bidLightColor = if (bidIsUp) (if (isDark) MarketGreen else MarketGreenDark) else (if (isDark) MarketRed else MarketRedDark)
@@ -326,7 +274,7 @@ private fun SpotRateCentRowItem(
                     modifier = Modifier
                         .size(6.dp)
                         .clip(CircleShape)
-                        .background(bidLightColor.copy(alpha = pulseAlpha))
+                        .background(bidLightColor.copy(alpha = dotAlpha))
                 )
                 Spacer(modifier = Modifier.width(3.dp))
                 Text(
@@ -363,7 +311,7 @@ private fun SpotRateCentRowItem(
                     modifier = Modifier
                         .size(6.dp)
                         .clip(CircleShape)
-                        .background(askLightColor.copy(alpha = pulseAlpha))
+                        .background(askLightColor.copy(alpha = dotAlpha))
                 )
                 Spacer(modifier = Modifier.width(3.dp))
                 Text(

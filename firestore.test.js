@@ -335,4 +335,125 @@ test("ONLY Admin can publish releases to /updates collection while app users can
 
   // ONLY Admin CAN delete updates from /updates
   await assertSucceeds(adminDb.collection("updates").doc("v1_1_b2").delete());
+
+  // Second authorized admin (krsmcxofficial@gmail.com) and mixed-case kmjashwanth01@gmail.com can also publish & delete
+  const krsOfficialDb = testEnv
+    .authenticatedContext("admin_krs_official", {
+      email: "KRSMCXOFFICIAL@gmail.com",
+      email_verified: true,
+    })
+    .firestore();
+
+  await assertSucceeds(
+    krsOfficialDb.collection("updates").doc("v1_2_b3").set({
+      versionCode: 3,
+      versionName: "1.2",
+      apkDownloadUrl: "https://drive.google.com/file/d/demo/view",
+      releaseNotes: "Published by krsmcxofficial@gmail.com",
+      isForceUpdate: false,
+      isUpdateEnabled: true,
+      targetUsername: "",
+      updatedBy: "admin_krs_official",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Even a manually created doc with spaces in its ID can be deleted by Admin, but NOT by regular users
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().collection("updates").doc("manual release 1").set({
+      versionCode: 4,
+      versionName: "1.3",
+      isUpdateEnabled: true,
+    });
+  });
+  await assertFails(aliceDb.collection("updates").doc("manual release 1").delete());
+  await assertSucceeds(krsOfficialDb.collection("updates").doc("manual release 1").delete());
+  await assertSucceeds(krsOfficialDb.collection("updates").doc("v1_2_b3").delete());
+
+  // Third authorized admin (ks95025@gmail.com, case-insensitive) can publish/update/delete updates, app_config, and announcements
+  const ksAdminDb = testEnv
+    .authenticatedContext("admin_ks_95025", {
+      email: "KS95025@gmail.com",
+      email_verified: true,
+    })
+    .firestore();
+
+  await assertSucceeds(
+    ksAdminDb.collection("updates").doc("v1_3_b4").set({
+      versionCode: 4,
+      versionName: "1.3",
+      apkDownloadUrl: "https://drive.google.com/file/d/ksdemo/view",
+      releaseNotes: "Published by ks95025@gmail.com",
+      isForceUpdate: false,
+      isUpdateEnabled: true,
+      targetUsername: "",
+      updatedBy: "admin_ks_95025",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    ksAdminDb.collection("app_config").doc("app_update").set({
+      latestVersionCode: 4,
+      latestVersionName: "1.3",
+      apkDownloadUrl: "https://drive.google.com/file/d/ksdemo/view",
+      releaseNotes: "Published by ks95025@gmail.com",
+      isForceUpdate: false,
+      isUpdateEnabled: true,
+      updatedBy: "admin_ks_95025",
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    ksAdminDb.collection("announcements").doc("ann_ks_1").set({
+      authorId: "admin_ks_95025",
+      title: "Admin Notice",
+      message: "Published by ks95025@gmail.com",
+      priority: "high",
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Regular user CANNOT delete ks95025@gmail.com's update or announcement
+  await assertFails(aliceDb.collection("updates").doc("v1_3_b4").delete());
+  await assertFails(aliceDb.collection("announcements").doc("ann_ks_1").delete());
+
+  // ks95025@gmail.com CAN delete updates, app_config, and announcements
+  await assertSucceeds(ksAdminDb.collection("updates").doc("v1_3_b4").delete());
+  await assertSucceeds(ksAdminDb.collection("announcements").doc("ann_ks_1").delete());
+  await assertSucceeds(ksAdminDb.collection("app_config").doc("app_update").delete());
+
+  // 8. /update_downloads: clients can record a valid download; ONLY Admin can read, list, or delete
+  const downloadDoc = {
+    username: "alice_trader",
+    name: "Alice Trader",
+    email: "alice@example.com",
+    versionCode: 2,
+    versionName: "1.1",
+    releaseKey: "v2_1.1_12345_",
+    deviceModel: "Samsung Galaxy S24",
+    downloadMethod: "in_app",
+    downloadedAt: now,
+  };
+  await assertSucceeds(
+    aliceDb.collection("update_downloads").doc("alice_trader_v2").set(downloadDoc)
+  );
+  // Invalid downloadMethod must fail validation
+  await assertFails(
+    aliceDb.collection("update_downloads").doc("alice_bad_v2").set({
+      ...downloadDoc,
+      downloadMethod: "unknown_source",
+    })
+  );
+  // Regular user CANNOT read, list, or delete who downloaded updates
+  await assertFails(aliceDb.collection("update_downloads").doc("alice_trader_v2").get());
+  await assertFails(aliceDb.collection("update_downloads").get());
+  await assertFails(aliceDb.collection("update_downloads").doc("alice_trader_v2").delete());
+  // Admin CAN read, list, and delete update download audit records
+  await assertSucceeds(ksAdminDb.collection("update_downloads").doc("alice_trader_v2").get());
+  await assertSucceeds(ksAdminDb.collection("update_downloads").get());
+  await assertSucceeds(ksAdminDb.collection("update_downloads").doc("alice_trader_v2").delete());
 });

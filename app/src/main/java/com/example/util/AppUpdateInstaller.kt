@@ -81,7 +81,8 @@ object AppUpdateInstaller {
     fun startUpdateDownloadAndInstall(
         context: Context,
         rawUrl: String,
-        versionName: String
+        versionName: String,
+        onDownloadCompleted: ((method: String) -> Unit)? = null
     ) {
         val normalizedUrl = normalizeDirectApkUrl(rawUrl)
         if (normalizedUrl.isBlank() ||
@@ -98,6 +99,7 @@ object AppUpdateInstaller {
         if (looksLikeReleasePage) {
             openUrlInBrowser(context, normalizedUrl)
             _downloadState.value = ApkDownloadState.OpenedBrowserFallback(normalizedUrl)
+            onDownloadCompleted?.invoke("browser")
             return
         }
 
@@ -117,6 +119,7 @@ object AppUpdateInstaller {
                     if (!response.isSuccessful) {
                         _downloadState.value = ApkDownloadState.Error("Server returned HTTP ${response.code}. Opening link in browser...")
                         openUrlInBrowser(appCtx, rawUrl.trim())
+                        onDownloadCompleted?.invoke("browser")
                         return@launch
                     }
 
@@ -131,6 +134,7 @@ object AppUpdateInstaller {
                     if (contentType.contains("text/html")) {
                         openUrlInBrowser(appCtx, rawUrl.trim())
                         _downloadState.value = ApkDownloadState.OpenedBrowserFallback(rawUrl.trim())
+                        onDownloadCompleted?.invoke("browser")
                         return@launch
                     }
 
@@ -187,10 +191,12 @@ object AppUpdateInstaller {
                         targetFile.delete()
                         openUrlInBrowser(appCtx, rawUrl.trim())
                         _downloadState.value = ApkDownloadState.OpenedBrowserFallback(rawUrl.trim())
+                        onDownloadCompleted?.invoke("browser")
                         return@launch
                     }
 
                     _downloadState.value = ApkDownloadState.ReadyToInstall(targetFile, versionName)
+                    onDownloadCompleted?.invoke("in_app")
                     launchApkInstaller(appCtx, targetFile)
                 }
             } catch (e: CancellationException) {

@@ -24,20 +24,30 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    // Admin Identity Check: Verified Admin Email (kmjashwanth01@gmail.com / krsmcxofficial@gmail.com) or /admins/{uid} document
+    // Admin Identity Check: Strictly kmjashwanth01@gmail.com, krsmcxofficial@gmail.com, or ks95025@gmail.com (case-insensitive)
+    function isAdminEmail(email) {
+      return email is string &&
+        (email.lower() == 'kmjashwanth01@gmail.com' ||
+         email.lower() == 'krsmcxofficial@gmail.com' ||
+         email.lower() == 'ks95025@gmail.com');
+    }
+
     function isAdmin() {
       return request.auth != null && (
         ('email' in request.auth.token &&
+          'email_verified' in request.auth.token &&
           request.auth.token.email_verified == true &&
-          (request.auth.token.email == 'kmjashwanth01@gmail.com' ||
-           request.auth.token.email == 'krsmcxofficial@gmail.com')) ||
-        (request.auth.uid != null && exists(/databases/$(database)/documents/admins/$(request.auth.uid)))
+          isAdminEmail(request.auth.token.email)) ||
+        (request.auth.uid != null &&
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+          'email' in get(/databases/$(database)/documents/admins/$(request.auth.uid)).data &&
+          isAdminEmail(get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.email))
       );
     }
 
     function isValidAdminBootstrap(data) {
       return data.adminId is string && data.adminId == request.auth.uid &&
-             data.email is string && (data.email == 'kmjashwanth01@gmail.com' || data.email == 'krsmcxofficial@gmail.com') &&
+             isAdminEmail(data.email) &&
              data.createdAt is timestamp;
     }
 
@@ -82,7 +92,7 @@ service cloud.firestore {
              data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
              data.eventType is string && data.eventType.size() >= 1 && data.eventType.size() <= 80 &&
              data.savedTheme is string && data.savedTheme.size() >= 1 && data.savedTheme.size() <= 40 &&
-             (data.totalAccountsCount is int || data.totalAccountsCount is number) && data.totalAccountsCount >= 1 && data.totalAccountsCount <= 10000000 &&
+             (data.totalAccountsCount is int || data.totalAccountsCount is float) && data.totalAccountsCount >= 1 && data.totalAccountsCount <= 10000000 &&
              data.createdAt is timestamp;
     }
 
@@ -92,7 +102,7 @@ service cloud.firestore {
              data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 250 &&
              data.body is string && data.body.size() >= 1 && data.body.size() <= 10000 &&
              data.eventType is string && data.eventType.size() >= 1 && data.eventType.size() <= 80 &&
-             (data.totalAccountsCount is int || data.totalAccountsCount is number) && data.totalAccountsCount >= 1 && data.totalAccountsCount <= 10000000 &&
+             (data.totalAccountsCount is int || data.totalAccountsCount is float) && data.totalAccountsCount >= 1 && data.totalAccountsCount <= 10000000 &&
              data.createdAt is timestamp;
     }
 
@@ -107,7 +117,7 @@ service cloud.firestore {
     }
 
     function isValidAppUpdateConfig(data) {
-      return (data.latestVersionCode is int || data.latestVersionCode is number) &&
+      return (data.latestVersionCode is int || data.latestVersionCode is float) &&
              data.latestVersionCode >= 1 && data.latestVersionCode <= 1000000 &&
              data.latestVersionName is string && data.latestVersionName.size() >= 1 && data.latestVersionName.size() <= 40 &&
              data.apkDownloadUrl is string && data.apkDownloadUrl.size() <= 1000 &&
@@ -121,14 +131,14 @@ service cloud.firestore {
 
     function isValidAppInstallation(data) {
       return data.username is string && data.username.size() >= 1 && data.username.size() <= 60 &&
-             (data.versionCode is int || data.versionCode is number) && data.versionCode >= 1 && data.versionCode <= 1000000 &&
+             (data.versionCode is int || data.versionCode is float) && data.versionCode >= 1 && data.versionCode <= 1000000 &&
              data.versionName is string && data.versionName.size() >= 1 && data.versionName.size() <= 40 &&
              data.deviceModel is string && data.deviceModel.size() >= 1 && data.deviceModel.size() <= 100 &&
              data.updatedAt is timestamp;
     }
 
     function isValidUpdateEntry(data) {
-      return (data.versionCode is int || data.versionCode is number) &&
+      return (data.versionCode is int || data.versionCode is float) &&
              data.versionCode >= 1 && data.versionCode <= 1000000 &&
              data.versionName is string && data.versionName.size() >= 1 && data.versionName.size() <= 40 &&
              data.apkDownloadUrl is string && data.apkDownloadUrl.size() <= 1000 &&
@@ -141,15 +151,26 @@ service cloud.firestore {
              data.updatedAt is timestamp;
     }
 
-    // 0. Trusted Admins Registry Collection
+    function isValidUpdateDownload(data) {
+      return data.username is string && data.username.size() >= 1 && data.username.size() <= 60 &&
+             data.name is string && data.name.size() <= 100 &&
+             data.email is string && data.email.size() <= 150 &&
+             (data.versionCode is int || data.versionCode is float) && data.versionCode >= 1 && data.versionCode <= 1000000 &&
+             data.versionName is string && data.versionName.size() >= 1 && data.versionName.size() <= 40 &&
+             data.releaseKey is string && data.releaseKey.size() >= 1 && data.releaseKey.size() <= 160 &&
+             data.deviceModel is string && data.deviceModel.size() >= 1 && data.deviceModel.size() <= 100 &&
+             data.downloadMethod is string && (data.downloadMethod == 'in_app' || data.downloadMethod == 'browser') &&
+             data.downloadedAt is timestamp;
+    }
+
+    // 0. Trusted Admins Registry Collection (strictly kmjashwanth01@gmail.com, krsmcxofficial@gmail.com, or ks95025@gmail.com)
     match /admins/{adminId} {
       allow get: if isSignedIn() && isValidId(adminId) && (request.auth.uid == adminId || isAdmin());
       allow create: if isSignedIn() &&
                        isValidId(adminId) &&
                        request.auth.uid == adminId &&
                        'email' in request.auth.token &&
-                       (request.auth.token.email == 'kmjashwanth01@gmail.com' ||
-                        request.auth.token.email == 'krsmcxofficial@gmail.com') &&
+                       isAdminEmail(request.auth.token.email) &&
                        incoming().keys().hasAll(['adminId', 'email', 'createdAt']) &&
                        incoming().keys().hasOnly(['adminId', 'email', 'createdAt']) &&
                        isValidAdminBootstrap(incoming());
@@ -240,7 +261,7 @@ service cloud.firestore {
                        incoming().authorId == existing().authorId &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'message', 'priority', 'isActive', 'updatedAt']);
 
-      allow delete: if isAdmin() && isValidId(announcementId);
+      allow delete: if isAdmin();
     }
 
     // 5. Remote App Update Config Collection (/app_config/{configId}):
@@ -274,7 +295,7 @@ service cloud.firestore {
                        incoming().keys().hasOnly(['latestVersionCode', 'latestVersionName', 'apkDownloadUrl', 'releaseNotes', 'isForceUpdate', 'isUpdateEnabled', 'updatedBy', 'updatedAt', 'targetUsername']) &&
                        isValidAppUpdateConfig(incoming());
 
-      allow delete: if isAdmin() && isValidId(configId);
+      allow delete: if isAdmin();
     }
 
     // 6. Per-User App Installation Version Telemetry (/app_installations/{installId}):
@@ -300,7 +321,7 @@ service cloud.firestore {
     //   if missing so `updates` appears immediately in Firebase Console.
     // - Creating new updates, editing versions/URLs, or deleting is strictly Admin-only.
     match /updates/{updateId} {
-      allow get: if isValidId(updateId);
+      allow get: if true;
       allow list: if true;
 
       allow create: if isValidId(updateId) &&
@@ -325,7 +346,22 @@ service cloud.firestore {
                        incoming().keys().hasOnly(['versionCode', 'versionName', 'apkDownloadUrl', 'releaseNotes', 'isForceUpdate', 'isUpdateEnabled', 'targetUsername', 'updatedBy', 'createdAt', 'updatedAt']) &&
                        isValidUpdateEntry(incoming());
 
-      allow delete: if isAdmin() && isValidId(updateId);
+      allow delete: if isAdmin();
+    }
+
+    // 8. Per-User App Update Download Audit Log (/update_downloads/{downloadId}):
+    // - Allows clients to record when a user downloads an OTA update release.
+    // - Viewing, listing, or deleting who downloaded updates is strictly restricted to the Admin.
+    match /update_downloads/{downloadId} {
+      allow get: if isAdmin() && isValidId(downloadId);
+      allow list: if isAdmin();
+
+      allow create, update: if isValidId(downloadId) &&
+                               incoming().keys().hasAll(['username', 'name', 'email', 'versionCode', 'versionName', 'releaseKey', 'deviceModel', 'downloadMethod', 'downloadedAt']) &&
+                               incoming().keys().hasOnly(['username', 'name', 'email', 'versionCode', 'versionName', 'releaseKey', 'deviceModel', 'downloadMethod', 'downloadedAt']) &&
+                               isValidUpdateDownload(incoming());
+
+      allow delete: if isAdmin() && isValidId(downloadId);
     }
   }
 }

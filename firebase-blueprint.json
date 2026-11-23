@@ -135,6 +135,23 @@
         "updatedAt": { "type": "string", "format": "date-time", "description": "Last heartbeat timestamp" }
       },
       "required": ["username", "versionCode", "versionName", "deviceModel", "updatedAt"]
+    },
+    "UpdateDownload": {
+      "title": "App Update Download Audit Record",
+      "description": "Records which user downloaded an OTA app update, which version they downloaded, device model, download method, and timestamp.",
+      "type": "object",
+      "properties": {
+        "username": { "type": "string", "description": "User handle" },
+        "name": { "type": "string", "description": "User full name" },
+        "email": { "type": "string", "description": "User email if registered" },
+        "versionCode": { "type": "integer", "description": "Downloaded update versionCode" },
+        "versionName": { "type": "string", "description": "Downloaded update versionName" },
+        "releaseKey": { "type": "string", "description": "Deterministic fingerprint for this release" },
+        "deviceModel": { "type": "string", "description": "Device manufacturer and model" },
+        "downloadMethod": { "type": "string", "enum": ["in_app", "browser"], "description": "How the APK update was downloaded" },
+        "downloadedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of download" }
+      },
+      "required": ["username", "name", "email", "versionCode", "versionName", "releaseKey", "deviceModel", "downloadMethod", "downloadedAt"]
     }
   },
   "firestore": {
@@ -169,6 +186,10 @@
     "/app_installations/{installId}": {
       "schema": { "$ref": "#/entities/AppInstallation" },
       "description": "Tracks per-user installed app version telemetry."
+    },
+    "/update_downloads/{downloadId}": {
+      "schema": { "$ref": "#/entities/UpdateDownload" },
+      "description": "Audit log of users who downloaded an OTA update. Readable/listable/deletable ONLY by the Admin."
     }
   }
 }

@@ -160,6 +160,9 @@ object UserAccountManager {
     @Volatile
     private var lastCloudSyncMs: Long = 0L
 
+    @Volatile
+    private var hasLoggedStartupSyncEvent: Boolean = false
+
     /**
      * Immediately pushes all registered local accounts, per-user `.txt` files (`user_files`),
      * `user_accounts`, `login_events`, `admin_mail_logs`, and `announcements` to Cloud Firestore
@@ -213,22 +216,25 @@ object UserAccountManager {
                     )
                 }
 
-                val primaryUser = _currentUser.value ?: accountsToSync.first()
-                val body = AppDiagnosticsManager.generateAccountEventEmailBody(
-                    eventType = "DATABASE INITIALIZED & USER TEXT FILES SYNCED",
-                    user = primaryUser,
-                    totalAccountsCount = maxOf(1, _totalAccountsCreatedCount.value),
-                    allAccounts = accountsToSync
-                )
-                repo.recordLoginAndMailToAdminDatabase(
-                    username = primaryUser.username,
-                    name = primaryUser.name,
-                    eventType = "DATABASE INITIALIZED & USER TEXT FILES SYNCED",
-                    savedTheme = if (primaryUser.isDarkMode) "Dark Titanium Mode" else "Light Platinum Mode",
-                    totalAccountsCount = maxOf(1, _totalAccountsCreatedCount.value),
-                    subject = "[KRS Bullion] Cloud Database & User Files Synced • Total Accounts: ${maxOf(1, _totalAccountsCreatedCount.value)}",
-                    body = body
-                )
+                val activeUser = _currentUser.value
+                if (activeUser != null && !hasLoggedStartupSyncEvent) {
+                    hasLoggedStartupSyncEvent = true
+                    val body = AppDiagnosticsManager.generateAccountEventEmailBody(
+                        eventType = "DATABASE INITIALIZED & USER TEXT FILES SYNCED",
+                        user = activeUser,
+                        totalAccountsCount = maxOf(1, _totalAccountsCreatedCount.value),
+                        allAccounts = accountsToSync
+                    )
+                    repo.recordLoginAndMailToAdminDatabase(
+                        username = activeUser.username,
+                        name = activeUser.name,
+                        eventType = "DATABASE INITIALIZED & USER TEXT FILES SYNCED",
+                        savedTheme = if (activeUser.isDarkMode) "Dark Titanium Mode" else "Light Platinum Mode",
+                        totalAccountsCount = maxOf(1, _totalAccountsCreatedCount.value),
+                        subject = "[KRS Bullion] Cloud Database & User Files Synced • Total Accounts: ${maxOf(1, _totalAccountsCreatedCount.value)}",
+                        body = body
+                    )
+                }
             } catch (_: Throwable) {}
         }
     }
@@ -927,12 +933,16 @@ object UserAccountManager {
                 it.username.equals(cleanUsername, ignoreCase = true)
         }
 
+        val isAdminEmail = AdminCloudDatabaseRepository.isAuthorizedAdminEmail(cleanEmail)
+        val resolvedRole = if (isAdminEmail) "Bullion Administrator" else (existing?.role ?: "Bullion Trader")
+
         val updatedUser = if (existing != null) {
             existing.copy(
                 id = uid,
                 username = cleanUsername,
                 name = cleanName,
-                email = cleanEmail.ifBlank { existing.email }
+                email = cleanEmail.ifBlank { existing.email },
+                role = resolvedRole
             )
         } else {
             UserProfile(
@@ -942,7 +952,7 @@ object UserAccountManager {
                 email = cleanEmail,
                 phone = "",
                 city = "Coimbatore",
-                role = "Bullion Trader",
+                role = resolvedRole,
                 pin4Digit = "1234",
                 isAppLockEnabled = false,
                 isBiometricEnabled = false,

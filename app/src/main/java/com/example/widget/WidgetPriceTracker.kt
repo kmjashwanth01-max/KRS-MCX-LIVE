@@ -3,6 +3,7 @@ package com.example.widget
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
+import android.content.SharedPreferences
 import android.graphics.Color
 import com.example.data.VijayBullionFeed
 import com.example.model.PriceTickDirection
@@ -17,10 +18,18 @@ data class WidgetTickDirections(
     val spotInr: PriceTickDirection = PriceTickDirection.UNCHANGED
 )
 
+data class PersistedPhysicalHighLow(
+    val goldHigh: Double,
+    val goldLow: Double,
+    val silverHigh: Double,
+    val silverLow: Double
+)
+
 /**
  * Tracks real-time 1-second price movement directions (Green = UP, Red = DOWN)
- * across both home screen widgets, persists last verified quotes across background restarts,
- * and coordinates polling so McxRatesRepository and WidgetLiveTickerService never double-fetch.
+ * across both home screen widgets and the main app, persists exact Double last-verified
+ * quotes across app restarts and midnight closures, and coordinates polling so
+ * McxRatesRepository and WidgetLiveTickerService never double-fetch.
  */
 object WidgetPriceTracker {
 
@@ -70,6 +79,25 @@ object WidgetPriceTracker {
         PriceTickDirection.UP -> "▲"
         PriceTickDirection.DOWN -> "▼"
         PriceTickDirection.UNCHANGED -> "•"
+    }
+
+    private fun SharedPreferences.Editor.putExactDouble(key: String, value: Double): SharedPreferences.Editor {
+        putLong("d_$key", java.lang.Double.doubleToRawLongBits(value))
+        putFloat(key, value.toFloat())
+        return this
+    }
+
+    private fun SharedPreferences.getExactDouble(key: String, defaultValue: Double): Double {
+        val bitsKey = "d_$key"
+        if (contains(bitsKey)) {
+            val v = java.lang.Double.longBitsToDouble(getLong(bitsKey, 0L))
+            if (v.isFinite() && v > 0.0) return v
+        }
+        if (contains(key)) {
+            val v = getFloat(key, defaultValue.toFloat()).toDouble()
+            if (v.isFinite() && v > 0.0) return v
+        }
+        return defaultValue
     }
 
     /**
@@ -165,34 +193,36 @@ object WidgetPriceTracker {
         cachedFeed?.let { return it }
         return try {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            if (!prefs.contains("spot_gold_bid")) {
-                VijayBullionFeed().also { cachedFeed = it }
+            val defaults = VijayBullionFeed()
+            if (!prefs.contains("spot_gold_bid") && !prefs.contains("d_spot_gold_bid")) {
+                defaults.also { cachedFeed = it }
             } else {
                 val restored = VijayBullionFeed(
-                    goldBarRate10g = prefs.getFloat("gold_999", 146040f).toDouble(),
-                    silverBarRate1kg = prefs.getFloat("silver_1kg", 189240f).toDouble(),
-                    mcxGoldBid = prefs.getFloat("mcx_gold_bid", 145036f).toDouble(),
-                    mcxGoldAsk = prefs.getFloat("mcx_gold_ask", 145074f).toDouble(),
-                    mcxGoldHigh = prefs.getFloat("mcx_gold_high", 146109f).toDouble(),
-                    mcxGoldLow = prefs.getFloat("mcx_gold_low", 144555f).toDouble(),
-                    mcxGoldLtp = prefs.getFloat("mcx_gold_ltp", 145050f).toDouble(),
-                    mcxSilverBid = prefs.getFloat("mcx_silver_bid", 185085f).toDouble(),
-                    mcxSilverAsk = prefs.getFloat("mcx_silver_ask", 185139f).toDouble(),
-                    mcxSilverHigh = prefs.getFloat("mcx_silver_high", 185339f).toDouble(),
-                    mcxSilverLow = prefs.getFloat("mcx_silver_low", 184800f).toDouble(),
-                    mcxSilverLtp = prefs.getFloat("mcx_silver_ltp", 185139f).toDouble(),
-                    spotGoldBid = prefs.getFloat("spot_gold_bid", 4070.77f).toDouble(),
-                    spotGoldAsk = prefs.getFloat("spot_gold_ask", 4071.09f).toDouble(),
-                    spotGoldHigh = prefs.getFloat("spot_gold_high", 4107.00f).toDouble(),
-                    spotGoldLow = prefs.getFloat("spot_gold_low", 4035.58f).toDouble(),
-                    spotSilverBid = prefs.getFloat("spot_silver_bid", 52.01f).toDouble(),
-                    spotSilverAsk = prefs.getFloat("spot_silver_ask", 52.02f).toDouble(),
-                    spotSilverHigh = prefs.getFloat("spot_silver_high", 52.21f).toDouble(),
-                    spotSilverLow = prefs.getFloat("spot_silver_low", 51.17f).toDouble(),
-                    spotInrBid = prefs.getFloat("spot_inr_bid", 93.90f).toDouble(),
-                    spotInrAsk = prefs.getFloat("spot_inr_ask", 93.94f).toDouble(),
-                    spotInrHigh = prefs.getFloat("spot_inr_high", 94.52f).toDouble(),
-                    spotInrLow = prefs.getFloat("spot_inr_low", 93.81f).toDouble(),
+                    goldBarRate10g = prefs.getExactDouble("gold_999", defaults.goldBarRate10g),
+                    silverBarRate1kg = prefs.getExactDouble("silver_1kg", defaults.silverBarRate1kg),
+                    mcxGoldBid = prefs.getExactDouble("mcx_gold_bid", defaults.mcxGoldBid),
+                    mcxGoldAsk = prefs.getExactDouble("mcx_gold_ask", defaults.mcxGoldAsk),
+                    mcxGoldHigh = prefs.getExactDouble("mcx_gold_high", defaults.mcxGoldHigh),
+                    mcxGoldLow = prefs.getExactDouble("mcx_gold_low", defaults.mcxGoldLow),
+                    mcxGoldLtp = prefs.getExactDouble("mcx_gold_ltp", defaults.mcxGoldLtp),
+                    mcxSilverBid = prefs.getExactDouble("mcx_silver_bid", defaults.mcxSilverBid),
+                    mcxSilverAsk = prefs.getExactDouble("mcx_silver_ask", defaults.mcxSilverAsk),
+                    mcxSilverHigh = prefs.getExactDouble("mcx_silver_high", defaults.mcxSilverHigh),
+                    mcxSilverLow = prefs.getExactDouble("mcx_silver_low", defaults.mcxSilverLow),
+                    mcxSilverLtp = prefs.getExactDouble("mcx_silver_ltp", defaults.mcxSilverLtp),
+                    spotGoldBid = prefs.getExactDouble("spot_gold_bid", defaults.spotGoldBid),
+                    spotGoldAsk = prefs.getExactDouble("spot_gold_ask", defaults.spotGoldAsk),
+                    spotGoldHigh = prefs.getExactDouble("spot_gold_high", defaults.spotGoldHigh),
+                    spotGoldLow = prefs.getExactDouble("spot_gold_low", defaults.spotGoldLow),
+                    spotSilverBid = prefs.getExactDouble("spot_silver_bid", defaults.spotSilverBid),
+                    spotSilverAsk = prefs.getExactDouble("spot_silver_ask", defaults.spotSilverAsk),
+                    spotSilverHigh = prefs.getExactDouble("spot_silver_high", defaults.spotSilverHigh),
+                    spotSilverLow = prefs.getExactDouble("spot_silver_low", defaults.spotSilverLow),
+                    spotInrBid = prefs.getExactDouble("spot_inr_bid", defaults.spotInrBid),
+                    spotInrAsk = prefs.getExactDouble("spot_inr_ask", defaults.spotInrAsk),
+                    spotInrHigh = prefs.getExactDouble("spot_inr_high", defaults.spotInrHigh),
+                    spotInrLow = prefs.getExactDouble("spot_inr_low", defaults.spotInrLow),
+                    serverTime = prefs.getString("server_time", "Live") ?: "Live",
                     hasPhysicalBullionQuotes = prefs.getBoolean("has_physical", true),
                     isServerExplicitlyClosed = prefs.getBoolean("server_closed", false),
                     isBroadcastOpen = prefs.getBoolean("broadcast_open", true)
@@ -216,6 +246,42 @@ object WidgetPriceTracker {
     }
 
     @Synchronized
+    fun loadPhysicalHighLow(context: Context): PersistedPhysicalHighLow? {
+        return try {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (!prefs.contains("d_phys_gold_high")) return null
+            PersistedPhysicalHighLow(
+                goldHigh = prefs.getExactDouble("phys_gold_high", 0.0),
+                goldLow = prefs.getExactDouble("phys_gold_low", 0.0),
+                silverHigh = prefs.getExactDouble("phys_silver_high", 0.0),
+                silverLow = prefs.getExactDouble("phys_silver_low", 0.0)
+            ).takeIf { it.goldHigh > 0.0 && it.goldLow > 0.0 && it.silverHigh > 0.0 && it.silverLow > 0.0 }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    @Synchronized
+    fun savePhysicalHighLow(
+        context: Context,
+        goldHigh: Double,
+        goldLow: Double,
+        silverHigh: Double,
+        silverLow: Double
+    ) {
+        if (goldHigh <= 0.0 || goldLow <= 0.0 || silverHigh <= 0.0 || silverLow <= 0.0) return
+        runCatching {
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putExactDouble("phys_gold_high", goldHigh)
+                .putExactDouble("phys_gold_low", goldLow)
+                .putExactDouble("phys_silver_high", silverHigh)
+                .putExactDouble("phys_silver_low", silverLow)
+                .apply()
+        }
+    }
+
+    @Synchronized
     fun hasReceivedRealResponse(context: Context): Boolean {
         if (hasRealApi) return true
         return try {
@@ -233,10 +299,19 @@ object WidgetPriceTracker {
         markRealApi: Boolean = false
     ): WidgetTickDirections {
         val prev = cachedFeed ?: loadLastFeed(context)
-        val dirs = evaluateFeedTicks(prev, cachedDirections, newFeed)
-        val changed = prev != newFeed || dirs != cachedDirections || (markRealApi && !hasRealApi)
+        val alreadyHasReal = hasRealApi || hasReceivedRealResponse(context)
 
-        cachedFeed = newFeed
+        // Never overwrite verified persisted prices with unverified cold defaults
+        val effectiveFeed = if (!markRealApi && alreadyHasReal && newFeed == VijayBullionFeed() && prev != VijayBullionFeed()) {
+            prev
+        } else {
+            newFeed
+        }
+
+        val dirs = evaluateFeedTicks(prev, cachedDirections, effectiveFeed)
+        val changed = prev != effectiveFeed || dirs != cachedDirections || (markRealApi && !hasRealApi)
+
+        cachedFeed = effectiveFeed
         cachedDirections = dirs
         if (markRealApi) {
             hasRealApi = true
@@ -246,33 +321,35 @@ object WidgetPriceTracker {
             runCatching {
                 context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     .edit()
-                    .putFloat("gold_999", newFeed.goldBarRate10g.toFloat())
-                    .putFloat("silver_1kg", newFeed.silverBarRate1kg.toFloat())
-                    .putFloat("mcx_gold_bid", newFeed.mcxGoldBid.toFloat())
-                    .putFloat("mcx_gold_ask", newFeed.mcxGoldAsk.toFloat())
-                    .putFloat("mcx_gold_high", newFeed.mcxGoldHigh.toFloat())
-                    .putFloat("mcx_gold_low", newFeed.mcxGoldLow.toFloat())
-                    .putFloat("mcx_gold_ltp", newFeed.mcxGoldLtp.toFloat())
-                    .putFloat("mcx_silver_bid", newFeed.mcxSilverBid.toFloat())
-                    .putFloat("mcx_silver_ask", newFeed.mcxSilverAsk.toFloat())
-                    .putFloat("mcx_silver_high", newFeed.mcxSilverHigh.toFloat())
-                    .putFloat("mcx_silver_low", newFeed.mcxSilverLow.toFloat())
-                    .putFloat("mcx_silver_ltp", newFeed.mcxSilverLtp.toFloat())
-                    .putFloat("spot_gold_bid", newFeed.spotGoldBid.toFloat())
-                    .putFloat("spot_gold_ask", newFeed.spotGoldAsk.toFloat())
-                    .putFloat("spot_gold_high", newFeed.spotGoldHigh.toFloat())
-                    .putFloat("spot_gold_low", newFeed.spotGoldLow.toFloat())
-                    .putFloat("spot_silver_bid", newFeed.spotSilverBid.toFloat())
-                    .putFloat("spot_silver_ask", newFeed.spotSilverAsk.toFloat())
-                    .putFloat("spot_silver_high", newFeed.spotSilverHigh.toFloat())
-                    .putFloat("spot_silver_low", newFeed.spotSilverLow.toFloat())
-                    .putFloat("spot_inr_bid", newFeed.spotInrBid.toFloat())
-                    .putFloat("spot_inr_ask", newFeed.spotInrAsk.toFloat())
-                    .putFloat("spot_inr_high", newFeed.spotInrHigh.toFloat())
-                    .putFloat("spot_inr_low", newFeed.spotInrLow.toFloat())
-                    .putBoolean("has_physical", newFeed.hasPhysicalBullionQuotes)
-                    .putBoolean("server_closed", newFeed.isServerExplicitlyClosed)
-                    .putBoolean("broadcast_open", newFeed.isBroadcastOpen)
+                    .putExactDouble("gold_999", effectiveFeed.goldBarRate10g)
+                    .putExactDouble("silver_1kg", effectiveFeed.silverBarRate1kg)
+                    .putExactDouble("mcx_gold_bid", effectiveFeed.mcxGoldBid)
+                    .putExactDouble("mcx_gold_ask", effectiveFeed.mcxGoldAsk)
+                    .putExactDouble("mcx_gold_high", effectiveFeed.mcxGoldHigh)
+                    .putExactDouble("mcx_gold_low", effectiveFeed.mcxGoldLow)
+                    .putExactDouble("mcx_gold_ltp", effectiveFeed.mcxGoldLtp)
+                    .putExactDouble("mcx_silver_bid", effectiveFeed.mcxSilverBid)
+                    .putExactDouble("mcx_silver_ask", effectiveFeed.mcxSilverAsk)
+                    .putExactDouble("mcx_silver_high", effectiveFeed.mcxSilverHigh)
+                    .putExactDouble("mcx_silver_low", effectiveFeed.mcxSilverLow)
+                    .putExactDouble("mcx_silver_ltp", effectiveFeed.mcxSilverLtp)
+                    .putExactDouble("spot_gold_bid", effectiveFeed.spotGoldBid)
+                    .putExactDouble("spot_gold_ask", effectiveFeed.spotGoldAsk)
+                    .putExactDouble("spot_gold_high", effectiveFeed.spotGoldHigh)
+                    .putExactDouble("spot_gold_low", effectiveFeed.spotGoldLow)
+                    .putExactDouble("spot_silver_bid", effectiveFeed.spotSilverBid)
+                    .putExactDouble("spot_silver_ask", effectiveFeed.spotSilverAsk)
+                    .putExactDouble("spot_silver_high", effectiveFeed.spotSilverHigh)
+                    .putExactDouble("spot_silver_low", effectiveFeed.spotSilverLow)
+                    .putExactDouble("spot_inr_bid", effectiveFeed.spotInrBid)
+                    .putExactDouble("spot_inr_ask", effectiveFeed.spotInrAsk)
+                    .putExactDouble("spot_inr_high", effectiveFeed.spotInrHigh)
+                    .putExactDouble("spot_inr_low", effectiveFeed.spotInrLow)
+                    .putString("server_time", effectiveFeed.serverTime)
+                    .putLong("last_updated_ms", System.currentTimeMillis())
+                    .putBoolean("has_physical", effectiveFeed.hasPhysicalBullionQuotes)
+                    .putBoolean("server_closed", effectiveFeed.isServerExplicitlyClosed)
+                    .putBoolean("broadcast_open", effectiveFeed.isBroadcastOpen)
                     .putBoolean("has_real_api", hasRealApi)
                     .putString("dir_gold999", dirs.gold999.name)
                     .putString("dir_silver1kg", dirs.silver1kg.name)

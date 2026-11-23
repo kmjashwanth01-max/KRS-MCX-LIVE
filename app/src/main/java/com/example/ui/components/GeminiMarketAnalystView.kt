@@ -743,7 +743,7 @@ fun JashxAiMarketAnalystView(
                         .padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    chatMessages.takeLast(6).forEach { msg ->
+                    chatMessages.takeLast(20).forEach { msg ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = if (msg.isFromUser) Arrangement.End else Arrangement.Start,

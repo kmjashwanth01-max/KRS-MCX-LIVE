@@ -15,6 +15,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.NewReleases
 import androidx.compose.material.icons.filled.OpenInBrowser
@@ -23,6 +25,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,9 +51,13 @@ import com.example.util.AppUpdateInstaller
 
 fun isRemoteUpdateAvailable(
     config: CloudAppUpdateConfig?,
-    currentUsername: String? = null
+    currentUsername: String? = null,
+    downloadedReleaseKey: String? = null
 ): Boolean {
     if (config == null) return false
+    if (!downloadedReleaseKey.isNullOrBlank() && downloadedReleaseKey == config.releaseKey()) {
+        return false
+    }
     return config.isUpdateEnabled &&
         config.latestVersionCode > BuildConfig.VERSION_CODE.toLong() &&
         config.appliesToUser(currentUsername)
@@ -62,6 +71,8 @@ fun isRemoteUpdateAvailable(
 fun AppUpdateBanner(
     config: CloudAppUpdateConfig,
     onOpenDialog: () -> Unit,
+    isAdmin: Boolean = false,
+    onAdminDeleteUpdate: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val isDark = LocalIsDarkTheme.current
@@ -123,17 +134,37 @@ fun AppUpdateBanner(
                 }
             }
             Spacer(modifier = Modifier.width(8.dp))
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = MarketGreen
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text(
-                    text = "UPDATE",
-                    color = Color.Black,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                )
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MarketGreen
+                ) {
+                    Text(
+                        text = "UPDATE",
+                        color = Color.Black,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+                if (isAdmin && onAdminDeleteUpdate != null) {
+                    IconButton(
+                        onClick = onAdminDeleteUpdate,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("btn_banner_delete_update")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = "Delete Released Update (Admin)",
+                            tint = MarketRed,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
             }
         }
     }
@@ -142,15 +173,21 @@ fun AppUpdateBanner(
 /**
  * WhatsApp/Instagram-style App Update Modal Dialog driven by `/app_config/app_update` in Firestore.
  * Supports direct in-app APK download & Android Package Installer launch + browser fallback.
+ * Admin accounts (kmjashwanth01@gmail.com / krsmcxofficial@gmail.com) also see an Admin-only Delete button.
  */
 @Composable
 fun AppUpdateDialog(
     config: CloudAppUpdateConfig,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    isAdmin: Boolean = false,
+    isDeletingUpdate: Boolean = false,
+    onAdminDeleteUpdate: (() -> Unit)? = null,
+    onUpdateDownloaded: ((CloudAppUpdateConfig, String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val isDark = LocalIsDarkTheme.current
     val downloadState by AppUpdateInstaller.downloadState.collectAsState()
+    var showAdminDeleteConfirm by remember { mutableStateOf(false) }
     val hasValidUrl = config.apkDownloadUrl.trim().let {
         it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true)
     }
@@ -344,12 +381,16 @@ fun AppUpdateDialog(
                 Button(
                     onClick = {
                         if (readyState != null) {
+                            onUpdateDownloaded?.invoke(config, "in_app")
                             AppUpdateInstaller.launchApkInstaller(context, readyState.apkFile)
                         } else {
                             AppUpdateInstaller.startUpdateDownloadAndInstall(
                                 context = context,
                                 rawUrl = config.apkDownloadUrl,
-                                versionName = config.latestVersionName
+                                versionName = config.latestVersionName,
+                                onDownloadCompleted = { method ->
+                                    onUpdateDownloaded?.invoke(config, method)
+                                }
                             )
                         }
                     },
@@ -386,7 +427,10 @@ fun AppUpdateDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         TextButton(
-                            onClick = { AppUpdateInstaller.openUrlInBrowser(context, config.apkDownloadUrl.trim()) },
+                            onClick = {
+                                onUpdateDownloaded?.invoke(config, "browser")
+                                AppUpdateInstaller.openUrlInBrowser(context, config.apkDownloadUrl.trim())
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
@@ -443,7 +487,77 @@ fun AppUpdateDialog(
                         )
                     }
                 }
+
+                // Strictly Admin-Only Delete Released Update Button
+                if (isAdmin && onAdminDeleteUpdate != null) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = { showAdminDeleteConfirm = true },
+                        enabled = !isDeletingUpdate,
+                        shape = RoundedCornerShape(12.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.2.dp, MarketRed),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFF8A80)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("btn_dialog_delete_update")
+                    ) {
+                        if (isDeletingUpdate) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MarketRed
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Deleting Update...", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        } else {
+                            Icon(Icons.Default.DeleteForever, contentDescription = null, tint = MarketRed, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Delete Update (Admin)",
+                                color = Color(0xFFFF8A80),
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
+                }
             }
         }
+    }
+
+    if (isAdmin && onAdminDeleteUpdate != null && showAdminDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showAdminDeleteConfirm = false },
+            title = {
+                Text("Delete Released Update?", fontWeight = FontWeight.Bold, color = Color(0xFFFF8A80))
+            },
+            text = {
+                Text(
+                    text = "Delete all released updates (including v${config.latestVersionName}) from Cloud Database and disable the update popup for all users?",
+                    color = Color.White,
+                    fontSize = 12.5.sp,
+                    lineHeight = 18.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showAdminDeleteConfirm = false
+                        onAdminDeleteUpdate()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MarketRed, contentColor = Color.White),
+                    modifier = Modifier.testTag("btn_confirm_dialog_delete_update")
+                ) {
+                    Text("Delete Update", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { showAdminDeleteConfirm = false }) {
+                    Text("Cancel", color = Color.LightGray)
+                }
+            },
+            containerColor = TitaniumDarkSurface
+        )
     }
 }

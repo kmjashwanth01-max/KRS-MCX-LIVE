@@ -110,24 +110,16 @@ fun FloatingAdvertisementBanner(
     }
 
     val closedNote = marketSessionDetail.ifBlank { "Reopens Today at 09:00 AM IST" }
-    val goldStr = if (!isMarketOpen || !isPhysicalBullionOpen || goldRate10g <= 0) {
-        "Gold 999: CLOSED"
-    } else {
-        "Gold 999 (10g): ₹${String.format("%,.0f", goldRate10g)}"
-    }
-    val silverStr = if (!isMarketOpen || !isPhysicalBullionOpen || silverRate1kg <= 0) {
-        "Silver 1kg: CLOSED"
-    } else {
-        "Silver 1kg: ₹${String.format("%,.0f", silverRate1kg)}"
-    }
-    val mcxGoldStr = if (!isMarketOpen || mcxGoldLtp <= 0) "GoldMCX: CLOSED" else "GoldMCX: ₹${String.format("%,.0f", mcxGoldLtp)}"
-    val mcxSilverStr = if (!isMarketOpen || mcxSilverLtp <= 0) "SilverMCX: CLOSED" else "SilverMCX: ₹${String.format("%,.0f", mcxSilverLtp)}"
-    val spotStr = if (!isMarketOpen || spotGoldUsd <= 0) "Spot Rates: CLOSED" else "Spot Gold: $${String.format("%.2f", spotGoldUsd)} | Spot Silver: $${String.format("%.2f", spotSilverUsd)} | INR: ₹${String.format("%.2f", spotInr)}"
+    val goldStr = if (goldRate10g > 0) "Gold 999 (10g): ₹${String.format("%,.0f", goldRate10g)}" else "Gold 999 (10g): --"
+    val silverStr = if (silverRate1kg > 0) "Silver 1kg: ₹${String.format("%,.0f", silverRate1kg)}" else "Silver 1kg: --"
+    val mcxGoldStr = if (mcxGoldLtp > 0) "GoldMCX: ₹${String.format("%,.0f", mcxGoldLtp)}" else "GoldMCX: --"
+    val mcxSilverStr = if (mcxSilverLtp > 0) "SilverMCX: ₹${String.format("%,.0f", mcxSilverLtp)}" else "SilverMCX: --"
+    val spotStr = if (spotGoldUsd > 0) "Spot Gold: $${String.format("%.2f", spotGoldUsd)} | Spot Silver: $${String.format("%.2f", spotSilverUsd)} | INR: ₹${String.format("%.2f", spotInr)}" else "Spot Rates: --"
 
     val singleMarqueeLoop = if (isMarketOpen) {
         "🟢 MARKET OPEN (LIVE 1s FEED) • $goldStr • $silverStr • $mcxGoldStr • $mcxSilverStr • $spotStr • Direct 1-Second Live Stream • Support: $contactEmail • "
     } else {
-        "🔴 MARKET CLOSED AT 12:00 AM IST • $closedNote • All Bullion, MCX & Spot Prices Hidden Until Market Reopens • Support: $contactEmail • "
+        "📌 LAST UPDATED RATES • $goldStr • $silverStr • $mcxGoldStr • $mcxSilverStr • $spotStr • $closedNote • Support: $contactEmail • "
     }
     val marqueeContent = singleMarqueeLoop + singleMarqueeLoop
 

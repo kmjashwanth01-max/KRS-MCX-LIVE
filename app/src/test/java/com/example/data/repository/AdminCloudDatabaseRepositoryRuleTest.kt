@@ -282,10 +282,95 @@ class AdminCloudDatabaseRepositoryRuleTest : FirestoreEmulatorTestBase() {
         assertNotNull(resetConfig)
         assertEquals(false, resetConfig?.isUpdateEnabled)
         assertEquals(1L, resetConfig?.latestVersionCode)
+
+        // 7. Second authorized admin (krsmcxofficial@gmail.com) can also publish, deleteAll, and delete notices
+        val secondAdminUid = signInTestUser(SECOND_ADMIN_EMAIL)
+        withTimeout(DEFAULT_TIMEOUT_MS) {
+            bootstrapAdminDocument(secondAdminUid, SECOND_ADMIN_EMAIL)
+        }
+        val secondAdminRepo = AdminCloudDatabaseRepository(firestore, auth)
+        assertTrue(
+            secondAdminRepo.publishAppUpdateAsAdmin(
+                latestVersionCode = 3L,
+                latestVersionName = "1.2",
+                apkDownloadUrl = "https://drive.google.com/file/d/abc123/view",
+                releaseNotes = "Release v1.2",
+                isForceUpdate = false,
+                isUpdateEnabled = true
+            ).isSuccess
+        )
+        val updateAnnId = withTimeout(DEFAULT_TIMEOUT_MS) {
+            secondAdminRepo.publishAnnouncementAsAdmin(
+                title = "Update v1.2 Available",
+                message = "App update v1.2 (Build 3) has been released for all users.",
+                priority = "high"
+            ).getOrThrow()
+        }
+
+        // Regular user Bob CANNOT delete all updates or delete announcements
+        signInTestUser(BOB_EMAIL)
+        val bobCleanupRepo = AdminCloudDatabaseRepository(firestore, auth)
+        val bobDeleteAllRes = withTimeout(DEFAULT_TIMEOUT_MS) { bobCleanupRepo.deleteAllReleasedUpdatesAsAdmin() }
+        assertTrue(bobDeleteAllRes.isFailure)
+        assertEquals(
+            FirebaseFirestoreException.Code.PERMISSION_DENIED,
+            bobDeleteAllRes.exceptionOrNull()?.unwrapFirestoreException()?.code
+        )
+        val bobDeleteAnnRes = withTimeout(DEFAULT_TIMEOUT_MS) { bobCleanupRepo.deleteAnnouncementAsAdmin(updateAnnId) }
+        assertTrue(bobDeleteAnnRes.isFailure)
+        assertEquals(
+            FirebaseFirestoreException.Code.PERMISSION_DENIED,
+            bobDeleteAnnRes.exceptionOrNull()?.unwrapFirestoreException()?.code
+        )
+
+        // Authorized Admin CAN deleteAllReleasedUpdatesAsAdmin() cleanly
+        signInTestUser(SECOND_ADMIN_EMAIL)
+        val cleanupRepo = AdminCloudDatabaseRepository(firestore, auth)
+        val deleteAllRes = withTimeout(DEFAULT_TIMEOUT_MS) { cleanupRepo.deleteAllReleasedUpdatesAsAdmin() }
+        assertTrue("deleteAllReleasedUpdatesAsAdmin must succeed: ${deleteAllRes.exceptionOrNull()}", deleteAllRes.isSuccess)
+        assertTrue("Expected at least 1 update deleted", (deleteAllRes.getOrNull() ?: 0) >= 1)
+
+        val afterClearConfig = withTimeout(DEFAULT_TIMEOUT_MS) { cleanupRepo.getAppUpdateConfig().getOrThrow() }
+        assertEquals(false, afterClearConfig?.isUpdateEnabled)
+        assertEquals(1L, afterClearConfig?.latestVersionCode)
+
+        val remainingAnn = withTimeout(DEFAULT_TIMEOUT_MS) { cleanupRepo.getActiveAnnouncementsOnce().getOrThrow() }
+        assertTrue("Update v1.2 announcement must be deleted", remainingAnn.none { it.id == updateAnnId })
+
+        // 8. Third authorized admin (ks95025@gmail.com) can publish & delete updates and announcements
+        val thirdAdminUid = signInTestUser(THIRD_ADMIN_EMAIL)
+        withTimeout(DEFAULT_TIMEOUT_MS) {
+            bootstrapAdminDocument(thirdAdminUid, THIRD_ADMIN_EMAIL)
+        }
+        val thirdAdminRepo = AdminCloudDatabaseRepository(firestore, auth)
+        assertTrue(
+            thirdAdminRepo.publishAppUpdateAsAdmin(
+                latestVersionCode = 4L,
+                latestVersionName = "1.3",
+                apkDownloadUrl = "https://drive.google.com/file/d/ks95025demo/view",
+                releaseNotes = "Release v1.3 by ks95025@gmail.com",
+                isForceUpdate = false,
+                isUpdateEnabled = true
+            ).isSuccess
+        )
+        val ksAnnId = withTimeout(DEFAULT_TIMEOUT_MS) {
+            thirdAdminRepo.publishAnnouncementAsAdmin(
+                title = "Bullion Notice by KS Admin",
+                message = "Announcement published by ks95025@gmail.com",
+                priority = "normal"
+            ).getOrThrow()
+        }
+        assertTrue(
+            withTimeout(DEFAULT_TIMEOUT_MS) { thirdAdminRepo.deleteAnnouncementAsAdmin(ksAnnId) }.isSuccess
+        )
+        val thirdAdminDeleteAllRes = withTimeout(DEFAULT_TIMEOUT_MS) { thirdAdminRepo.deleteAllReleasedUpdatesAsAdmin() }
+        assertTrue("ks95025@gmail.com deleteAllReleasedUpdatesAsAdmin must succeed: ${thirdAdminDeleteAllRes.exceptionOrNull()}", thirdAdminDeleteAllRes.isSuccess)
     }
 
     private companion object {
         const val ADMIN_EMAIL = "kmjashwanth01@gmail.com"
+        const val SECOND_ADMIN_EMAIL = "krsmcxofficial@gmail.com"
+        const val THIRD_ADMIN_EMAIL = "ks95025@gmail.com"
         const val ALICE_EMAIL = "alice@test.com"
         const val BOB_EMAIL = "bob@test.com"
         const val DEFAULT_TIMEOUT_MS = 5000L

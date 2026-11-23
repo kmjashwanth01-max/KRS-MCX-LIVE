@@ -15,6 +15,7 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.PropertyName
 import com.google.firebase.firestore.ServerTimestamp
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -180,6 +181,17 @@ data class CloudAppUpdateConfig(
         val current = username.orEmpty().trim().removePrefix("@").lowercase()
         return current.isNotBlank() && current == target
     }
+
+    /**
+     * Deterministic release fingerprint used to suppress duplicate update popups once a user
+     * has downloaded this release, and automatically re-notify as soon as Admin publishes a new one.
+     */
+    fun releaseKey(): String {
+        val normName = latestVersionName.trim().lowercase()
+        val normUrlHash = apkDownloadUrl.trim().hashCode()
+        val normTarget = targetUsername.trim().removePrefix("@").lowercase()
+        return "v${latestVersionCode}_${normName}_${normUrlHash}_${normTarget}"
+    }
 }
 
 @IgnoreExtraProperties
@@ -190,6 +202,20 @@ data class CloudAppInstallation(
     val versionName: String = "1.0",
     val deviceModel: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@IgnoreExtraProperties
+data class CloudUpdateDownload(
+    @DocumentId val id: String = "",
+    val username: String = "",
+    val name: String = "",
+    val email: String = "",
+    val versionCode: Long = 1L,
+    val versionName: String = "1.0",
+    val releaseKey: String = "",
+    val deviceModel: String = "",
+    val downloadMethod: String = "in_app",
+    @ServerTimestamp val downloadedAt: Timestamp? = null
 )
 
 @IgnoreExtraProperties
@@ -249,8 +275,14 @@ class AdminCloudDatabaseRepository(
 
         val ADMIN_EMAILS = setOf(
             "kmjashwanth01@gmail.com",
-            "krsmcxofficial@gmail.com"
+            "krsmcxofficial@gmail.com",
+            "ks95025@gmail.com"
         )
+
+        fun isAuthorizedAdminEmail(email: String?): Boolean {
+            val normalized = email?.trim()?.lowercase().orEmpty()
+            return normalized.isNotBlank() && normalized in ADMIN_EMAILS
+        }
 
         private val restHttpClient by lazy {
             OkHttpClient.Builder()
@@ -644,20 +676,23 @@ class AdminCloudDatabaseRepository(
         subject: String,
         body: String
     ): Result<String> = runCatching {
-        val uid = auth.currentUser?.uid ?: resolveAccountId(username)
+        val safeUserId = (auth.currentUser?.uid ?: resolveAccountId(username))
+            .trim()
+            .ifBlank { "trader" }
+            .take(128)
         val loginRef = db.collection("login_events").document()
         val mailRef = db.collection("admin_mail_logs").document()
 
-        val safeCount = maxOf(1, totalAccountsCount)
+        val safeCount = totalAccountsCount.coerceIn(1, 10_000_000)
         val cleanUser = username.trim().removePrefix("@").ifBlank { "trader" }.take(60)
         val cleanName = name.trim().ifBlank { "Trader" }.take(100)
-        val cleanEvent = eventType.ifBlank { "USER_SIGN_IN" }.take(80)
-        val cleanTheme = savedTheme.ifBlank { "Dark" }.take(40)
-        val cleanSubject = subject.ifBlank { "[KRS Bullion] Account Alert" }.take(250)
-        val cleanBody = body.ifBlank { "Account Alert" }.take(10000)
+        val cleanEvent = eventType.trim().ifBlank { "USER_SIGN_IN" }.take(80)
+        val cleanTheme = savedTheme.trim().ifBlank { "Dark" }.take(40)
+        val cleanSubject = subject.trim().ifBlank { "[KRS Bullion] Account Alert" }.take(250)
+        val cleanBody = body.trim().ifBlank { "Account Alert" }.take(10000)
 
         val loginPayload = mapOf(
-            "userId" to uid.take(128),
+            "userId" to safeUserId,
             "username" to cleanUser,
             "name" to cleanName,
             "eventType" to cleanEvent,
@@ -667,7 +702,7 @@ class AdminCloudDatabaseRepository(
         )
 
         val mailPayload = mapOf(
-            "userId" to uid.take(128),
+            "userId" to safeUserId,
             "recipientEmail" to "krsmcxofficial@gmail.com",
             "subject" to cleanSubject,
             "body" to cleanBody,
@@ -685,7 +720,7 @@ class AdminCloudDatabaseRepository(
                 collection = "login_events",
                 documentId = loginRef.id,
                 fieldsMap = mapOf(
-                    "userId" to uid.take(128),
+                    "userId" to safeUserId,
                     "username" to cleanUser,
                     "name" to cleanName,
                     "eventType" to cleanEvent,
@@ -709,7 +744,7 @@ class AdminCloudDatabaseRepository(
                 collection = "admin_mail_logs",
                 documentId = mailRef.id,
                 fieldsMap = mapOf(
-                    "userId" to uid.take(128),
+                    "userId" to safeUserId,
                     "recipientEmail" to "krsmcxofficial@gmail.com",
                     "subject" to cleanSubject,
                     "body" to cleanBody,
@@ -1512,14 +1547,38 @@ class AdminCloudDatabaseRepository(
     }
 
     /**
+     * Deletes a specific announcement from `/announcements/{announcementId}`.
+     * Strictly restricted to Admin (kmjashwanth01@gmail.com / krsmcxofficial@gmail.com) in firestore.rules.
+     */
+    suspend fun deleteAnnouncementAsAdmin(announcementId: String): Result<Unit> = runCatching {
+        val adminUid = auth.currentUser?.uid
+            ?: throw IllegalStateException("Admin must sign in with an authorized Admin email (kmjashwanth01@gmail.com, krsmcxofficial@gmail.com, or ks95025@gmail.com) first.")
+        if (adminUid.isBlank()) {
+            throw IllegalStateException("Admin authentication required.")
+        }
+        ensureAdminDocIfEligible()
+        val cleanId = announcementId.trim()
+        require(cleanId.isNotBlank()) { "Announcement ID cannot be blank." }
+        val docRef = db.collection("announcements").document(cleanId)
+        try {
+            docRef.delete().await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docRef.path)
+            throw e
+        }
+    }
+
+    /**
      * Deletes a specific released update from `/updates/{updateId}` (plus its auto-posted
      * "Update v... Available" announcement), and either promotes the next remaining enabled
      * update or resets `/app_config/app_update` to the disabled v1.0 baseline.
-     * Strictly restricted to Admin in firestore.rules (`allow delete: if isAdmin()`).
+     * Strictly restricted to Admin in firestore.rules.
      */
     suspend fun deleteAppUpdateAsAdmin(updateRecord: CloudAppUpdateRecord): Result<Unit> = runCatching {
         val adminUid = auth.currentUser?.uid
-            ?: throw IllegalStateException("Admin must be signed in with Admin Cloud Account before deleting updates.")
+            ?: throw IllegalStateException("Admin must sign in with an authorized Admin email (kmjashwanth01@gmail.com, krsmcxofficial@gmail.com, or ks95025@gmail.com) before deleting updates.")
         ensureAdminDocIfEligible()
 
         val updatesCollection = db.collection("updates")
@@ -1536,17 +1595,22 @@ class AdminCloudDatabaseRepository(
             // Remove auto-posted release announcements for this version
             runCatching {
                 val expectedTitle = "Update v${updateRecord.versionName.trim()} Available"
-                val annSnap = db.collection("announcements").get().await()
+                val annSnap = runCatching { db.collection("announcements").get(Source.SERVER).await() }
+                    .getOrElse { db.collection("announcements").get().await() }
                 for (doc in annSnap.documents) {
-                    val title = doc.getString("title").orEmpty()
-                    if (title.equals(expectedTitle, ignoreCase = true)) {
+                    val title = doc.getString("title").orEmpty().trim()
+                    val msg = doc.getString("message").orEmpty()
+                    if (title.equals(expectedTitle, ignoreCase = true) ||
+                        msg.contains("App update v${updateRecord.versionName.trim()} ", ignoreCase = true)
+                    ) {
                         doc.reference.delete().await()
                     }
                 }
             }
 
-            // Recompute /app_config/app_update from remaining releases
-            val remainingSnap = updatesCollection.get().await()
+            // Recompute /app_config/app_update from fresh server state of remaining releases
+            val remainingSnap = runCatching { updatesCollection.get(Source.SERVER).await() }
+                .getOrElse { updatesCollection.get().await() }
             val remainingEnabled = remainingSnap.documents
                 .mapNotNull { parseUpdateRecordSnapshot(it) }
                 .filter { it.id != targetDocId && it.isUpdateEnabled && it.versionCode > 1L }
@@ -1557,15 +1621,19 @@ class AdminCloudDatabaseRepository(
 
             val nextRelease = remainingEnabled.firstOrNull()
             val newConfigPayload = if (nextRelease != null) {
+                val safeName = nextRelease.versionName.trim().ifBlank { "1.0" }.take(40)
+                val safeNotes = nextRelease.releaseNotes.trim()
+                    .ifBlank { "KRS Gold & Silver Live MCX v$safeName update." }
+                    .take(2000)
                 mapOf(
-                    "latestVersionCode" to nextRelease.versionCode,
-                    "latestVersionName" to nextRelease.versionName,
-                    "apkDownloadUrl" to nextRelease.apkDownloadUrl,
-                    "releaseNotes" to nextRelease.releaseNotes,
+                    "latestVersionCode" to nextRelease.versionCode.coerceIn(1L, 1_000_000L),
+                    "latestVersionName" to safeName,
+                    "apkDownloadUrl" to nextRelease.apkDownloadUrl.trim().take(1000),
+                    "releaseNotes" to safeNotes,
                     "isForceUpdate" to nextRelease.isForceUpdate,
                     "isUpdateEnabled" to nextRelease.isUpdateEnabled,
                     "updatedBy" to adminUid.take(128),
-                    "targetUsername" to nextRelease.targetUsername,
+                    "targetUsername" to nextRelease.targetUsername.trim().take(60),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             } else {
@@ -1591,25 +1659,30 @@ class AdminCloudDatabaseRepository(
     }
 
     /**
-     * Deletes ALL released updates in `/updates` (keeping or resetting clean disabled v1.0 state),
+     * Deletes ALL released updates in `/updates` (safe against custom field types or Console-edited docs),
      * clears auto-posted "Update v... Available" announcements, and resets `/app_config/app_update`
-     * to disabled v1.0 baseline. Strictly restricted to Admin in firestore.rules.
+     * to disabled v1.0 baseline. Strictly restricted to Admin (kmjashwanth01@gmail.com / krsmcxofficial@gmail.com).
      */
     suspend fun deleteAllReleasedUpdatesAsAdmin(): Result<Int> = runCatching {
         val adminUid = auth.currentUser?.uid
-            ?: throw IllegalStateException("Admin must be signed in with Admin Cloud Account before deleting updates.")
+            ?: throw IllegalStateException("Admin must sign in with an authorized Admin email (kmjashwanth01@gmail.com, krsmcxofficial@gmail.com, or ks95025@gmail.com) before deleting updates.")
         ensureAdminDocIfEligible()
 
         val updatesCollection = db.collection("updates")
         val configDocRef = db.collection("app_config").document("app_update")
 
         try {
-            val allSnap = updatesCollection.get().await()
+            val allSnap = runCatching { updatesCollection.get(Source.SERVER).await() }
+                .getOrElse { updatesCollection.get().await() }
             var deletedCount = 0
             for (doc in allSnap.documents) {
-                val versionCode = doc.getLong("versionCode") ?: 1L
-                val isEnabled = doc.getBoolean("isUpdateEnabled") ?: false
-                if (doc.id != "v1_0_initial" || versionCode > 1L || isEnabled) {
+                val parsed = parseUpdateRecordSnapshot(doc)
+                val isUntouchedBaseline = doc.id == "v1_0_initial" &&
+                    parsed != null &&
+                    parsed.versionCode <= 1L &&
+                    !parsed.isUpdateEnabled &&
+                    parsed.apkDownloadUrl.isBlank()
+                if (!isUntouchedBaseline) {
                     doc.reference.delete().await()
                     deletedCount++
                 }
@@ -1617,11 +1690,13 @@ class AdminCloudDatabaseRepository(
 
             // Clean any auto-posted update announcements
             runCatching {
-                val annSnap = db.collection("announcements").get().await()
+                val annSnap = runCatching { db.collection("announcements").get(Source.SERVER).await() }
+                    .getOrElse { db.collection("announcements").get().await() }
                 for (doc in annSnap.documents) {
                     val title = doc.getString("title").orEmpty().trim()
-                    if (title.startsWith("Update v", ignoreCase = true) &&
-                        title.endsWith("Available", ignoreCase = true)
+                    val msg = doc.getString("message").orEmpty()
+                    if (title.contains("Update v", ignoreCase = true) ||
+                        msg.contains("App update v", ignoreCase = true)
                     ) {
                         doc.reference.delete().await()
                     }
@@ -1705,9 +1780,84 @@ class AdminCloudDatabaseRepository(
     suspend fun listAppInstallationsForAdmin(): Result<List<CloudAppInstallation>> = runCatching {
         val path = "app_installations"
         try {
-            val snap = db.collection(path).get().await()
+            val snap = try {
+                db.collection(path).get(Source.SERVER).await()
+            } catch (serverErr: Exception) {
+                if (serverErr is CancellationException || isPermissionDeniedError(serverErr)) throw serverErr
+                db.collection(path).get().await()
+            }
             snap.toObjects(CloudAppInstallation::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 .sortedByDescending { it.updatedAt?.toDate()?.time ?: 0L }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            throw e
+        }
+    }
+
+    /**
+     * Records that a user downloaded an OTA app update in `/update_downloads/{docId}` so the
+     * Admin can audit exactly who downloaded which version, when, and on which device.
+     */
+    suspend fun recordUpdateDownload(
+        username: String,
+        name: String,
+        email: String,
+        versionCode: Long,
+        versionName: String,
+        releaseKey: String,
+        deviceModel: String,
+        downloadMethod: String
+    ): Result<Unit> = runCatching {
+        val safeUsername = username.trim().ifBlank { "guest" }.take(60)
+        val safeName = name.trim().take(100)
+        val safeEmail = email.trim().take(150)
+        val safeVersionCode = versionCode.coerceIn(1L, 1_000_000L)
+        val safeVersionName = versionName.trim().ifBlank { "1.0" }.take(40)
+        val safeReleaseKey = releaseKey.trim().ifBlank { "v$safeVersionCode" }.take(160)
+        val safeDevice = deviceModel.trim().ifBlank { "Android" }.take(100)
+        val safeMethod = if (downloadMethod.equals("browser", ignoreCase = true)) "browser" else "in_app"
+        val docId = "${normalizeAccountId(safeUsername)}_v$safeVersionCode".take(128)
+        val path = "update_downloads/$docId"
+
+        try {
+            db.collection("update_downloads").document(docId).set(
+                mapOf(
+                    "username" to safeUsername,
+                    "name" to safeName,
+                    "email" to safeEmail,
+                    "versionCode" to safeVersionCode,
+                    "versionName" to safeVersionName,
+                    "releaseKey" to safeReleaseKey,
+                    "deviceModel" to safeDevice,
+                    "downloadMethod" to safeMethod,
+                    "downloadedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            throw e
+        }
+    }
+
+    /**
+     * Lists all per-user update download audit records in `/update_downloads`
+     * (Strictly restricted to Admin in firestore.rules).
+     */
+    suspend fun listUpdateDownloadsForAdmin(): Result<List<CloudUpdateDownload>> = runCatching {
+        val path = "update_downloads"
+        try {
+            val snap = try {
+                db.collection(path).get(Source.SERVER).await()
+            } catch (serverErr: Exception) {
+                if (serverErr is CancellationException || isPermissionDeniedError(serverErr)) throw serverErr
+                db.collection(path).get().await()
+            }
+            snap.toObjects(CloudUpdateDownload::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedByDescending { it.downloadedAt?.toDate()?.time ?: 0L }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

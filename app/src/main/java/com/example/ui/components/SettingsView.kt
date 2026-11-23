@@ -34,6 +34,7 @@ import com.example.data.repository.AdminCloudDatabaseRepository
 import com.example.data.repository.CloudAppInstallation
 import com.example.data.repository.CloudAppUpdateConfig
 import com.example.data.repository.CloudAppUpdateRecord
+import com.example.data.repository.CloudUpdateDownload
 import com.example.ui.theme.*
 import com.example.util.ApkExportHelper
 import com.example.util.AppUpdateInstaller
@@ -41,7 +42,50 @@ import com.example.util.BiometricAuthManager
 import com.example.util.UserAccountManager
 import com.example.util.UserProfile
 import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+
+/**
+ * Returns true only when there is at least one actually released app update
+ * (excluding the default disabled v1_0_initial / v1.0 baseline placeholder).
+ */
+fun hasReleasedAppUpdates(
+    updatesHistory: List<CloudAppUpdateRecord>,
+    appUpdateConfig: CloudAppUpdateConfig?
+): Boolean {
+    val hasHistoryRelease = updatesHistory.any { rel ->
+        rel.id != "v1_0_initial" ||
+            rel.versionCode > 1L ||
+            rel.isUpdateEnabled ||
+            rel.apkDownloadUrl.isNotBlank()
+    }
+    val hasActiveConfigRelease = appUpdateConfig != null && (
+        appUpdateConfig.isUpdateEnabled ||
+            appUpdateConfig.latestVersionCode > 1L ||
+            appUpdateConfig.apkDownloadUrl.isNotBlank()
+    )
+    return hasHistoryRelease || hasActiveConfigRelease
+}
+
+/**
+ * Formats the user's last app activity timestamp with clear date and time (e.g. "18 Nov 2026, 09:06 PM").
+ */
+fun formatLastUsedDateTime(
+    timestampMillis: Long?,
+    timeZone: TimeZone = TimeZone.getDefault()
+): String {
+    if (timestampMillis == null || timestampMillis <= 0L) {
+        return "Not recorded yet"
+    }
+    val formatter = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).apply {
+        this.timeZone = timeZone
+    }
+    return formatter.format(Date(timestampMillis))
+}
 
 @Composable
 fun SettingsView(
@@ -53,6 +97,7 @@ fun SettingsView(
     appUpdateConfig: CloudAppUpdateConfig? = null,
     updatesHistory: List<CloudAppUpdateRecord> = emptyList(),
     appInstallations: List<CloudAppInstallation> = emptyList(),
+    updateDownloads: List<CloudUpdateDownload> = emptyList(),
     isCheckingForUpdate: Boolean = false,
     updateCheckMessage: String? = null,
     isPublishingUpdate: Boolean = false,
@@ -60,6 +105,8 @@ fun SettingsView(
     onCheckForUpdates: () -> Unit = {},
     onOpenUpdateDialog: () -> Unit = {},
     onLoadInstallations: () -> Unit = {},
+    onLoadUpdateDownloads: () -> Unit = {},
+    onUpdateDownloaded: ((CloudAppUpdateConfig, String) -> Unit)? = null,
     onPublishAppUpdate: (
         latestVersionCode: Long,
         latestVersionName: String,
@@ -82,6 +129,7 @@ fun SettingsView(
     var accountToDelete by remember { mutableStateOf<UserProfile?>(null) }
     var releaseToDelete by remember { mutableStateOf<CloudAppUpdateRecord?>(null) }
     var showDeleteAllUpdatesConfirm by remember { mutableStateOf(false) }
+    var showAdminVerifyDialog by remember { mutableStateOf(false) }
     var showGitHubPublishDialog by remember { mutableStateOf(false) }
 
     var googleSignedInEmail by remember {
@@ -89,11 +137,21 @@ fun SettingsView(
             try { Firebase.auth.currentUser?.email.orEmpty() } catch (_: Throwable) { "" }
         )
     }
-    val isGoogleAdmin = googleSignedInEmail.trim().lowercase() in AdminCloudDatabaseRepository.ADMIN_EMAILS
-    val isLocalAdmin = (currentUser?.username?.equals("jashwanth", ignoreCase = true) == true) ||
-        (currentUser?.email?.trim()?.lowercase() in AdminCloudDatabaseRepository.ADMIN_EMAILS) ||
-        (currentUser?.role?.contains("Administrator", ignoreCase = true) == true)
-    val isAdminAccount = isGoogleAdmin || isLocalAdmin
+    DisposableEffect(Unit) {
+        val authInstance = try { Firebase.auth } catch (_: Throwable) { null }
+        val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+            googleSignedInEmail = firebaseAuth.currentUser?.email.orEmpty()
+        }
+        authInstance?.addAuthStateListener(listener)
+        onDispose {
+            authInstance?.removeAuthStateListener(listener)
+        }
+    }
+
+    // Strictly restrict release & delete update controls to authorized Admin emails
+    val isGoogleAdmin = AdminCloudDatabaseRepository.isAuthorizedAdminEmail(googleSignedInEmail)
+    val isAdminAccount = isGoogleAdmin || AdminCloudDatabaseRepository.isAuthorizedAdminEmail(currentUser?.email)
+    val hasReleasedUpdates = hasReleasedAppUpdates(updatesHistory, appUpdateConfig)
 
     var versionCodeInput by remember { mutableStateOf((maxOf(BuildConfig.VERSION_CODE.toLong() + 1L, appUpdateConfig?.latestVersionCode ?: 2L)).toString()) }
     var versionNameInput by remember { mutableStateOf(appUpdateConfig?.latestVersionName?.takeIf { it != BuildConfig.VERSION_NAME } ?: "1.1") }
@@ -112,6 +170,7 @@ fun SettingsView(
     LaunchedEffect(isGoogleAdmin) {
         if (isGoogleAdmin) {
             onLoadInstallations()
+            onLoadUpdateDownloads()
         }
     }
 
@@ -248,6 +307,33 @@ fun SettingsView(
                         Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
                     }
                 )
+
+                if (googleSignedInEmail.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (isGoogleAdmin) MarketGreenGlow else TitaniumBackground,
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            if (isGoogleAdmin) MarketGreen else TitaniumBorder
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("cloud_account_status_badge")
+                    ) {
+                        Text(
+                            text = if (isGoogleAdmin) {
+                                "ADMIN CLOUD VERIFIED: $googleSignedInEmail"
+                            } else {
+                                "Cloud Account: $googleSignedInEmail"
+                            },
+                            color = if (isGoogleAdmin) MarketGreen else Color.LightGray,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
             }
         }
 
@@ -619,9 +705,64 @@ fun SettingsView(
                     }
                 }
 
+                // Admin-Only Delete All Released Updates action — shown ONLY when at least one update is released
+                if (isAdminAccount && hasReleasedUpdates) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = {
+                            if (!isGoogleAdmin) {
+                                showAdminVerifyDialog = true
+                            } else {
+                                showDeleteAllUpdatesConfirm = true
+                            }
+                        },
+                        enabled = !isPublishingUpdate,
+                        shape = RoundedCornerShape(10.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.2.dp, MarketRed),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFF8A80)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("btn_top_delete_all_updates")
+                    ) {
+                        if (isPublishingUpdate) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MarketRed
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Updating Database...", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        } else {
+                            Icon(Icons.Default.DeleteForever, contentDescription = "Delete All Released Updates", tint = MarketRed, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Delete All Released Updates (Admin)", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                    }
+                }
+
+                if (isAdminAccount && !updatePublishMessage.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = updatePublishMessage,
+                        color = if (updatePublishMessage.startsWith("Publish failed", ignoreCase = true) ||
+                            updatePublishMessage.startsWith("Delete failed", ignoreCase = true)
+                        ) {
+                            Color(0xFFFF8A80)
+                        } else {
+                            MarketGreen
+                        },
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
                 // Release History from `/updates` database collection
-                val visibleUpdates = updatesHistory.filter {
-                    it.toConfig().appliesToUser(currentUser?.username)
+                // Admin sees ALL stored releases (including targeted releases) so none are hidden from deletion
+                val visibleUpdates = if (isAdminAccount) {
+                    updatesHistory
+                } else {
+                    updatesHistory.filter { it.toConfig().appliesToUser(currentUser?.username) }
                 }
                 if (visibleUpdates.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(12.dp))
@@ -635,8 +776,12 @@ fun SettingsView(
                         letterSpacing = 0.5.sp
                     )
                     Spacer(modifier = Modifier.height(6.dp))
-                    visibleUpdates.take(5).forEach { rel ->
+                    visibleUpdates.take(if (isAdminAccount) 20 else 5).forEach { rel ->
                         val isInstalledOrOlder = rel.versionCode <= BuildConfig.VERSION_CODE.toLong()
+                        val isDeletableRelease = rel.id != "v1_0_initial" ||
+                            rel.versionCode > 1L ||
+                            rel.isUpdateEnabled ||
+                            rel.apkDownloadUrl.isNotBlank()
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = TitaniumBackground,
@@ -658,8 +803,10 @@ fun SettingsView(
                                         text = "v${rel.versionName} (Build ${rel.versionCode})",
                                         color = Color.White,
                                         fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.weight(1f)
                                     )
+                                    Spacer(modifier = Modifier.width(6.dp))
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                         if (rel.targetUsername.isNotBlank()) {
                                             Surface(shape = RoundedCornerShape(4.dp), color = GoldPrimary.copy(alpha = 0.2f)) {
@@ -697,33 +844,6 @@ fun SettingsView(
                                                 modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                                             )
                                         }
-                                        // Delete Update option strictly restricted to Admin account
-                                        if (isAdminAccount && (rel.id != "v1_0_initial" || rel.versionCode > 1L || rel.isUpdateEnabled)) {
-                                            IconButton(
-                                                onClick = {
-                                                    if (!isGoogleAdmin) {
-                                                        Toast.makeText(
-                                                            context,
-                                                            "Please sign in with the Admin Cloud Account below first to delete updates.",
-                                                            Toast.LENGTH_LONG
-                                                        ).show()
-                                                    } else {
-                                                        releaseToDelete = rel
-                                                    }
-                                                },
-                                                enabled = !isPublishingUpdate,
-                                                modifier = Modifier
-                                                    .size(48.dp)
-                                                    .testTag("btn_delete_update_${rel.id}")
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Delete,
-                                                    contentDescription = "Delete update v${rel.versionName}",
-                                                    tint = MarketRed,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-                                        }
                                     }
                                 }
                                 if (rel.releaseNotes.isNotBlank()) {
@@ -742,7 +862,10 @@ fun SettingsView(
                                             AppUpdateInstaller.startUpdateDownloadAndInstall(
                                                 context = context,
                                                 rawUrl = rel.apkDownloadUrl,
-                                                versionName = rel.versionName
+                                                versionName = rel.versionName,
+                                                onDownloadCompleted = { method ->
+                                                    onUpdateDownloaded?.invoke(rel.toConfig(), method)
+                                                }
                                             )
                                         },
                                         colors = ButtonDefaults.buttonColors(
@@ -750,11 +873,45 @@ fun SettingsView(
                                             contentColor = Color.Black
                                         ),
                                         shape = RoundedCornerShape(8.dp),
-                                        modifier = Modifier.fillMaxWidth().height(38.dp)
+                                        modifier = Modifier.fillMaxWidth().height(48.dp)
                                     ) {
-                                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Install v${rel.versionName}", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                                        Text("Install v${rel.versionName}", fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                                    }
+                                }
+                                // Full-width unclipped Delete button strictly for Admin (kmjashwanth01@gmail.com / krsmcxofficial@gmail.com)
+                                if (isAdminAccount && isDeletableRelease) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (!isGoogleAdmin) {
+                                                showAdminVerifyDialog = true
+                                            } else {
+                                                releaseToDelete = rel
+                                            }
+                                        },
+                                        enabled = !isPublishingUpdate,
+                                        shape = RoundedCornerShape(8.dp),
+                                        border = androidx.compose.foundation.BorderStroke(1.dp, MarketRed),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFF8A80)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("btn_delete_update_${rel.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = "Delete update v${rel.versionName}",
+                                            tint = MarketRed,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Delete Update v${rel.versionName} (Admin)",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
                                     }
                                 }
                             }
@@ -812,7 +969,7 @@ fun SettingsView(
 
                     if (!isGoogleAdmin) {
                         Text(
-                            text = "Sign in with Admin Cloud account (kmjashwanth01@gmail.com or krsmcxofficial@gmail.com) to publish updates securely:",
+                            text = "Sign in with Admin Cloud account (kmjashwanth01@gmail.com, krsmcxofficial@gmail.com, or ks95025@gmail.com) to publish or delete updates securely:",
                             color = Color(0xFFFFC5C5),
                             fontSize = 11.sp
                         )
@@ -974,19 +1131,23 @@ fun SettingsView(
 
                     Button(
                         onClick = {
-                            val code = versionCodeInput.toLongOrNull() ?: (BuildConfig.VERSION_CODE.toLong() + 1L)
-                            onPublishAppUpdate(
-                                code,
-                                versionNameInput.ifBlank { "1.1" },
-                                apkUrlInput.trim(),
-                                releaseNotesInput.trim(),
-                                forceUpdateInput,
-                                updateEnabledInput,
-                                targetUsernameInput.trim(),
-                                alsoBroadcastNoticeInput
-                            )
+                            if (!isGoogleAdmin) {
+                                showAdminVerifyDialog = true
+                            } else {
+                                val code = versionCodeInput.toLongOrNull() ?: (BuildConfig.VERSION_CODE.toLong() + 1L)
+                                onPublishAppUpdate(
+                                    code,
+                                    versionNameInput.ifBlank { "1.1" },
+                                    apkUrlInput.trim(),
+                                    releaseNotesInput.trim(),
+                                    forceUpdateInput,
+                                    updateEnabledInput,
+                                    targetUsernameInput.trim(),
+                                    alsoBroadcastNoticeInput
+                                )
+                            }
                         },
-                        enabled = !isPublishingUpdate && isGoogleAdmin,
+                        enabled = !isPublishingUpdate,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = GoldPrimary,
                             contentColor = Color.Black
@@ -1008,18 +1169,12 @@ fun SettingsView(
                         }
                     }
 
-                    val hasDeletableReleasedUpdates = (appUpdateConfig?.isUpdateEnabled == true) ||
-                        updatesHistory.any { it.id != "v1_0_initial" || it.versionCode > 1L || it.isUpdateEnabled }
-
-                    if (hasDeletableReleasedUpdates) {
+                    // Show Delete All Released Updates ONLY when at least one update has been released
+                    if (hasReleasedUpdates) {
                         OutlinedButton(
                             onClick = {
                                 if (!isGoogleAdmin) {
-                                    Toast.makeText(
-                                        context,
-                                        "Please sign in with the Admin Cloud Account above first to delete released updates.",
-                                        Toast.LENGTH_LONG
-                                    ).show()
+                                    showAdminVerifyDialog = true
                                 } else {
                                     showDeleteAllUpdatesConfirm = true
                                 }
@@ -1033,13 +1188,13 @@ fun SettingsView(
                                 .height(48.dp)
                                 .testTag("btn_delete_active_update")
                         ) {
-                            Icon(Icons.Default.DeleteForever, contentDescription = "Delete Released Updates", modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.DeleteForever, contentDescription = "Delete All Released Updates", tint = MarketRed, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Delete Released Update(s)", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                            Text("Delete All Released Updates", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
                         }
                     }
 
-                    if (appUpdateConfig != null) {
+                    if (appUpdateConfig != null && hasReleasedUpdates) {
                         OutlinedButton(
                             onClick = onOpenUpdateDialog,
                             shape = RoundedCornerShape(10.dp),
@@ -1056,7 +1211,111 @@ fun SettingsView(
                         }
                     }
 
-                    if (isGoogleAdmin) {
+                    if (isGoogleAdmin || updateDownloads.isNotEmpty()) {
+                        HorizontalDivider(color = TitaniumBorder)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Update Downloads (${updateDownloads.size})",
+                                color = MarketGreen,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.testTag("admin_update_downloads_header")
+                            )
+                            TextButton(
+                                onClick = onLoadUpdateDownloads,
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("btn_refresh_update_downloads")
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = "Refresh Update Downloads", tint = MarketGreen, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Refresh", color = MarketGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+
+                        if (updateDownloads.isEmpty()) {
+                            Text(
+                                text = "Users who download an app update will appear here with their name, version, device, and exact download time.",
+                                color = Color.LightGray,
+                                fontSize = 10.5.sp
+                            )
+                        } else {
+                            updateDownloads.take(100).forEach { dl ->
+                                val downloadedAtText = formatLastUsedDateTime(dl.downloadedAt?.toDate()?.time)
+                                val displayName = dl.name.takeIf { it.isNotBlank() && !it.equals(dl.username, ignoreCase = true) }
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = TitaniumBackground,
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, MarketGreen.copy(alpha = 0.4f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 3.dp)
+                                        .testTag("update_download_item_${dl.username}_v${dl.versionCode}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Text(
+                                                text = if (displayName != null) "$displayName (@${dl.username})" else "@${dl.username}",
+                                                color = Color.White,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                text = "Downloaded v${dl.versionName} (Build ${dl.versionCode}) • ${dl.deviceModel}",
+                                                color = Color.LightGray,
+                                                fontSize = 10.sp
+                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.DownloadDone,
+                                                    contentDescription = "Downloaded time",
+                                                    tint = MarketGreen,
+                                                    modifier = Modifier.size(12.dp)
+                                                )
+                                                Text(
+                                                    text = "Downloaded: $downloadedAtText",
+                                                    color = GoldLight,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Medium
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Surface(
+                                            shape = RoundedCornerShape(4.dp),
+                                            color = MarketGreenGlow
+                                        ) {
+                                            Text(
+                                                text = if (dl.downloadMethod.equals("browser", ignoreCase = true)) "BROWSER" else "IN-APP",
+                                                color = MarketGreen,
+                                                fontSize = 8.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (isGoogleAdmin || appInstallations.isNotEmpty()) {
                         HorizontalDivider(color = TitaniumBorder)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1081,45 +1340,97 @@ fun SettingsView(
 
                         if (appInstallations.isEmpty()) {
                             Text(
-                                text = "User build versions appear here automatically when traders open the app.",
+                                text = "User build versions and last-used date & time appear here automatically when traders open the app.",
                                 color = Color.LightGray,
                                 fontSize = 10.5.sp
                             )
                         } else {
                             val latestTargetBuild = appUpdateConfig?.latestVersionCode ?: BuildConfig.VERSION_CODE.toLong()
-                            appInstallations.take(15).forEach { inst ->
+                            val downloadedUsernamesForLatest = remember(updateDownloads, latestTargetBuild) {
+                                updateDownloads
+                                    .filter { it.versionCode >= latestTargetBuild }
+                                    .map { it.username.trim().removePrefix("@").lowercase() }
+                                    .toSet()
+                            }
+                            appInstallations.take(50).forEach { inst ->
                                 val isCurrent = inst.versionCode >= latestTargetBuild
-                                Row(
+                                val hasDownloadedLatest = inst.username.trim().removePrefix("@").lowercase() in downloadedUsernamesForLatest
+                                val lastUsedFormatted = formatLastUsedDateTime(inst.updatedAt?.toDate()?.time)
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = TitaniumBackground,
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, TitaniumBorder),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(vertical = 3.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                        .padding(vertical = 3.dp)
+                                        .testTag("user_app_version_item_${inst.username}")
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "@${inst.username} • ${inst.deviceModel}",
-                                            color = Color.White,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        Text(
-                                            text = "v${inst.versionName} (Build ${inst.versionCode})",
-                                            color = Color.LightGray,
-                                            fontSize = 10.sp
-                                        )
-                                    }
-                                    Surface(
-                                        shape = RoundedCornerShape(4.dp),
-                                        color = if (isCurrent) MarketGreenGlow else Color(0xFF451A03)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text(
-                                            text = if (isCurrent) "LATEST" else "OUTDATED",
-                                            color = if (isCurrent) MarketGreen else GoldPrimary,
-                                            fontSize = 8.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                                        )
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Text(
+                                                text = "@${inst.username} • ${inst.deviceModel}",
+                                                color = Color.White,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                text = "v${inst.versionName} (Build ${inst.versionCode})",
+                                                color = Color.LightGray,
+                                                fontSize = 10.sp
+                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Schedule,
+                                                    contentDescription = "Last used date and time",
+                                                    tint = GoldPrimary,
+                                                    modifier = Modifier.size(12.dp)
+                                                )
+                                                Text(
+                                                    text = "Last used: $lastUsedFormatted",
+                                                    color = GoldLight,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    modifier = Modifier.testTag("user_last_used_${inst.username}")
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Surface(
+                                            shape = RoundedCornerShape(4.dp),
+                                            color = when {
+                                                isCurrent -> MarketGreenGlow
+                                                hasDownloadedLatest -> Color(0xFF0C4A6E)
+                                                else -> Color(0xFF451A03)
+                                            }
+                                        ) {
+                                            Text(
+                                                text = when {
+                                                    isCurrent -> "LATEST"
+                                                    hasDownloadedLatest -> "DOWNLOADED"
+                                                    else -> "OUTDATED"
+                                                },
+                                                color = when {
+                                                    isCurrent -> MarketGreen
+                                                    hasDownloadedLatest -> Color(0xFF38BDF8)
+                                                    else -> GoldPrimary
+                                                },
+                                                fontSize = 8.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1405,6 +1716,61 @@ fun SettingsView(
             dismissButton = {
                 OutlinedButton(onClick = { showDeleteAllUpdatesConfirm = false }) {
                     Text("Cancel", color = Color.LightGray)
+                }
+            },
+            containerColor = TitaniumDarkSurface
+        )
+    }
+
+    // ADMIN CLOUD VERIFICATION DIALOG (ONLY kmjashwanth01@gmail.com or krsmcxofficial@gmail.com)
+    if (isAdminAccount && showAdminVerifyDialog) {
+        AlertDialog(
+            onDismissRequest = { showAdminVerifyDialog = false },
+            title = {
+                Text("Verify Admin Cloud Account", fontWeight = FontWeight.Bold, color = GoldPrimary)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Only authorized Admin accounts (kmjashwanth01@gmail.com, krsmcxofficial@gmail.com, or ks95025@gmail.com) can release or delete updates in Cloud Database. Tap below to verify your Admin Cloud session:",
+                        color = Color.White,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp
+                    )
+                    com.example.util.GoogleSignInButton(
+                        onAuthSuccess = { firebaseUser ->
+                            val signedEmail = firebaseUser.email.orEmpty()
+                            googleSignedInEmail = signedEmail
+                            UserAccountManager.onGoogleSignIn(
+                                uid = firebaseUser.uid,
+                                email = firebaseUser.email,
+                                displayName = firebaseUser.displayName
+                            )
+                            if (AdminCloudDatabaseRepository.isAuthorizedAdminEmail(signedEmail)) {
+                                showAdminVerifyDialog = false
+                                Toast.makeText(
+                                    context,
+                                    "Admin verified ($signedEmail). You can now release or delete updates.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            } else {
+                                Toast.makeText(
+                                    context,
+                                    "Access denied: $signedEmail is not an authorized Admin email.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        },
+                        onAuthError = { err ->
+                            Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                        }
+                    )
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                OutlinedButton(onClick = { showAdminVerifyDialog = false }) {
+                    Text("Close", color = Color.LightGray)
                 }
             },
             containerColor = TitaniumDarkSurface

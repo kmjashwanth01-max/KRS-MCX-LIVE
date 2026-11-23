@@ -20,6 +20,7 @@ import com.example.data.repository.CloudAnnouncement
 import com.example.data.repository.CloudAppInstallation
 import com.example.data.repository.CloudAppUpdateConfig
 import com.example.data.repository.CloudAppUpdateRecord
+import com.example.data.repository.CloudUpdateDownload
 import com.example.model.OrderBookEntry
 import com.example.model.PricePoint
 import com.example.util.BrandSanitizer
@@ -114,6 +115,12 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
     private val _isRefreshingAnnouncements = MutableStateFlow(false)
     val isRefreshingAnnouncements: StateFlow<Boolean> = _isRefreshingAnnouncements.asStateFlow()
 
+    private val _isDeletingAnnouncement = MutableStateFlow(false)
+    val isDeletingAnnouncement: StateFlow<Boolean> = _isDeletingAnnouncement.asStateFlow()
+
+    private val _announcementActionMessage = MutableStateFlow<String?>(null)
+    val announcementActionMessage: StateFlow<String?> = _announcementActionMessage.asStateFlow()
+
     private val _showAnnouncementLaunchDialog = MutableStateFlow(true)
     val showAnnouncementLaunchDialog: StateFlow<Boolean> = _showAnnouncementLaunchDialog.asStateFlow()
 
@@ -142,14 +149,53 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
     private val _appInstallations = MutableStateFlow<List<CloudAppInstallation>>(emptyList())
     val appInstallations: StateFlow<List<CloudAppInstallation>> = _appInstallations.asStateFlow()
 
+    private val _updateDownloads = MutableStateFlow<List<CloudUpdateDownload>>(emptyList())
+    val updateDownloads: StateFlow<List<CloudUpdateDownload>> = _updateDownloads.asStateFlow()
+
+    private val _downloadedUpdateKey = MutableStateFlow<String?>(null)
+    val downloadedUpdateKey: StateFlow<String?> = _downloadedUpdateKey.asStateFlow()
+
     private val _updatesHistory = MutableStateFlow<List<CloudAppUpdateRecord>>(emptyList())
     val updatesHistory: StateFlow<List<CloudAppUpdateRecord>> = _updatesHistory.asStateFlow()
 
     private var lastForegroundUpdateCheckMs: Long = 0L
-    private var lastNotifiedUpdateVersionCode: Long = 0L
+    private var lastNotifiedUpdateReleaseKey: String = ""
     private var lastReportedUsername: String? = null
+    private var lastReportedHeartbeatMs: Long = 0L
+
+    private fun getDownloadedUpdatePrefs(application: Application?): android.content.SharedPreferences? {
+        return application?.applicationContext?.getSharedPreferences(
+            "krs_downloaded_updates_prefs",
+            android.content.Context.MODE_PRIVATE
+        )
+    }
+
+    private fun loadDownloadedReleaseKey(application: Application?, username: String?): String? {
+        val prefs = getDownloadedUpdatePrefs(application) ?: return null
+        val cleanUser = username.orEmpty().trim().removePrefix("@").lowercase()
+        if (cleanUser.isNotBlank()) {
+            val perUser = prefs.getString("downloaded_release_user_$cleanUser", null)
+            if (!perUser.isNullOrBlank()) return perUser
+        }
+        return prefs.getString("downloaded_release_device", null)?.takeIf { it.isNotBlank() }
+    }
+
+    private fun isReleaseAlreadyDownloaded(
+        application: Application?,
+        config: CloudAppUpdateConfig,
+        username: String?
+    ): Boolean {
+        val savedKey = _downloadedUpdateKey.value ?: loadDownloadedReleaseKey(application, username)
+        return !savedKey.isNullOrBlank() && savedKey == config.releaseKey()
+    }
 
     init {
+        // Load persisted downloaded update fingerprint so already-downloaded releases never re-popup
+        _downloadedUpdateKey.value = loadDownloadedReleaseKey(
+            application,
+            com.example.util.UserAccountManager.currentUser.value?.username
+        )
+
         // Warm live news feeds & trigger initial JASHX AI commentary + prediction
         JashxKnowledgeDatabase.refreshLiveFeedsAsync(force = true)
         requestAiAnalysis()
@@ -175,6 +221,7 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
         // Isolate chat history per individual user profile and sync installed app version telemetry
         viewModelScope.launch {
             com.example.util.UserAccountManager.currentUser.collect { user ->
+                _downloadedUpdateKey.value = loadDownloadedReleaseKey(application, user?.username)
                 if (user != null) {
                     val saved = com.example.util.UserAccountManager.loadUserChat(user.id)
                     if (saved.isNotEmpty()) {
@@ -193,11 +240,16 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
         }
     }
 
-    private fun reportUserAppVersion(application: Application?, username: String) {
+    private fun reportUserAppVersion(application: Application?, username: String, force: Boolean = false) {
         if (application == null) return
         val cleanUser = username.trim().removePrefix("@")
-        if (cleanUser.isBlank() || cleanUser == lastReportedUsername) return
+        if (cleanUser.isBlank()) return
+        val now = System.currentTimeMillis()
+        if (!force && cleanUser == lastReportedUsername && (now - lastReportedHeartbeatMs) < 60_000L) {
+            return
+        }
         lastReportedUsername = cleanUser
+        lastReportedHeartbeatMs = now
         viewModelScope.launch {
             runCatching {
                 val model = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim()
@@ -257,6 +309,36 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
         _showAnnouncementLaunchDialog.value = true
     }
 
+    fun clearAnnouncementActionMessage() {
+        _announcementActionMessage.value = null
+    }
+
+    fun deleteAnnouncementAsAdmin(announcement: CloudAnnouncement) {
+        val appCtx = getApplication<Application>()
+        viewModelScope.launch {
+            _isDeletingAnnouncement.value = true
+            _announcementActionMessage.value = null
+            try {
+                val cloudRepo = AdminCloudDatabaseRepository(appCtx)
+                val res = cloudRepo.deleteAnnouncementAsAdmin(announcement.id)
+                res.onSuccess {
+                    _announcements.value = _announcements.value.filterNot { it.id == announcement.id }
+                    refreshAnnouncements()
+                    _announcementActionMessage.value = "Deleted notice \"${announcement.title}\"."
+                }.onFailure { err ->
+                    val rawErr = err.localizedMessage ?: err.message ?: "Admin Cloud Sign-In required."
+                    _announcementActionMessage.value = "Delete failed: ${BrandSanitizer.sanitizeForUserDisplay(rawErr)}"
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _announcementActionMessage.value = "Delete failed: ${BrandSanitizer.sanitizeForUserDisplay(e.localizedMessage ?: "Error")}"
+            } finally {
+                _isDeletingAnnouncement.value = false
+            }
+        }
+    }
+
     private fun bootstrapAndObserveAppUpdate(application: Application?) {
         if (application == null) return
         val cloudRepo = AdminCloudDatabaseRepository(application.applicationContext)
@@ -290,11 +372,14 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
     private fun handleIncomingAppUpdateConfig(application: Application, config: CloudAppUpdateConfig?) {
         if (config == null) return
         val currentUsername = com.example.util.UserAccountManager.currentUser.value?.username
+        val alreadyDownloaded = isReleaseAlreadyDownloaded(application, config, currentUsername)
         val eligible = config.isUpdateEnabled &&
             config.latestVersionCode > BuildConfig.VERSION_CODE.toLong() &&
-            config.appliesToUser(currentUsername)
-        if (eligible && config.latestVersionCode > lastNotifiedUpdateVersionCode) {
-            lastNotifiedUpdateVersionCode = config.latestVersionCode
+            config.appliesToUser(currentUsername) &&
+            !alreadyDownloaded
+        val key = config.releaseKey()
+        if (eligible && key != lastNotifiedUpdateReleaseKey) {
+            lastNotifiedUpdateReleaseKey = key
             _updateDismissedForSession.value = false
             NotificationHelper.sendAppUpdateNotification(
                 context = application.applicationContext,
@@ -306,6 +391,10 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
     }
 
     fun onAppForegrounded() {
+        val currentUsername = com.example.util.UserAccountManager.currentUser.value?.username
+        if (!currentUsername.isNullOrBlank()) {
+            reportUserAppVersion(getApplication(), currentUsername, force = false)
+        }
         val now = System.currentTimeMillis()
         if (now - lastForegroundUpdateCheckMs < 15_000L) return
         lastForegroundUpdateCheckMs = now
@@ -323,7 +412,7 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
                 val cloudRepo = AdminCloudDatabaseRepository(appCtx)
                 runCatching {
                     cloudRepo.listUpdatesHistory().onSuccess { list ->
-                        if (list.isNotEmpty()) _updatesHistory.value = list
+                        _updatesHistory.value = list
                     }
                 }
                 val res = cloudRepo.getAppUpdateConfig()
@@ -332,16 +421,19 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
                     handleIncomingAppUpdateConfig(appCtx, cfg)
                     val installedCode = BuildConfig.VERSION_CODE.toLong()
                     val currentUsername = com.example.util.UserAccountManager.currentUser.value?.username
+                    val alreadyDownloaded = cfg != null && isReleaseAlreadyDownloaded(appCtx, cfg, currentUsername)
                     val eligible = cfg != null &&
                         cfg.isUpdateEnabled &&
                         cfg.latestVersionCode > installedCode &&
                         cfg.appliesToUser(currentUsername)
-                    if (eligible && cfg != null) {
+                    if (eligible && cfg != null && !alreadyDownloaded) {
                         _updateCheckMessage.value = "Update v${cfg.latestVersionName} (Build ${cfg.latestVersionCode}) is available!"
                         if (manualTrigger) {
                             _updateDismissedForSession.value = false
                             _showUpdateDialogExplicitly.value = true
                         }
+                    } else if (eligible && cfg != null && alreadyDownloaded && manualTrigger) {
+                        _updateCheckMessage.value = "You already downloaded v${cfg.latestVersionName} (Build ${cfg.latestVersionCode}). You'll be notified when a newer update is released."
                     } else if (manualTrigger) {
                         _updateCheckMessage.value = "You're up to date (v${BuildConfig.VERSION_NAME} • Build $installedCode)."
                     }
@@ -374,12 +466,64 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
         _updateDismissedForSession.value = true
     }
 
+    /**
+     * Called when a user downloads an OTA update (in-app APK or browser).
+     * 1. Persists the releaseKey locally so the update popup & notification NEVER reappear
+     *    until Admin publishes a NEW update.
+     * 2. Logs the user's download in Cloud Firestore `/update_downloads` so Admin can see
+     *    exactly who downloaded the update.
+     */
+    fun recordUserUpdateDownload(config: CloudAppUpdateConfig, downloadMethod: String) {
+        val app = getApplication<Application>()
+        val user = com.example.util.UserAccountManager.currentUser.value
+        val key = config.releaseKey()
+        val cleanUsername = user?.username?.trim()?.removePrefix("@").orEmpty().ifBlank { "guest" }
+
+        getDownloadedUpdatePrefs(app)?.edit()?.apply {
+            putString("downloaded_release_device", key)
+            if (cleanUsername != "guest") {
+                putString("downloaded_release_user_${cleanUsername.lowercase()}", key)
+            }
+            apply()
+        }
+        _downloadedUpdateKey.value = key
+        lastNotifiedUpdateReleaseKey = key
+        _showUpdateDialogExplicitly.value = false
+        _updateDismissedForSession.value = true
+
+        viewModelScope.launch {
+            runCatching {
+                val model = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim()
+                AdminCloudDatabaseRepository(app.applicationContext).recordUpdateDownload(
+                    username = cleanUsername,
+                    name = user?.name.orEmpty().ifBlank { cleanUsername },
+                    email = user?.email.orEmpty(),
+                    versionCode = config.latestVersionCode,
+                    versionName = config.latestVersionName,
+                    releaseKey = key,
+                    deviceModel = model,
+                    downloadMethod = downloadMethod
+                )
+            }
+        }
+    }
+
     fun loadAppInstallationsForAdmin() {
         val appCtx = getApplication<Application>()
         viewModelScope.launch {
             runCatching {
                 AdminCloudDatabaseRepository(appCtx).listAppInstallationsForAdmin()
                     .onSuccess { list -> _appInstallations.value = list }
+            }
+        }
+    }
+
+    fun loadUpdateDownloadsForAdmin() {
+        val appCtx = getApplication<Application>()
+        viewModelScope.launch {
+            runCatching {
+                AdminCloudDatabaseRepository(appCtx).listUpdateDownloadsForAdmin()
+                    .onSuccess { list -> _updateDownloads.value = list }
             }
         }
     }
@@ -436,6 +580,7 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
                         _updatesHistory.value = history
                     }
                     loadAppInstallationsForAdmin()
+                    loadUpdateDownloadsForAdmin()
                     val audienceLabel = if (cleanTarget.isBlank()) "all users" else "@$cleanTarget"
                     _updatePublishMessage.value = if (isUpdateEnabled) {
                         "Saved in /updates database & published v$latestVersionName (Build $latestVersionCode) for $audienceLabel."
@@ -465,8 +610,10 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
                 val cloudRepo = AdminCloudDatabaseRepository(appCtx)
                 val res = cloudRepo.deleteAppUpdateAsAdmin(record)
                 res.onSuccess {
+                    lastNotifiedUpdateReleaseKey = ""
                     _showUpdateDialogExplicitly.value = false
                     _updateDismissedForSession.value = true
+                    _updatesHistory.value = _updatesHistory.value.filterNot { it.id == record.id }
                     cloudRepo.getAppUpdateConfig().onSuccess { updatedCfg ->
                         _appUpdateConfig.value = updatedCfg
                     }
@@ -476,7 +623,7 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
                     refreshAnnouncements()
                     _updatePublishMessage.value = "Deleted update v${record.versionName} (Build ${record.versionCode}) from /updates database."
                 }.onFailure { err ->
-                    val rawErr = err.localizedMessage ?: err.message ?: "Sign in with Admin Cloud account first"
+                    val rawErr = err.localizedMessage ?: err.message ?: "Sign in with an authorized Admin email (kmjashwanth01@gmail.com, krsmcxofficial@gmail.com, or ks95025@gmail.com) first"
                     _updatePublishMessage.value = "Delete failed: ${BrandSanitizer.sanitizeForUserDisplay(rawErr)}"
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -498,6 +645,7 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
                 val cloudRepo = AdminCloudDatabaseRepository(appCtx)
                 val res = cloudRepo.deleteAllReleasedUpdatesAsAdmin()
                 res.onSuccess { deletedCount ->
+                    lastNotifiedUpdateReleaseKey = ""
                     _showUpdateDialogExplicitly.value = false
                     _updateDismissedForSession.value = true
                     cloudRepo.getAppUpdateConfig().onSuccess { updatedCfg ->
@@ -510,10 +658,10 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
                     _updatePublishMessage.value = if (deletedCount > 0) {
                         "Deleted $deletedCount released update(s) and reset active update popup."
                     } else {
-                        "Active update popup reset (no pending releases remained in /updates)."
+                        "Active update popup reset (all released updates cleared from /updates)."
                     }
                 }.onFailure { err ->
-                    val rawErr = err.localizedMessage ?: err.message ?: "Sign in with Admin Cloud account first"
+                    val rawErr = err.localizedMessage ?: err.message ?: "Sign in with an authorized Admin email (kmjashwanth01@gmail.com, krsmcxofficial@gmail.com, or ks95025@gmail.com) first"
                     _updatePublishMessage.value = "Delete failed: ${BrandSanitizer.sanitizeForUserDisplay(rawErr)}"
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {

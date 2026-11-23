@@ -140,6 +140,7 @@ class WidgetLiveTickerService : Service() {
         tickerJob?.cancel()
         tickerJob = serviceScope.launch {
             while (isActive) {
+                val cycleStartMs = System.currentTimeMillis()
                 if (!WidgetPriceTracker.hasActiveWidgets(this@WidgetLiveTickerService)) {
                     stopSelf()
                     break
@@ -169,7 +170,9 @@ class WidgetLiveTickerService : Service() {
                         )
                     } catch (_: Throwable) {}
                 }
-                delay(1000L)
+                val elapsed = System.currentTimeMillis() - cycleStartMs
+                val sleepMs = (1000L - elapsed).coerceIn(150L, 1000L)
+                delay(sleepMs)
             }
         }
     }

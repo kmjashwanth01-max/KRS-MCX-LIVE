@@ -104,6 +104,73 @@ class McxRatesRepository(private val context: Context? = null) {
                 else -> "Reopens Next 9:00 AM"
             }
         }
+
+        data class WidgetMarketStatusInfo(
+            val isOpen: Boolean,
+            val badgeText: String,
+            val nextTransitionShort: String,
+            val compactStatusLine: String
+        )
+
+        /**
+         * Compact market Open/Closed & next Open/Close schedule for home screen widgets.
+         * Market schedule: Mon-Fri 09:00 AM - 12:00 AM (Midnight) IST.
+         */
+        fun getWidgetMarketStatusInfo(
+            cal: Calendar = getIstCalendar(),
+            serverExplicitlyClosed: Boolean = false
+        ): WidgetMarketStatusInfo {
+            val dayOfWeek = cal.get(Calendar.DAY_OF_WEEK)
+            val currentMinutesOfDay = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+            val isWeekday = dayOfWeek in Calendar.MONDAY..Calendar.FRIDAY
+            val isOpenNow = isMcxMarketOpenForCalendar(cal) && !serverExplicitlyClosed
+
+            if (isOpenNow) {
+                val minsToClose = (1440 - currentMinutesOfDay).coerceAtLeast(1)
+                val h = minsToClose / 60
+                val m = minsToClose % 60
+                val countdown = if (h > 0) "${h}h ${m}m" else "${m}m"
+                return WidgetMarketStatusInfo(
+                    isOpen = true,
+                    badgeText = "OPEN",
+                    nextTransitionShort = "Closes 12:00 AM ($countdown)",
+                    compactStatusLine = "Open • Closes 12:00 AM"
+                )
+            }
+
+            return when {
+                dayOfWeek == Calendar.SATURDAY || dayOfWeek == Calendar.SUNDAY -> WidgetMarketStatusInfo(
+                    isOpen = false,
+                    badgeText = "CLOSED",
+                    nextTransitionShort = "Opens Mon 9:00 AM",
+                    compactStatusLine = "Closed • Opens Mon 9:00 AM"
+                )
+                isWeekday && currentMinutesOfDay < 540 -> {
+                    val minsToOpen = (540 - currentMinutesOfDay).coerceAtLeast(1)
+                    val h = minsToOpen / 60
+                    val m = minsToOpen % 60
+                    val countdown = if (h > 0) "${h}h ${m}m" else "${m}m"
+                    WidgetMarketStatusInfo(
+                        isOpen = false,
+                        badgeText = "CLOSED",
+                        nextTransitionShort = "Opens 9:00 AM ($countdown)",
+                        compactStatusLine = "Closed • Opens Today 9:00 AM"
+                    )
+                }
+                serverExplicitlyClosed && dayOfWeek == Calendar.FRIDAY -> WidgetMarketStatusInfo(
+                    isOpen = false,
+                    badgeText = "CLOSED",
+                    nextTransitionShort = "Opens Mon 9:00 AM",
+                    compactStatusLine = "Closed • Opens Mon 9:00 AM"
+                )
+                else -> WidgetMarketStatusInfo(
+                    isOpen = false,
+                    badgeText = "CLOSED",
+                    nextTransitionShort = "Opens 9:00 AM",
+                    compactStatusLine = "Closed • Opens Tomorrow 9:00 AM"
+                )
+            }
+        }
     }
 
     private val repositoryScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -157,8 +224,15 @@ class McxRatesRepository(private val context: Context? = null) {
     private var hasReceivedRealApiResponse: Boolean = false
 
     init {
-        // Initialize default baseline from initial feed
-        val initialFeed = VijayBullionFeed()
+        // Hydrate exact lastly-updated prices from persistent storage so rates survive restarts & midnight closure
+        val initialFeed = if (context != null) {
+            WidgetPriceTracker.loadLastFeed(context)
+        } else {
+            VijayBullionFeed()
+        }
+        if (context != null) {
+            hasReceivedRealApiResponse = WidgetPriceTracker.hasReceivedRealResponse(context)
+        }
         _activeVijayFeed.value = initialFeed
         updateMarketStatus(initialFeed)
         updateContractsFromFeed(initialFeed, isInitial = true)
@@ -229,8 +303,9 @@ class McxRatesRepository(private val context: Context? = null) {
             var lastValidFeed: VijayBullionFeed = _activeVijayFeed.value
             var lastNetworkFeed: VijayBullionFeed? = null
             while (isActive) {
+                val cycleStartMs = System.currentTimeMillis()
                 try {
-                    val rawFeed = withTimeoutOrNull(2800L) {
+                    val rawFeed = withTimeoutOrNull(2500L) {
                         VijayBullionApiClient.fetchLatestBroadcast()
                     }
                     val liveFeed = if (rawFeed != null) {
@@ -294,7 +369,9 @@ class McxRatesRepository(private val context: Context? = null) {
                     updateContractsFromFeed(recoveryFeed, isInitial = false)
                     com.example.util.AppDiagnosticsManager.logSyncError("Sync hold: ${e.message}")
                 }
-                delay(1000L) // Poll every 1 second
+                val elapsed = System.currentTimeMillis() - cycleStartMs
+                val sleepMs = (1000L - elapsed).coerceIn(150L, 1000L)
+                delay(sleepMs) // Strict 1-second cadence without network-latency drift
             }
         }
     }
@@ -320,17 +397,30 @@ class McxRatesRepository(private val context: Context? = null) {
             PriceTickDirection.UNCHANGED
         }
 
-        // 1. Physical Gold 999 10g
-        // 1. Physical Gold 999 10g (Exact sync with Vijay Bullion)
+        val savedPhysHL = if (isInitial && context != null) {
+            WidgetPriceTracker.loadPhysicalHighLow(context)
+        } else {
+            null
+        }
+
+        // 1. Physical Gold 999 10g (Exact sync with Vijay Bullion + Ravindran Jewellers backup)
         val prevGold = currentList["gold_999"]
         val goldLtp = feed.goldBarRate10g
         val goldPrev = prevGold?.ltp ?: goldLtp
-        val goldBid = goldLtp
+        val goldBid = if (feed.goldBarBuy10g > 10000.0) feed.goldBarBuy10g else goldLtp
         val goldAsk = goldLtp
         val goldBidTick = if (isInitial) PriceTickDirection.UP else resolveTick(goldBid, prevGold?.bidPrice ?: goldPrev, prevGold?.bidTickDirection ?: heartbeatTick)
         val goldAskTick = if (isInitial) PriceTickDirection.UP else resolveTick(goldAsk, prevGold?.askPrice ?: goldPrev, prevGold?.askTickDirection ?: heartbeatTick)
-        val goldHigh = if (isInitial) goldLtp + 120.0 else maxOf(prevGold?.high ?: goldLtp, goldLtp)
-        val goldLow = if (isInitial) goldLtp - 150.0 else minOf(prevGold?.low ?: goldLtp, goldLtp)
+        val goldHigh = if (isInitial) {
+            maxOf(savedPhysHL?.goldHigh ?: (goldLtp + 120.0), goldLtp)
+        } else {
+            maxOf(prevGold?.high ?: goldLtp, goldLtp)
+        }
+        val goldLow = if (isInitial) {
+            minOf(savedPhysHL?.goldLow ?: (goldLtp - 150.0), goldLtp)
+        } else {
+            minOf(prevGold?.low ?: goldLtp, goldLtp)
+        }
         val goldContract = CommodityContract(
             id = "gold_999",
             symbol = "GOLD 999",
@@ -354,16 +444,27 @@ class McxRatesRepository(private val context: Context? = null) {
             askTickDirection = goldAskTick
         )
 
-        // 2. Physical Silver 1kg (Exact sync with Vijay Bullion)
+        // 2. Physical Silver 1kg (Exact sync with Vijay Bullion + Ravindran Jewellers backup)
         val prevSilver = currentList["silver_1kg"]
         val silverLtp = feed.silverBarRate1kg
         val silverPrev = prevSilver?.ltp ?: silverLtp
-        val silverBid = silverLtp
+        val silverBid = if (feed.silverBarBuy1kg > 10000.0) feed.silverBarBuy1kg else silverLtp
         val silverAsk = silverLtp
         val silverBidTick = if (isInitial) PriceTickDirection.UP else resolveTick(silverBid, prevSilver?.bidPrice ?: silverPrev, prevSilver?.bidTickDirection ?: heartbeatTick)
         val silverAskTick = if (isInitial) PriceTickDirection.UP else resolveTick(silverAsk, prevSilver?.askPrice ?: silverPrev, prevSilver?.askTickDirection ?: heartbeatTick)
-        val silverHigh = if (isInitial) silverLtp + 250.0 else maxOf(prevSilver?.high ?: silverLtp, silverLtp)
-        val silverLow = if (isInitial) silverLtp - 300.0 else minOf(prevSilver?.low ?: silverLtp, silverLtp)
+        val silverHigh = if (isInitial) {
+            maxOf(savedPhysHL?.silverHigh ?: (silverLtp + 250.0), silverLtp)
+        } else {
+            maxOf(prevSilver?.high ?: silverLtp, silverLtp)
+        }
+        val silverLow = if (isInitial) {
+            minOf(savedPhysHL?.silverLow ?: (silverLtp - 300.0), silverLtp)
+        } else {
+            minOf(prevSilver?.low ?: silverLtp, silverLtp)
+        }
+        if (!isInitial && context != null && hasReceivedRealApiResponse) {
+            WidgetPriceTracker.savePhysicalHighLow(context, goldHigh, goldLow, silverHigh, silverLow)
+        }
         val silverContract = CommodityContract(
             id = "silver_1kg",
             symbol = "SILVER 1KG",
@@ -392,8 +493,8 @@ class McxRatesRepository(private val context: Context? = null) {
         val mcxGoldLtp = feed.mcxGoldLtp
         val mcxGoldBid = feed.mcxGoldBid
         val mcxGoldAsk = feed.mcxGoldAsk
-        val mcxGoldBidTick = if (isInitial) PriceTickDirection.UP else resolveTick(mcxGoldBid, prevMcxGold?.bidPrice ?: 145000.0, prevMcxGold?.bidTickDirection ?: heartbeatTick)
-        val mcxGoldAskTick = if (isInitial) PriceTickDirection.UP else resolveTick(mcxGoldAsk, prevMcxGold?.askPrice ?: 145050.0, prevMcxGold?.askTickDirection ?: heartbeatTick)
+        val mcxGoldBidTick = if (isInitial) PriceTickDirection.UP else resolveTick(mcxGoldBid, prevMcxGold?.bidPrice ?: mcxGoldBid, prevMcxGold?.bidTickDirection ?: heartbeatTick)
+        val mcxGoldAskTick = if (isInitial) PriceTickDirection.UP else resolveTick(mcxGoldAsk, prevMcxGold?.askPrice ?: mcxGoldAsk, prevMcxGold?.askTickDirection ?: heartbeatTick)
         val mcxGoldContract = CommodityContract(
             id = "mcx_gold",
             symbol = "GOLDMCX",
@@ -402,7 +503,7 @@ class McxRatesRepository(private val context: Context? = null) {
             type = CommodityType.GOLD,
             unit = ContractUnit.TEN_GRAMS,
             ltp = mcxGoldLtp,
-            previousClose = 142350.0,
+            previousClose = prevMcxGold?.previousClose ?: feed.mcxGoldLow,
             high = feed.mcxGoldHigh,
             low = feed.mcxGoldLow,
             open = feed.mcxGoldLow + 120.0,
@@ -422,8 +523,8 @@ class McxRatesRepository(private val context: Context? = null) {
         val mcxSilverLtp = feed.mcxSilverLtp
         val mcxSilverBid = feed.mcxSilverBid
         val mcxSilverAsk = feed.mcxSilverAsk
-        val mcxSilverBidTick = if (isInitial) PriceTickDirection.UP else resolveTick(mcxSilverBid, prevMcxSilver?.bidPrice ?: 185000.0, prevMcxSilver?.bidTickDirection ?: heartbeatTick)
-        val mcxSilverAskTick = if (isInitial) PriceTickDirection.UP else resolveTick(mcxSilverAsk, prevMcxSilver?.askPrice ?: 185100.0, prevMcxSilver?.askTickDirection ?: heartbeatTick)
+        val mcxSilverBidTick = if (isInitial) PriceTickDirection.UP else resolveTick(mcxSilverBid, prevMcxSilver?.bidPrice ?: mcxSilverBid, prevMcxSilver?.bidTickDirection ?: heartbeatTick)
+        val mcxSilverAskTick = if (isInitial) PriceTickDirection.UP else resolveTick(mcxSilverAsk, prevMcxSilver?.askPrice ?: mcxSilverAsk, prevMcxSilver?.askTickDirection ?: heartbeatTick)
         val mcxSilverContract = CommodityContract(
             id = "mcx_silver",
             symbol = "SILVERMCX",
@@ -432,7 +533,7 @@ class McxRatesRepository(private val context: Context? = null) {
             type = CommodityType.SILVER,
             unit = ContractUnit.KILOGRAM,
             ltp = mcxSilverLtp,
-            previousClose = 184900.0,
+            previousClose = prevMcxSilver?.previousClose ?: feed.mcxSilverLow,
             high = feed.mcxSilverHigh,
             low = feed.mcxSilverLow,
             open = feed.mcxSilverLow + 200.0,
@@ -453,8 +554,8 @@ class McxRatesRepository(private val context: Context? = null) {
         val spotGoldAsk = feed.spotGoldAsk
         val spotGoldMid = (feed.spotGoldHigh + feed.spotGoldLow) / 2.0
         val spotGoldInitialDir = if (spotGoldBid >= spotGoldMid) PriceTickDirection.UP else PriceTickDirection.DOWN
-        val spotGoldBidTick = if (isInitial) spotGoldInitialDir else resolveTick(spotGoldBid, prevSpotGold?.bidPrice ?: 4070.77, prevSpotGold?.bidTickDirection ?: spotGoldInitialDir)
-        val spotGoldAskTick = if (isInitial) spotGoldInitialDir else resolveTick(spotGoldAsk, prevSpotGold?.askPrice ?: 4071.09, prevSpotGold?.askTickDirection ?: spotGoldInitialDir)
+        val spotGoldBidTick = if (isInitial) spotGoldInitialDir else resolveTick(spotGoldBid, prevSpotGold?.bidPrice ?: spotGoldBid, prevSpotGold?.bidTickDirection ?: spotGoldInitialDir)
+        val spotGoldAskTick = if (isInitial) spotGoldInitialDir else resolveTick(spotGoldAsk, prevSpotGold?.askPrice ?: spotGoldAsk, prevSpotGold?.askTickDirection ?: spotGoldInitialDir)
         val spotGoldContract = CommodityContract(
             id = "spot_gold",
             symbol = "GOLD($)",
@@ -484,8 +585,8 @@ class McxRatesRepository(private val context: Context? = null) {
         val spotSilverAsk = feed.spotSilverAsk
         val spotSilverMid = (feed.spotSilverHigh + feed.spotSilverLow) / 2.0
         val spotSilverInitialDir = if (spotSilverBid >= spotSilverMid) PriceTickDirection.UP else PriceTickDirection.DOWN
-        val spotSilverBidTick = if (isInitial) spotSilverInitialDir else resolveTick(spotSilverBid, prevSpotSilver?.bidPrice ?: 52.01, prevSpotSilver?.bidTickDirection ?: spotSilverInitialDir)
-        val spotSilverAskTick = if (isInitial) spotSilverInitialDir else resolveTick(spotSilverAsk, prevSpotSilver?.askPrice ?: 52.02, prevSpotSilver?.askTickDirection ?: spotSilverInitialDir)
+        val spotSilverBidTick = if (isInitial) spotSilverInitialDir else resolveTick(spotSilverBid, prevSpotSilver?.bidPrice ?: spotSilverBid, prevSpotSilver?.bidTickDirection ?: spotSilverInitialDir)
+        val spotSilverAskTick = if (isInitial) spotSilverInitialDir else resolveTick(spotSilverAsk, prevSpotSilver?.askPrice ?: spotSilverAsk, prevSpotSilver?.askTickDirection ?: spotSilverInitialDir)
         val spotSilverContract = CommodityContract(
             id = "spot_silver",
             symbol = "SILVER($)",
@@ -515,8 +616,8 @@ class McxRatesRepository(private val context: Context? = null) {
         val spotInrAsk = feed.spotInrAsk
         val spotInrMid = (feed.spotInrHigh + feed.spotInrLow) / 2.0
         val spotInrInitialDir = if (spotInrBid >= spotInrMid) PriceTickDirection.UP else PriceTickDirection.DOWN
-        val spotInrBidTick = if (isInitial) spotInrInitialDir else resolveTick(spotInrBid, prevSpotInr?.bidPrice ?: 93.90, prevSpotInr?.bidTickDirection ?: spotInrInitialDir)
-        val spotInrAskTick = if (isInitial) spotInrInitialDir else resolveTick(spotInrAsk, prevSpotInr?.askPrice ?: 93.94, prevSpotInr?.askTickDirection ?: spotInrInitialDir)
+        val spotInrBidTick = if (isInitial) spotInrInitialDir else resolveTick(spotInrBid, prevSpotInr?.bidPrice ?: spotInrBid, prevSpotInr?.bidTickDirection ?: spotInrInitialDir)
+        val spotInrAskTick = if (isInitial) spotInrInitialDir else resolveTick(spotInrAsk, prevSpotInr?.askPrice ?: spotInrAsk, prevSpotInr?.askTickDirection ?: spotInrInitialDir)
         val spotInrContract = CommodityContract(
             id = "spot_inr",
             symbol = "INR(₹)",

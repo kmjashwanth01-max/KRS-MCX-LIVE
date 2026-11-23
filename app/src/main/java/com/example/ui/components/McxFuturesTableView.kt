@@ -25,8 +25,8 @@ import com.example.ui.theme.*
 
 /**
  * Separate Table 2: MCX Futures (DESC | BUY | SELL | H|L)
- * Features Yellow Header bar on Grey surface, while GOLDMCX and SILVERMCX BUY/SELL rate boxes
- * dynamically change between Green and Red according to live price ticks.
+ * Features Yellow Header bar on Grey surface, always displaying the latest / last-updated
+ * GOLDMCX and SILVERMCX BUY/SELL & H|L rates even when the market is closed or after 12:00 AM IST.
  */
 @Composable
 fun McxFuturesTableView(
@@ -38,24 +38,18 @@ fun McxFuturesTableView(
     modifier: Modifier = Modifier
 ) {
     val isDark = LocalIsDarkTheme.current
-    val tableBorderColor = if (!isMarketOpen) {
-        Color(0xFFFF5252).copy(alpha = 0.75f)
-    } else if (isDark) {
+    val tableBorderColor = if (isDark) {
         BullionYellow.copy(alpha = 0.65f)
     } else {
         Color(0xFFD97706)
     }
-    val headerBgColor = if (!isMarketOpen) {
-        if (isDark) Color(0xFF7F1D1D) else Color(0xFFDC2626)
-    } else if (isDark) {
+    val headerBgColor = if (isDark) {
         BullionYellow
     } else {
         Color(0xFFFACC15)
     }
-    val headerTextColor = if (!isMarketOpen) Color.White else Color(0xFF111827)
-    val bodyBgColor = if (!isMarketOpen) {
-        if (isDark) Color(0xFF241010) else Color(0xFFFEF2F2)
-    } else if (isDark) {
+    val headerTextColor = Color(0xFF111827)
+    val bodyBgColor = if (isDark) {
         TitaniumDarkSurface
     } else {
         Color(0xFFE5E7EB)
@@ -69,7 +63,7 @@ fun McxFuturesTableView(
             .background(bodyBgColor)
             .testTag("mcx_futures_table_view")
     ) {
-        // Table Header
+        // Table Header (Always Yellow with DESC | BUY | SELL | H|L)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -78,7 +72,7 @@ fun McxFuturesTableView(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (isMarketOpen) "DESC" else "MCX FUTURES",
+                text = "DESC",
                 color = headerTextColor,
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.ExtraBold,
@@ -86,52 +80,33 @@ fun McxFuturesTableView(
                 letterSpacing = 0.5.sp,
                 modifier = Modifier.weight(1.3f)
             )
-            if (isMarketOpen) {
-                Text(
-                    text = "BUY",
-                    color = headerTextColor,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    textAlign = TextAlign.Center,
-                    letterSpacing = 0.5.sp,
-                    modifier = Modifier.weight(1.1f)
-                )
-                Text(
-                    text = "SELL",
-                    color = headerTextColor,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    textAlign = TextAlign.Center,
-                    letterSpacing = 0.5.sp,
-                    modifier = Modifier.weight(1.1f)
-                )
-                Text(
-                    text = "H|L",
-                    color = headerTextColor,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    textAlign = TextAlign.End,
-                    letterSpacing = 0.5.sp,
-                    modifier = Modifier.weight(0.9f)
-                )
-            } else {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.End,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xFF450A0A))
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                ) {
-                    Text(
-                        text = "MARKET CLOSED",
-                        color = Color(0xFFFFC5C5),
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 0.4.sp
-                    )
-                }
-            }
+            Text(
+                text = "BUY",
+                color = headerTextColor,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.ExtraBold,
+                textAlign = TextAlign.Center,
+                letterSpacing = 0.5.sp,
+                modifier = Modifier.weight(1.1f)
+            )
+            Text(
+                text = "SELL",
+                color = headerTextColor,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.ExtraBold,
+                textAlign = TextAlign.Center,
+                letterSpacing = 0.5.sp,
+                modifier = Modifier.weight(1.1f)
+            )
+            Text(
+                text = "H|L",
+                color = headerTextColor,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.ExtraBold,
+                textAlign = TextAlign.End,
+                letterSpacing = 0.5.sp,
+                modifier = Modifier.weight(0.9f)
+            )
         }
 
         Box(
@@ -141,59 +116,28 @@ fun McxFuturesTableView(
                 .background(tableBorderColor)
         )
 
-        if (!isMarketOpen) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 16.dp)
-                    .testTag("mcx_futures_closed_notice"),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Text(
-                    text = "MCX FUTURES CLOSED (GOLDMCX & SILVERMCX)",
-                    color = if (isDark) Color(0xFFFF8A80) else Color(0xFFB91C1C),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    textAlign = TextAlign.Center
-                )
-                Text(
-                    text = "Market closes at 12:00 AM IST. Prices are hidden until trading resumes.",
-                    color = if (isDark) Color(0xFFFFD6D6) else Color(0xFF7F1D1D),
-                    fontSize = 11.5.sp,
-                    textAlign = TextAlign.Center
-                )
-                val reopenNote = marketSessionDetail.ifBlank { "Reopens at 09:00 AM IST" }
-                Text(
-                    text = listOf(reopenNote, liveIstClock).filter { it.isNotBlank() }.joinToString(" • "),
-                    color = if (isDark) Color(0xFFFFAB91) else Color(0xFF991B1B),
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center
-                )
-            }
-        } else {
-            // Row 1: GOLDMCX (₹)
-            McxFuturesRowItem(
-                desc = "GOLDMCX (₹)",
-                contract = mcxGold,
-                nameColor = if (isDark) BullionYellow else Color(0xFFB45309)
-            )
+        // Row 1: GOLDMCX (₹) (Always shows latest / last-updated rate)
+        McxFuturesRowItem(
+            desc = "GOLDMCX (₹)",
+            contract = mcxGold,
+            isLiveSession = isMarketOpen,
+            nameColor = if (isDark) BullionYellow else Color(0xFFB45309)
+        )
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(tableBorderColor)
-            )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(tableBorderColor)
+        )
 
-            // Row 2: SILVERMCX (₹)
-            McxFuturesRowItem(
-                desc = "SILVERMCX (₹)",
-                contract = mcxSilver,
-                nameColor = if (isDark) BullionYellow else Color(0xFF1E293B)
-            )
-        }
+        // Row 2: SILVERMCX (₹) (Always shows latest / last-updated rate)
+        McxFuturesRowItem(
+            desc = "SILVERMCX (₹)",
+            contract = mcxSilver,
+            isLiveSession = isMarketOpen,
+            nameColor = if (isDark) BullionYellow else Color(0xFF1E293B)
+        )
     }
 }
 
@@ -201,16 +145,18 @@ fun McxFuturesTableView(
 private fun McxFuturesRowItem(
     desc: String,
     contract: CommodityContract?,
+    isLiveSession: Boolean,
     nameColor: Color
 ) {
     val isDark = LocalIsDarkTheme.current
-    val buyPrice = contract?.bidPrice ?: 145036.0
-    val sellPrice = contract?.askPrice ?: 145074.0
-    val highPrice = contract?.high ?: 146109.0
-    val lowPrice = contract?.low ?: 144555.0
+    val isSilverRow = desc.contains("SILVER", ignoreCase = true)
+    val buyPrice = contract?.bidPrice ?: if (isSilverRow) 148900.0 else 121800.0
+    val sellPrice = contract?.askPrice ?: if (isSilverRow) 148911.0 else 121950.0
+    val highPrice = contract?.high ?: if (isSilverRow) 153100.0 else 123975.0
+    val lowPrice = contract?.low ?: if (isSilverRow) 146868.0 else 121424.0
 
     val infiniteTransition = rememberInfiniteTransition(label = "mcxRowPulse")
-    val pulseAlpha by infiniteTransition.animateFloat(
+    val animatedAlpha by infiniteTransition.animateFloat(
         initialValue = 0.35f,
         targetValue = 1.0f,
         animationSpec = infiniteRepeatable(
@@ -219,19 +165,20 @@ private fun McxFuturesRowItem(
         ),
         label = "pulseAlpha"
     )
+    val dotAlpha = if (isLiveSession) animatedAlpha else 0.9f
 
-    // Dynamic Green & Red according to live price tick direction
-    val buyIsUp = (contract?.bidTickDirection ?: PriceTickDirection.UP) == PriceTickDirection.UP
+    // Dynamic Green & Red according to live/last price tick direction
+    val buyIsUp = (contract?.bidTickDirection ?: PriceTickDirection.UP) != PriceTickDirection.DOWN
     val buyLightColor = if (buyIsUp) (if (isDark) MarketGreen else MarketGreenDark) else (if (isDark) MarketRed else MarketRedDark)
 
-    val sellIsUp = (contract?.askTickDirection ?: PriceTickDirection.UP) == PriceTickDirection.UP
+    val sellIsUp = (contract?.askTickDirection ?: PriceTickDirection.UP) != PriceTickDirection.DOWN
     val sellLightColor = if (sellIsUp) (if (isDark) MarketGreen else MarketGreenDark) else (if (isDark) MarketRed else MarketRedDark)
 
     val buyBgColor by animateColorAsState(
         targetValue = when (contract?.bidTickDirection) {
             PriceTickDirection.UP -> if (isDark) MarketGreen.copy(alpha = 0.35f) else Color(0xFFDCFCE7)
             PriceTickDirection.DOWN -> if (isDark) MarketRed.copy(alpha = 0.35f) else Color(0xFFFEE2E2)
-            else -> if (isDark) MarketGreen.copy(alpha = 0.35f) else Color(0xFFDCFCE7)
+            else -> if (isDark) MarketGreen.copy(alpha = 0.25f) else Color(0xFFDCFCE7)
         },
         animationSpec = tween(400),
         label = "mcxBuyFlash"
@@ -241,7 +188,7 @@ private fun McxFuturesRowItem(
         targetValue = when (contract?.askTickDirection) {
             PriceTickDirection.UP -> if (isDark) MarketGreen.copy(alpha = 0.35f) else Color(0xFFDCFCE7)
             PriceTickDirection.DOWN -> if (isDark) MarketRed.copy(alpha = 0.35f) else Color(0xFFFEE2E2)
-            else -> if (isDark) MarketRed.copy(alpha = 0.35f) else Color(0xFFFEE2E2)
+            else -> if (isDark) MarketGreen.copy(alpha = 0.25f) else Color(0xFFDCFCE7)
         },
         animationSpec = tween(400),
         label = "mcxSellFlash"
@@ -287,7 +234,7 @@ private fun McxFuturesRowItem(
                     modifier = Modifier
                         .size(6.dp)
                         .clip(CircleShape)
-                        .background(buyLightColor.copy(alpha = pulseAlpha))
+                        .background(buyLightColor.copy(alpha = dotAlpha))
                 )
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
@@ -324,7 +271,7 @@ private fun McxFuturesRowItem(
                     modifier = Modifier
                         .size(6.dp)
                         .clip(CircleShape)
-                        .background(sellLightColor.copy(alpha = pulseAlpha))
+                        .background(sellLightColor.copy(alpha = dotAlpha))
                 )
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(

@@ -99,10 +99,62 @@ class MainActivityLaunchTest {
         composeTestRule.onNodeWithTag("silver_only_widget_preview").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("pin_silver_widget_button").performScrollTo().assertIsDisplayed()
 
-        // Verify Settings modal hides Admin delete update controls from regular users
+        // Verify Settings modal hides Admin release & delete update controls from regular users
         composeTestRule.onNodeWithTag("tools_settings_card").performScrollTo().performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("admin_app_update_publisher_card").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("btn_top_delete_all_updates").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("btn_delete_active_update").assertDoesNotExist()
+    }
+
+    @Test
+    fun settings_showsAdminReleaseAndDeleteControls_onlyForAuthorizedAdminEmails() {
+        // 1. Even a local spoofed username "jashwanth" without authorized admin email must NOT see admin controls
+        UserAccountManager.createAccount(
+            username = "jashwanth",
+            name = "Spoofed User",
+            email = "notadmin@gmail.com",
+            phone = "9876543210",
+            city = "Coimbatore",
+            role = "Bullion Administrator",
+            pin4Digit = "1234",
+            enableLockImmediately = false,
+            enableBiometric = false
+        )
+        UserAccountManager.completeOnboarding()
+        UserAccountManager.unlockApp()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("top_settings_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_app_update_publisher_card").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("btn_top_delete_all_updates").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("btn_delete_active_update").assertDoesNotExist()
+
+        // 2. Authorized Admin email (kmjashwanth01@gmail.com) sees Admin Publisher, while Delete Update stays hidden when no updates are released
+        UserAccountManager.onGoogleSignIn(
+            uid = "admin_uid_1",
+            email = "kmjashwanth01@gmail.com",
+            displayName = "K.M. Jashwanth"
+        )
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("admin_app_update_publisher_card").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("btn_publish_app_update").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("btn_top_delete_all_updates").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("btn_delete_active_update").assertDoesNotExist()
+
+        // 3. Third authorized Admin email (ks95025@gmail.com) also sees Admin Publisher, with Delete Update hidden when no updates are released
+        UserAccountManager.onGoogleSignIn(
+            uid = "admin_uid_3",
+            email = "ks95025@gmail.com",
+            displayName = "KRS Admin"
+        )
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("admin_app_update_publisher_card").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("btn_publish_app_update").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("btn_top_delete_all_updates").assertDoesNotExist()
         composeTestRule.onNodeWithTag("btn_delete_active_update").assertDoesNotExist()
     }
 
@@ -140,14 +192,14 @@ class MainActivityLaunchTest {
             marketOpen = false,
             physicalOpen = false,
             directions = sampleDirections,
-            reopenNote = "Reopens Today 9:00 AM"
+            scheduleNote = "Opens 9:00 AM (8h 55m)"
         )
-        assertEquals("CLOSED", closedDisplay.mcxSilverPrice)
-        assertEquals("CLOSED", closedDisplay.physicalSilver1kgPrice)
-        assertEquals("CLOSED", closedDisplay.silverCentPrice)
-        assertTrue("Silver Cent price must hide $ value when closed", "$" !in closedDisplay.silverCentPrice)
-        assertTrue("MCX Silver price must hide ₹ value when closed", "₹" !in closedDisplay.mcxSilverPrice)
-        assertEquals("Reopens Today 9:00 AM", closedDisplay.physicalSilver1kgSub)
-        assertTrue(closedDisplay.summaryText.contains("Reopens"))
+        assertTrue(closedDisplay.mcxSilverPrice.contains("1,85,100") || closedDisplay.mcxSilverPrice.contains("185,100"))
+        assertTrue(closedDisplay.physicalSilver1kgPrice.contains("1,89,440") || closedDisplay.physicalSilver1kgPrice.contains("189,440"))
+        assertEquals("$52.01", closedDisplay.silverCentPrice)
+        assertEquals("● CLOSED", closedDisplay.marketBadgeText)
+        assertEquals("Opens 9:00 AM (8h 55m)", closedDisplay.scheduleText)
+        assertEquals("Last Updated", closedDisplay.physicalSilver1kgSub)
+        assertTrue(closedDisplay.summaryText.contains("Opens 9:00 AM"))
     }
 }

@@ -45,6 +45,7 @@ import com.example.util.AppCheckUtil
 import com.example.util.BiometricAuthManager
 import com.example.util.NotificationHelper
 import com.example.viewmodel.McxViewModel
+import com.google.firebase.auth.auth
 
 class MainActivity : androidx.appcompat.app.AppCompatActivity() {
 
@@ -199,6 +200,8 @@ fun MainAppScreen(
     val appUpdateConfig by viewModel.appUpdateConfig.collectAsState()
     val updatesHistory by viewModel.updatesHistory.collectAsState()
     val appInstallations by viewModel.appInstallations.collectAsState()
+    val updateDownloads by viewModel.updateDownloads.collectAsState()
+    val downloadedUpdateKey by viewModel.downloadedUpdateKey.collectAsState()
     val isCheckingForUpdate by viewModel.isCheckingForUpdate.collectAsState()
     val updateCheckMessage by viewModel.updateCheckMessage.collectAsState()
     val isPublishingUpdate by viewModel.isPublishingUpdate.collectAsState()
@@ -214,7 +217,48 @@ fun MainAppScreen(
     val liveVoiceState by viewModel.liveVoiceState.collectAsState()
     val announcements by viewModel.announcements.collectAsState()
     val isRefreshingAnnouncements by viewModel.isRefreshingAnnouncements.collectAsState()
+    val isDeletingAnnouncement by viewModel.isDeletingAnnouncement.collectAsState()
+    val announcementActionMessage by viewModel.announcementActionMessage.collectAsState()
     val showAnnouncementLaunchDialog by viewModel.showAnnouncementLaunchDialog.collectAsState()
+
+    var firebaseAuthEmail by remember {
+        mutableStateOf(
+            try { com.google.firebase.Firebase.auth.currentUser?.email.orEmpty() } catch (_: Throwable) { "" }
+        )
+    }
+    DisposableEffect(Unit) {
+        val authInstance = try { com.google.firebase.Firebase.auth } catch (_: Throwable) { null }
+        val listener = com.google.firebase.auth.FirebaseAuth.AuthStateListener { firebaseAuth ->
+            firebaseAuthEmail = firebaseAuth.currentUser?.email.orEmpty()
+        }
+        authInstance?.addAuthStateListener(listener)
+        onDispose {
+            authInstance?.removeAuthStateListener(listener)
+        }
+    }
+
+    // Strictly restrict update/notice deletion to kmjashwanth01@gmail.com or krsmcxofficial@gmail.com
+    val isVerifiedCloudAdmin = com.example.data.repository.AdminCloudDatabaseRepository.isAuthorizedAdminEmail(firebaseAuthEmail)
+    val isAdminAccount = isVerifiedCloudAdmin ||
+        com.example.data.repository.AdminCloudDatabaseRepository.isAuthorizedAdminEmail(currentUser?.email)
+
+    var showBannerDeleteConfirm by remember { mutableStateOf(false) }
+    var showMainAdminVerifyDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(announcementActionMessage) {
+        val msg = announcementActionMessage
+        if (!msg.isNullOrBlank()) {
+            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            viewModel.clearAnnouncementActionMessage()
+        }
+    }
+
+    LaunchedEffect(updatePublishMessage) {
+        val msg = updatePublishMessage
+        if (!msg.isNullOrBlank() && !showSettingsModal) {
+            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+        }
+    }
 
     val gold999 = contracts.firstOrNull { it.id == "gold_999" }
     val silver1kg = contracts.firstOrNull { it.id == "silver_1kg" }
@@ -229,7 +273,7 @@ fun MainAppScreen(
 
     val remoteUpdate = appUpdateConfig
     val shouldShowUpdateModal = remoteUpdate != null &&
-        isRemoteUpdateAvailable(remoteUpdate, currentUser?.username) &&
+        isRemoteUpdateAvailable(remoteUpdate, currentUser?.username, downloadedUpdateKey) &&
         (remoteUpdate.isForceUpdate || showUpdateDialogExplicitly || !updateDismissedForSession)
 
     // 1. If newly downloaded or no personal account registered, open Sign In / Create Account page FIRST!
@@ -243,7 +287,15 @@ fun MainAppScreen(
             if (shouldShowUpdateModal && remoteUpdate != null) {
                 AppUpdateDialog(
                     config = remoteUpdate,
-                    onDismiss = { viewModel.dismissUpdateDialog() }
+                    onDismiss = { viewModel.dismissUpdateDialog() },
+                    isAdmin = isVerifiedCloudAdmin,
+                    isDeletingUpdate = isPublishingUpdate,
+                    onAdminDeleteUpdate = if (isVerifiedCloudAdmin) {
+                        { viewModel.deleteAllReleasedUpdatesAsAdmin() }
+                    } else null,
+                    onUpdateDownloaded = { cfg, method ->
+                        viewModel.recordUserUpdateDownload(cfg, method)
+                    }
                 )
             }
         }
@@ -609,10 +661,20 @@ fun MainAppScreen(
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         val activeUpdateConfig = appUpdateConfig
-                        if (activeUpdateConfig != null && isRemoteUpdateAvailable(activeUpdateConfig, currentUser?.username)) {
+                        if (activeUpdateConfig != null && isRemoteUpdateAvailable(activeUpdateConfig, currentUser?.username, downloadedUpdateKey)) {
                             AppUpdateBanner(
                                 config = activeUpdateConfig,
-                                onOpenDialog = { viewModel.openUpdateDialog() }
+                                onOpenDialog = { viewModel.openUpdateDialog() },
+                                isAdmin = isAdminAccount,
+                                onAdminDeleteUpdate = if (isAdminAccount) {
+                                    {
+                                        if (!isVerifiedCloudAdmin) {
+                                            showMainAdminVerifyDialog = true
+                                        } else {
+                                            showBannerDeleteConfirm = true
+                                        }
+                                    }
+                                } else null
                             )
                         }
 
@@ -765,7 +827,18 @@ fun MainAppScreen(
                         announcements = announcements,
                         isDarkMode = isDarkMode,
                         isRefreshing = isRefreshingAnnouncements,
-                        onRefresh = { viewModel.refreshAnnouncements() }
+                        onRefresh = { viewModel.refreshAnnouncements() },
+                        isAdmin = isAdminAccount,
+                        isDeleting = isDeletingAnnouncement,
+                        onDeleteAnnouncement = if (isAdminAccount) {
+                            { item ->
+                                if (!isVerifiedCloudAdmin) {
+                                    showMainAdminVerifyDialog = true
+                                } else {
+                                    viewModel.deleteAnnouncementAsAdmin(item)
+                                }
+                            }
+                        } else null
                     )
                 }
 
@@ -1030,12 +1103,17 @@ fun MainAppScreen(
                             updateCheckMessage = updateCheckMessage,
                             isPublishingUpdate = isPublishingUpdate,
                             updatePublishMessage = updatePublishMessage,
+                            updateDownloads = updateDownloads,
                             onCheckForUpdates = { viewModel.checkForAppUpdate(manualTrigger = true) },
                             onOpenUpdateDialog = {
                                 showSettingsModal = false
                                 viewModel.openUpdateDialog()
                             },
                             onLoadInstallations = { viewModel.loadAppInstallationsForAdmin() },
+                            onLoadUpdateDownloads = { viewModel.loadUpdateDownloadsForAdmin() },
+                            onUpdateDownloaded = { cfg, method ->
+                                viewModel.recordUserUpdateDownload(cfg, method)
+                            },
                             onPublishAppUpdate = { code, name, url, notes, force, enabled, targetUser, alsoBroadcast ->
                                 viewModel.publishAppUpdateAsAdmin(
                                     latestVersionCode = code,
@@ -1066,7 +1144,21 @@ fun MainAppScreen(
             if (shouldShowUpdateModal && remoteUpdate != null) {
                 AppUpdateDialog(
                     config = remoteUpdate,
-                    onDismiss = { viewModel.dismissUpdateDialog() }
+                    onDismiss = { viewModel.dismissUpdateDialog() },
+                    isAdmin = isAdminAccount,
+                    isDeletingUpdate = isPublishingUpdate,
+                    onAdminDeleteUpdate = if (isAdminAccount) {
+                        {
+                            if (!isVerifiedCloudAdmin) {
+                                showMainAdminVerifyDialog = true
+                            } else {
+                                viewModel.deleteAllReleasedUpdatesAsAdmin()
+                            }
+                        }
+                    } else null,
+                    onUpdateDownloaded = { cfg, method ->
+                        viewModel.recordUserUpdateDownload(cfg, method)
+                    }
                 )
             } else if (showAnnouncementLaunchDialog && announcements.isNotEmpty()) {
                 // Every time the user opens the app, display the latest active announcement
@@ -1077,6 +1169,97 @@ fun MainAppScreen(
                         selectedTab = 1
                     },
                     onDismiss = { viewModel.dismissAnnouncementLaunchDialog() }
+                )
+            }
+
+            // Admin-only confirmation dialog when tapping Delete directly on Live Update Banner
+            if (isAdminAccount && showBannerDeleteConfirm) {
+                AlertDialog(
+                    onDismissRequest = { showBannerDeleteConfirm = false },
+                    title = {
+                        Text("Delete Released Update(s)?", fontWeight = FontWeight.Bold, color = Color(0xFFFF8A80))
+                    },
+                    text = {
+                        Text(
+                            text = "Delete all released updates from Cloud Database (/updates), remove update notices, and hide the update prompt for all users?",
+                            color = Color.White,
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp
+                        )
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                showBannerDeleteConfirm = false
+                                viewModel.deleteAllReleasedUpdatesAsAdmin()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = MarketRed, contentColor = Color.White),
+                            modifier = Modifier.testTag("btn_confirm_banner_delete_update")
+                        ) {
+                            Text("Delete All Updates", fontWeight = FontWeight.Bold)
+                        }
+                    },
+                    dismissButton = {
+                        OutlinedButton(onClick = { showBannerDeleteConfirm = false }) {
+                            Text("Cancel", color = Color.LightGray)
+                        }
+                    },
+                    containerColor = TitaniumDarkSurface
+                )
+            }
+
+            // Admin Cloud Verification Dialog (strictly kmjashwanth01@gmail.com or krsmcxofficial@gmail.com)
+            if (isAdminAccount && showMainAdminVerifyDialog) {
+                AlertDialog(
+                    onDismissRequest = { showMainAdminVerifyDialog = false },
+                    title = {
+                        Text("Verify Admin Cloud Account", fontWeight = FontWeight.Bold, color = GoldPrimary)
+                    },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = "Only authorized Admin accounts (kmjashwanth01@gmail.com, krsmcxofficial@gmail.com, or ks95025@gmail.com) can delete updates or notices in Cloud Database. Tap below to verify your Admin Cloud session:",
+                                color = Color.White,
+                                fontSize = 12.5.sp,
+                                lineHeight = 18.sp
+                            )
+                            com.example.util.GoogleSignInButton(
+                                onAuthSuccess = { firebaseUser ->
+                                    val signedEmail = firebaseUser.email.orEmpty()
+                                    firebaseAuthEmail = signedEmail
+                                    com.example.util.UserAccountManager.onGoogleSignIn(
+                                        uid = firebaseUser.uid,
+                                        email = firebaseUser.email,
+                                        displayName = firebaseUser.displayName
+                                    )
+                                    if (com.example.data.repository.AdminCloudDatabaseRepository.isAuthorizedAdminEmail(signedEmail)) {
+                                        showMainAdminVerifyDialog = false
+                                        Toast.makeText(
+                                            context,
+                                            "Admin verified ($signedEmail). Tap Delete again to confirm.",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    } else {
+                                        Toast.makeText(
+                                            context,
+                                            "Access denied: $signedEmail is not an authorized Admin email.",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                },
+                                onAuthError = { err ->
+                                    Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                                }
+                            )
+                        }
+                    },
+                    confirmButton = {},
+                    dismissButton = {
+                        OutlinedButton(onClick = { showMainAdminVerifyDialog = false }) {
+                            Text("Close", color = Color.LightGray)
+                        }
+                    },
+                    containerColor = TitaniumDarkSurface
                 )
             }
 
