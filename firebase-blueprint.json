@@ -124,26 +124,32 @@
       "required": ["versionCode", "versionName", "apkDownloadUrl", "releaseNotes", "isForceUpdate", "isUpdateEnabled", "updatedBy", "createdAt", "updatedAt"]
     },
     "AppInstallation": {
-      "title": "User App Installation Telemetry",
-      "description": "Tracks each user's current installed app version and device model.",
+      "title": "User & Admin App Installation Telemetry",
+      "description": "Tracks each user's and admin's current installed/updated app version, role, and device model.",
       "type": "object",
       "properties": {
-        "username": { "type": "string", "description": "User handle" },
-        "versionCode": { "type": "integer", "description": "Installed versionCode" },
-        "versionName": { "type": "string", "description": "Installed versionName" },
+        "username": { "type": "string", "description": "User or admin handle" },
+        "name": { "type": "string", "description": "Full display name" },
+        "email": { "type": "string", "description": "Email address if available" },
+        "isAdmin": { "type": "boolean", "description": "Whether this installation belongs to an authorized Admin" },
+        "role": { "type": "string", "description": "Account role (Admin or User)" },
+        "versionCode": { "type": "integer", "description": "Installed or completed versionCode" },
+        "versionName": { "type": "string", "description": "Installed or completed versionName" },
         "deviceModel": { "type": "string", "description": "Device manufacturer and model" },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Last heartbeat timestamp" }
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Last heartbeat or update timestamp" }
       },
       "required": ["username", "versionCode", "versionName", "deviceModel", "updatedAt"]
     },
     "UpdateDownload": {
       "title": "App Update Download Audit Record",
-      "description": "Records which user downloaded an OTA app update, which version they downloaded, device model, download method, and timestamp.",
+      "description": "Records which user or admin downloaded/installed an OTA app update, version, role, device model, download method, and timestamp.",
       "type": "object",
       "properties": {
-        "username": { "type": "string", "description": "User handle" },
-        "name": { "type": "string", "description": "User full name" },
-        "email": { "type": "string", "description": "User email if registered" },
+        "username": { "type": "string", "description": "User or admin handle" },
+        "name": { "type": "string", "description": "Full display name" },
+        "email": { "type": "string", "description": "Email address if registered" },
+        "isAdmin": { "type": "boolean", "description": "Whether the downloader is an authorized Admin" },
+        "role": { "type": "string", "description": "Account role (Admin or User)" },
         "versionCode": { "type": "integer", "description": "Downloaded update versionCode" },
         "versionName": { "type": "string", "description": "Downloaded update versionName" },
         "releaseKey": { "type": "string", "description": "Deterministic fingerprint for this release" },

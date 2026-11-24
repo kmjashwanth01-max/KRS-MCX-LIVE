@@ -202,6 +202,8 @@ fun MainAppScreen(
     val appInstallations by viewModel.appInstallations.collectAsState()
     val updateDownloads by viewModel.updateDownloads.collectAsState()
     val downloadedUpdateKey by viewModel.downloadedUpdateKey.collectAsState()
+    val completedUpdateVersionCode by viewModel.completedUpdateVersionCode.collectAsState()
+    val completedUpdateVersionName by viewModel.completedUpdateVersionName.collectAsState()
     val isCheckingForUpdate by viewModel.isCheckingForUpdate.collectAsState()
     val updateCheckMessage by viewModel.updateCheckMessage.collectAsState()
     val isPublishingUpdate by viewModel.isPublishingUpdate.collectAsState()
@@ -237,10 +239,16 @@ fun MainAppScreen(
         }
     }
 
-    // Strictly restrict update/notice deletion to kmjashwanth01@gmail.com or krsmcxofficial@gmail.com
+    // Strictly restrict update/notice deletion to kmjashwanth01@gmail.com, krsmcxofficial@gmail.com, or ks95025@gmail.com
     val isVerifiedCloudAdmin = com.example.data.repository.AdminCloudDatabaseRepository.isAuthorizedAdminEmail(firebaseAuthEmail)
     val isAdminAccount = isVerifiedCloudAdmin ||
         com.example.data.repository.AdminCloudDatabaseRepository.isAuthorizedAdminEmail(currentUser?.email)
+
+    LaunchedEffect(isVerifiedCloudAdmin, firebaseAuthEmail) {
+        if (isVerifiedCloudAdmin) {
+            viewModel.onAdminAuthVerified()
+        }
+    }
 
     var showBannerDeleteConfirm by remember { mutableStateOf(false) }
     var showMainAdminVerifyDialog by remember { mutableStateOf(false) }
@@ -273,7 +281,7 @@ fun MainAppScreen(
 
     val remoteUpdate = appUpdateConfig
     val shouldShowUpdateModal = remoteUpdate != null &&
-        isRemoteUpdateAvailable(remoteUpdate, currentUser?.username, downloadedUpdateKey) &&
+        isRemoteUpdateAvailable(remoteUpdate, currentUser?.username, downloadedUpdateKey, completedUpdateVersionCode) &&
         (remoteUpdate.isForceUpdate || showUpdateDialogExplicitly || !updateDismissedForSession)
 
     // 1. If newly downloaded or no personal account registered, open Sign In / Create Account page FIRST!
@@ -661,7 +669,7 @@ fun MainAppScreen(
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         val activeUpdateConfig = appUpdateConfig
-                        if (activeUpdateConfig != null && isRemoteUpdateAvailable(activeUpdateConfig, currentUser?.username, downloadedUpdateKey)) {
+                        if (activeUpdateConfig != null && isRemoteUpdateAvailable(activeUpdateConfig, currentUser?.username, downloadedUpdateKey, completedUpdateVersionCode)) {
                             AppUpdateBanner(
                                 config = activeUpdateConfig,
                                 onOpenDialog = { viewModel.openUpdateDialog() },
@@ -1099,11 +1107,14 @@ fun MainAppScreen(
                             appUpdateConfig = appUpdateConfig,
                             updatesHistory = updatesHistory,
                             appInstallations = appInstallations,
+                            updateDownloads = updateDownloads,
+                            downloadedUpdateKey = downloadedUpdateKey,
+                            completedUpdateVersionCode = completedUpdateVersionCode,
+                            completedUpdateVersionName = completedUpdateVersionName,
                             isCheckingForUpdate = isCheckingForUpdate,
                             updateCheckMessage = updateCheckMessage,
                             isPublishingUpdate = isPublishingUpdate,
                             updatePublishMessage = updatePublishMessage,
-                            updateDownloads = updateDownloads,
                             onCheckForUpdates = { viewModel.checkForAppUpdate(manualTrigger = true) },
                             onOpenUpdateDialog = {
                                 showSettingsModal = false
@@ -1111,6 +1122,7 @@ fun MainAppScreen(
                             },
                             onLoadInstallations = { viewModel.loadAppInstallationsForAdmin() },
                             onLoadUpdateDownloads = { viewModel.loadUpdateDownloadsForAdmin() },
+                            onAdminVerified = { viewModel.onAdminAuthVerified() },
                             onUpdateDownloaded = { cfg, method ->
                                 viewModel.recordUserUpdateDownload(cfg, method)
                             },
@@ -1234,6 +1246,7 @@ fun MainAppScreen(
                                     )
                                     if (com.example.data.repository.AdminCloudDatabaseRepository.isAuthorizedAdminEmail(signedEmail)) {
                                         showMainAdminVerifyDialog = false
+                                        viewModel.onAdminAuthVerified()
                                         Toast.makeText(
                                             context,
                                             "Admin verified ($signedEmail). Tap Delete again to confirm.",

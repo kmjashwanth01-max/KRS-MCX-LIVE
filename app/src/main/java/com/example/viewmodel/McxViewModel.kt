@@ -25,13 +25,23 @@ import com.example.model.OrderBookEntry
 import com.example.model.PricePoint
 import com.example.util.BrandSanitizer
 import com.example.util.NotificationHelper
+import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
 class McxViewModel(application: Application? = null) : AndroidViewModel(application ?: Application()) {
 
     companion object {
+        // Application-scoped IO scope so Firestore update/install writes finish even if
+        // Android PackageInstaller kills or restarts the Activity immediately after APK launch.
+        private val updateTrackingScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
         fun provideFactory(application: Application): androidx.lifecycle.ViewModelProvider.Factory =
             object : androidx.lifecycle.ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
@@ -155,13 +165,70 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
     private val _downloadedUpdateKey = MutableStateFlow<String?>(null)
     val downloadedUpdateKey: StateFlow<String?> = _downloadedUpdateKey.asStateFlow()
 
+    private val _completedUpdateVersionCode = MutableStateFlow(0L)
+    val completedUpdateVersionCode: StateFlow<Long> = _completedUpdateVersionCode.asStateFlow()
+
+    private val _completedUpdateVersionName = MutableStateFlow<String?>(null)
+    val completedUpdateVersionName: StateFlow<String?> = _completedUpdateVersionName.asStateFlow()
+
     private val _updatesHistory = MutableStateFlow<List<CloudAppUpdateRecord>>(emptyList())
     val updatesHistory: StateFlow<List<CloudAppUpdateRecord>> = _updatesHistory.asStateFlow()
 
     private var lastForegroundUpdateCheckMs: Long = 0L
     private var lastNotifiedUpdateReleaseKey: String = ""
-    private var lastReportedUsername: String? = null
+    private var lastReportedIdentityKey: String? = null
     private var lastReportedHeartbeatMs: Long = 0L
+
+    private data class ActiveUserIdentity(
+        val username: String,
+        val name: String,
+        val email: String,
+        val isAdmin: Boolean,
+        val role: String
+    )
+
+    private fun resolveActiveIdentity(): ActiveUserIdentity {
+        val localUser = com.example.util.UserAccountManager.currentUser.value
+        val firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+        val firebaseEmail = firebaseUser?.email?.trim().orEmpty()
+        val localEmail = localUser?.email?.trim().orEmpty()
+        val firebaseIsAdmin = AdminCloudDatabaseRepository.isAuthorizedAdminEmail(firebaseEmail)
+        val localIsAdmin = AdminCloudDatabaseRepository.isAuthorizedAdminEmail(localEmail) ||
+            localUser?.role.orEmpty().contains("Admin", ignoreCase = true)
+        val isAdmin = firebaseIsAdmin || localIsAdmin
+
+        val resolvedEmail = when {
+            firebaseIsAdmin -> firebaseEmail
+            localEmail.isNotBlank() -> localEmail
+            else -> firebaseEmail
+        }
+
+        val cleanLocalUsername = localUser?.username?.trim()?.removePrefix("@").orEmpty()
+        val fallbackEmailUsername = resolvedEmail.substringBefore("@").trim()
+        val resolvedUsername = when {
+            cleanLocalUsername.isNotBlank() -> cleanLocalUsername
+            fallbackEmailUsername.isNotBlank() -> fallbackEmailUsername
+            else -> "guest"
+        }
+
+        val resolvedName = localUser?.name?.trim().orEmpty()
+            .ifBlank { firebaseUser?.displayName?.trim().orEmpty() }
+            .ifBlank { resolvedUsername }
+
+        val resolvedRole = if (isAdmin) {
+            "Admin"
+        } else {
+            localUser?.role?.trim().orEmpty().ifBlank { "User" }
+        }
+
+        return ActiveUserIdentity(
+            username = resolvedUsername,
+            name = resolvedName,
+            email = resolvedEmail,
+            isAdmin = isAdmin,
+            role = resolvedRole
+        )
+    }
 
     private fun getDownloadedUpdatePrefs(application: Application?): android.content.SharedPreferences? {
         return application?.applicationContext?.getSharedPreferences(
@@ -173,28 +240,256 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
     private fun loadDownloadedReleaseKey(application: Application?, username: String?): String? {
         val prefs = getDownloadedUpdatePrefs(application) ?: return null
         val cleanUser = username.orEmpty().trim().removePrefix("@").lowercase()
-        if (cleanUser.isNotBlank()) {
+        if (cleanUser.isNotBlank() && cleanUser != "guest") {
             val perUser = prefs.getString("downloaded_release_user_$cleanUser", null)
             if (!perUser.isNullOrBlank()) return perUser
         }
         return prefs.getString("downloaded_release_device", null)?.takeIf { it.isNotBlank() }
     }
 
-    private fun isReleaseAlreadyDownloaded(
+    private fun loadCompletedVersionCode(application: Application?, username: String?): Long {
+        val prefs = getDownloadedUpdatePrefs(application) ?: return 0L
+        val cleanUser = username.orEmpty().trim().removePrefix("@").lowercase()
+        val deviceCode = prefs.getLong("completed_version_code_device", 0L)
+        val userCode = if (cleanUser.isNotBlank() && cleanUser != "guest") {
+            prefs.getLong("completed_version_code_user_$cleanUser", 0L)
+        } else 0L
+        return maxOf(deviceCode, userCode)
+    }
+
+    private fun loadCompletedVersionName(application: Application?, username: String?): String? {
+        val prefs = getDownloadedUpdatePrefs(application) ?: return null
+        val cleanUser = username.orEmpty().trim().removePrefix("@").lowercase()
+        val deviceCode = prefs.getLong("completed_version_code_device", 0L)
+        val userCode = if (cleanUser.isNotBlank() && cleanUser != "guest") {
+            prefs.getLong("completed_version_code_user_$cleanUser", 0L)
+        } else 0L
+        return if (userCode >= deviceCode && cleanUser.isNotBlank() && cleanUser != "guest") {
+            prefs.getString("completed_version_name_user_$cleanUser", null)
+                ?.takeIf { it.isNotBlank() }
+                ?: prefs.getString("completed_version_name_device", null)?.takeIf { it.isNotBlank() }
+        } else {
+            prefs.getString("completed_version_name_device", null)?.takeIf { it.isNotBlank() }
+        }
+    }
+
+    private fun refreshLocalCompletedUpdateState(application: Application?, username: String?) {
+        _downloadedUpdateKey.value = loadDownloadedReleaseKey(application, username)
+        _completedUpdateVersionCode.value = loadCompletedVersionCode(application, username)
+        _completedUpdateVersionName.value = loadCompletedVersionName(application, username)
+    }
+
+    private fun persistCompletedUpdateLocally(
+        application: Application?,
+        username: String,
+        releaseKey: String,
+        versionCode: Long,
+        versionName: String
+    ) {
+        val prefs = getDownloadedUpdatePrefs(application)
+        val cleanUser = username.trim().removePrefix("@").lowercase()
+        val currentDeviceCode = prefs?.getLong("completed_version_code_device", 0L) ?: 0L
+        val currentUserCode = if (cleanUser.isNotBlank() && cleanUser != "guest") {
+            prefs?.getLong("completed_version_code_user_$cleanUser", 0L) ?: 0L
+        } else 0L
+        val bestCode = maxOf(versionCode, currentDeviceCode, currentUserCode, _completedUpdateVersionCode.value)
+        val bestName = if (versionCode >= maxOf(currentDeviceCode, currentUserCode) && versionName.isNotBlank()) {
+            versionName.trim()
+        } else {
+            _completedUpdateVersionName.value ?: versionName.trim().ifBlank { BuildConfig.VERSION_NAME }
+        }
+
+        // Use synchronous commit() so completion state is flushed to disk immediately before
+        // Android PackageInstaller restarts or replaces the app process.
+        prefs?.edit()?.apply {
+            if (releaseKey.isNotBlank()) {
+                putString("downloaded_release_device", releaseKey)
+            }
+            putLong("completed_version_code_device", bestCode)
+            putString("completed_version_name_device", bestName)
+            if (cleanUser.isNotBlank() && cleanUser != "guest") {
+                if (releaseKey.isNotBlank()) {
+                    putString("downloaded_release_user_$cleanUser", releaseKey)
+                }
+                putLong("completed_version_code_user_$cleanUser", bestCode)
+                putString("completed_version_name_user_$cleanUser", bestName)
+            }
+            commit()
+        }
+
+        if (releaseKey.isNotBlank()) {
+            _downloadedUpdateKey.value = releaseKey
+            lastNotifiedUpdateReleaseKey = releaseKey
+        }
+        _completedUpdateVersionCode.value = bestCode
+        _completedUpdateVersionName.value = bestName
+    }
+
+    private fun effectiveInstalledVersionCode(application: Application?, username: String?): Long {
+        return maxOf(
+            BuildConfig.VERSION_CODE.toLong(),
+            _completedUpdateVersionCode.value,
+            loadCompletedVersionCode(application, username)
+        )
+    }
+
+    private fun effectiveInstalledVersionName(application: Application?, username: String?): String {
+        val effectiveCode = effectiveInstalledVersionCode(application, username)
+        val completedName = _completedUpdateVersionName.value ?: loadCompletedVersionName(application, username)
+        return if (effectiveCode > BuildConfig.VERSION_CODE.toLong() && !completedName.isNullOrBlank()) {
+            completedName
+        } else {
+            BuildConfig.VERSION_NAME
+        }
+    }
+
+    private fun isReleaseAlreadyCompleted(
         application: Application?,
         config: CloudAppUpdateConfig,
         username: String?
     ): Boolean {
+        val effectiveCode = effectiveInstalledVersionCode(application, username)
+        if (config.latestVersionCode <= effectiveCode) return true
         val savedKey = _downloadedUpdateKey.value ?: loadDownloadedReleaseKey(application, username)
         return !savedKey.isNullOrBlank() && savedKey == config.releaseKey()
     }
 
+    private fun resolveCanonicalAdminHandle(identity: ActiveUserIdentity): String? {
+        if (!identity.isAdmin) return null
+        val email = identity.email.trim().lowercase()
+        if (AdminCloudDatabaseRepository.isAuthorizedAdminEmail(email)) {
+            return email.substringBefore("@")
+        }
+        val cleanUser = identity.username.trim().removePrefix("@").lowercase()
+        return cleanUser.takeIf { it in AdminCloudDatabaseRepository.ADMIN_USERNAMES }
+    }
+
+    private fun loadLastNotifiedReleaseKey(application: Application?): String {
+        return getDownloadedUpdatePrefs(application)
+            ?.getString("last_notified_release_key", "")
+            .orEmpty()
+    }
+
+    private fun saveLastNotifiedReleaseKey(application: Application?, key: String) {
+        lastNotifiedUpdateReleaseKey = key
+        getDownloadedUpdatePrefs(application)?.edit()?.putString("last_notified_release_key", key)?.commit()
+    }
+
+    /**
+     * Detects when Android has actually installed an updated APK on top of the app (via PackageInfo.lastUpdateTime)
+     * — even if the user updated via browser, Copy Link, WhatsApp, or direct APK install where BuildConfig.VERSION_CODE
+     * stayed constant. Automatically marks the current release completed and syncs to Firestore.
+     */
+    private fun detectApkUpgradeFromPackageManager(
+        application: Application,
+        config: CloudAppUpdateConfig?
+    ) {
+        val prefs = getDownloadedUpdatePrefs(application) ?: return
+        val pkgInfo = runCatching {
+            application.packageManager.getPackageInfo(application.packageName, 0)
+        }.getOrNull() ?: return
+
+        val currentUpdateTime = pkgInfo.lastUpdateTime
+        val firstInstallTime = pkgInfo.firstInstallTime
+        if (currentUpdateTime <= 0L) return
+
+        val savedUpdateTime = prefs.getLong("last_seen_apk_update_time", 0L)
+        if (savedUpdateTime == 0L) {
+            prefs.edit().putLong("last_seen_apk_update_time", currentUpdateTime).commit()
+            // If Android reports this install was upgraded AFTER the remote release was published,
+            // auto-mark it completed so the user is not nagged after updating externally.
+            val releaseTimeMs = config?.updatedAt?.toDate()?.time ?: 0L
+            val wasUpgradedInPlace = currentUpdateTime > firstInstallTime + 10_000L
+            val upgradedAfterRelease = releaseTimeMs > 0L && currentUpdateTime > releaseTimeMs + 5_000L
+            if (config != null && config.isUpdateEnabled && wasUpgradedInPlace && upgradedAfterRelease) {
+                val identity = resolveActiveIdentity()
+                if (!isReleaseAlreadyCompleted(application, config, identity.username)) {
+                    recordUserUpdateDownload(config, "in_app")
+                }
+            }
+            return
+        }
+
+        if (currentUpdateTime > savedUpdateTime) {
+            prefs.edit().putLong("last_seen_apk_update_time", currentUpdateTime).commit()
+            if (config != null && config.isUpdateEnabled) {
+                val identity = resolveActiveIdentity()
+                if (!isReleaseAlreadyCompleted(application, config, identity.username)) {
+                    recordUserUpdateDownload(config, "in_app")
+                }
+            }
+        }
+    }
+
+    /**
+     * Checks Cloud Firestore (`/update_downloads` + `/app_installations`) for the active user/admin
+     * so even after a clean APK reinstall or cleared local storage, anyone who already completed
+     * the current release is NOT prompted to update again until a NEW version is released.
+     */
+    private suspend fun syncCompletedUpdateStateFromCloud(
+        application: Application,
+        config: CloudAppUpdateConfig?
+    ) {
+        val identity = resolveActiveIdentity()
+        if (identity.username == "guest") return
+        val repo = AdminCloudDatabaseRepository(application.applicationContext)
+        val lookupHandles = buildList {
+            add(identity.username)
+            val canonicalAdmin = resolveCanonicalAdminHandle(identity)
+            if (!canonicalAdmin.isNullOrBlank() &&
+                !canonicalAdmin.equals(identity.username, ignoreCase = true)
+            ) {
+                add(canonicalAdmin)
+            }
+        }
+
+        if (config != null && config.latestVersionCode > BuildConfig.VERSION_CODE.toLong()) {
+            for (handle in lookupHandles) {
+                val existingDl = runCatching {
+                    repo.getUserCompletedUpdateDownload(handle, config.latestVersionCode).getOrNull()
+                }.getOrNull()
+                if (existingDl != null && (existingDl.versionCode >= config.latestVersionCode || existingDl.releaseKey == config.releaseKey())) {
+                    persistCompletedUpdateLocally(
+                        application = application,
+                        username = identity.username,
+                        releaseKey = existingDl.releaseKey.ifBlank { config.releaseKey() },
+                        versionCode = maxOf(existingDl.versionCode, config.latestVersionCode),
+                        versionName = existingDl.versionName.ifBlank { config.latestVersionName }
+                    )
+                    NotificationHelper.cancelAppUpdateNotification(application.applicationContext)
+                    return
+                }
+            }
+        }
+
+        for (handle in lookupHandles) {
+            val existingInstall = runCatching {
+                repo.getUserAppInstallation(handle).getOrNull()
+            }.getOrNull()
+            if (existingInstall != null && existingInstall.versionCode > effectiveInstalledVersionCode(application, identity.username)) {
+                val matchedKey = if (config != null && existingInstall.versionCode >= config.latestVersionCode) {
+                    config.releaseKey()
+                } else ""
+                persistCompletedUpdateLocally(
+                    application = application,
+                    username = identity.username,
+                    releaseKey = matchedKey,
+                    versionCode = existingInstall.versionCode,
+                    versionName = existingInstall.versionName
+                )
+                if (config != null && existingInstall.versionCode >= config.latestVersionCode) {
+                    NotificationHelper.cancelAppUpdateNotification(application.applicationContext)
+                }
+                return
+            }
+        }
+    }
+
     init {
-        // Load persisted downloaded update fingerprint so already-downloaded releases never re-popup
-        _downloadedUpdateKey.value = loadDownloadedReleaseKey(
-            application,
-            com.example.util.UserAccountManager.currentUser.value?.username
-        )
+        // Load persisted completed update state + last notified key so already-updated releases NEVER re-popup
+        val initialIdentity = resolveActiveIdentity()
+        refreshLocalCompletedUpdateState(application, initialIdentity.username)
+        lastNotifiedUpdateReleaseKey = loadLastNotifiedReleaseKey(application)
 
         // Warm live news feeds & trigger initial JASHX AI commentary + prediction
         JashxKnowledgeDatabase.refreshLiveFeedsAsync(force = true)
@@ -221,7 +516,8 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
         // Isolate chat history per individual user profile and sync installed app version telemetry
         viewModelScope.launch {
             com.example.util.UserAccountManager.currentUser.collect { user ->
-                _downloadedUpdateKey.value = loadDownloadedReleaseKey(application, user?.username)
+                val identity = resolveActiveIdentity()
+                refreshLocalCompletedUpdateState(application, identity.username)
                 if (user != null) {
                     val saved = com.example.util.UserAccountManager.loadUserChat(user.id)
                     if (saved.isNotEmpty()) {
@@ -234,32 +530,82 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
                             )
                         )
                     }
-                    reportUserAppVersion(application, user.username)
+                }
+                if (application != null && identity.username != "guest") {
+                    syncCompletedUpdateStateFromCloud(application, _appUpdateConfig.value)
+                    reportUserAppVersion(application, force = false)
+                    if (identity.isAdmin) {
+                        loadAppInstallationsForAdmin()
+                        loadUpdateDownloadsForAdmin()
+                    }
                 }
             }
         }
     }
 
-    private fun reportUserAppVersion(application: Application?, username: String, force: Boolean = false) {
+    private fun reportUserAppVersion(application: Application?, force: Boolean = false) {
         if (application == null) return
-        val cleanUser = username.trim().removePrefix("@")
-        if (cleanUser.isBlank()) return
+        val identity = resolveActiveIdentity()
+        if (identity.username == "guest") return
+        val effectiveCode = effectiveInstalledVersionCode(application, identity.username)
+        val effectiveName = effectiveInstalledVersionName(application, identity.username)
+        val identityKey = "${identity.username.lowercase()}_${identity.isAdmin}_$effectiveCode"
         val now = System.currentTimeMillis()
-        if (!force && cleanUser == lastReportedUsername && (now - lastReportedHeartbeatMs) < 60_000L) {
+        if (!force && identityKey == lastReportedIdentityKey && (now - lastReportedHeartbeatMs) < 60_000L) {
             return
         }
-        lastReportedUsername = cleanUser
+        lastReportedIdentityKey = identityKey
         lastReportedHeartbeatMs = now
-        viewModelScope.launch {
+        val canonicalAdminHandle = resolveCanonicalAdminHandle(identity)
+        updateTrackingScope.launch {
+            val repo = AdminCloudDatabaseRepository(application.applicationContext)
+            val model = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim()
             runCatching {
-                val model = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim()
-                AdminCloudDatabaseRepository(application.applicationContext).reportAppInstallation(
-                    username = cleanUser,
-                    versionCode = BuildConfig.VERSION_CODE.toLong(),
-                    versionName = BuildConfig.VERSION_NAME,
-                    deviceModel = model
+                repo.reportAppInstallation(
+                    username = identity.username,
+                    versionCode = effectiveCode,
+                    versionName = effectiveName,
+                    deviceModel = model,
+                    name = identity.name,
+                    email = identity.email,
+                    isAdmin = identity.isAdmin,
+                    role = identity.role
                 )
             }
+            // Mirror Admin's status under their canonical Admin handle (e.g. kmjashwanth01, krsmcxofficial, ks95025)
+            // so even if they chose a custom local username, their Admin email status is ALWAYS updated in Firestore & App!
+            if (!canonicalAdminHandle.isNullOrBlank() &&
+                AdminCloudDatabaseRepository.normalizeAccountId(identity.username) != AdminCloudDatabaseRepository.normalizeAccountId(canonicalAdminHandle)
+            ) {
+                runCatching {
+                    repo.reportAppInstallation(
+                        username = canonicalAdminHandle,
+                        versionCode = effectiveCode,
+                        versionName = effectiveName,
+                        deviceModel = model,
+                        name = identity.name,
+                        email = identity.email,
+                        isAdmin = true,
+                        role = "Admin"
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Called when an Admin verifies their Google Cloud account so the Admin's own installation
+     * (with isAdmin=true, role="Admin") is immediately synced to Firestore and both Admin lists refresh.
+     */
+    fun onAdminAuthVerified() {
+        val app = getApplication<Application>()
+        val identity = resolveActiveIdentity()
+        refreshLocalCompletedUpdateState(app, identity.username)
+        viewModelScope.launch {
+            syncCompletedUpdateStateFromCloud(app, _appUpdateConfig.value)
+            reportUserAppVersion(app, force = true)
+            loadAppInstallationsForAdmin()
+            loadUpdateDownloadsForAdmin()
         }
     }
 
@@ -358,8 +704,14 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
             }
             try {
                 cloudRepo.observeAppUpdateConfig().collect { config ->
-                    _appUpdateConfig.value = config
+                    // CRITICAL: Check PackageManager APK upgrade & Cloud Firestore completion BEFORE
+                    // emitting `_appUpdateConfig.value`, so updated users NEVER see a flash popup or notification!
                     handleIncomingAppUpdateConfig(application, config)
+                    _appUpdateConfig.value = config
+                    if (resolveActiveIdentity().isAdmin) {
+                        loadUpdateDownloadsForAdmin()
+                        loadAppInstallationsForAdmin()
+                    }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -369,17 +721,41 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
         }
     }
 
-    private fun handleIncomingAppUpdateConfig(application: Application, config: CloudAppUpdateConfig?) {
-        if (config == null) return
-        val currentUsername = com.example.util.UserAccountManager.currentUser.value?.username
-        val alreadyDownloaded = isReleaseAlreadyDownloaded(application, config, currentUsername)
+    private suspend fun handleIncomingAppUpdateConfig(application: Application, config: CloudAppUpdateConfig?) {
+        if (config == null) {
+            NotificationHelper.cancelAppUpdateNotification(application.applicationContext)
+            return
+        }
+        val identity = resolveActiveIdentity()
+        val currentUsername = identity.username.takeIf { it != "guest" }
+
+        // 1. Auto-detect if Android installed an updated APK on top of the app (via PackageInfo.lastUpdateTime)
+        detectApkUpgradeFromPackageManager(application, config)
+
+        // 2. Before showing ANY popup or notification, verify against Cloud Firestore in case the user/admin
+        //    already completed this release prior to reinstalling the APK.
+        if (!isReleaseAlreadyCompleted(application, config, currentUsername)) {
+            syncCompletedUpdateStateFromCloud(application, config)
+        }
+
+        val effectiveCode = effectiveInstalledVersionCode(application, currentUsername)
+        val alreadyCompleted = isReleaseAlreadyCompleted(application, config, currentUsername)
         val eligible = config.isUpdateEnabled &&
-            config.latestVersionCode > BuildConfig.VERSION_CODE.toLong() &&
+            config.latestVersionCode > effectiveCode &&
             config.appliesToUser(currentUsername) &&
-            !alreadyDownloaded
+            !alreadyCompleted
+
+        if (!eligible) {
+            // Ensure no stale update notification or modal stays active once user/admin is on the latest version
+            NotificationHelper.cancelAppUpdateNotification(application.applicationContext)
+            _showUpdateDialogExplicitly.value = false
+            return
+        }
+
         val key = config.releaseKey()
-        if (eligible && key != lastNotifiedUpdateReleaseKey) {
-            lastNotifiedUpdateReleaseKey = key
+        val persistedLastNotified = loadLastNotifiedReleaseKey(application)
+        if (key != lastNotifiedUpdateReleaseKey && key != persistedLastNotified) {
+            saveLastNotifiedReleaseKey(application, key)
             _updateDismissedForSession.value = false
             NotificationHelper.sendAppUpdateNotification(
                 context = application.applicationContext,
@@ -391,10 +767,8 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
     }
 
     fun onAppForegrounded() {
-        val currentUsername = com.example.util.UserAccountManager.currentUser.value?.username
-        if (!currentUsername.isNullOrBlank()) {
-            reportUserAppVersion(getApplication(), currentUsername, force = false)
-        }
+        val app = getApplication<Application>()
+        reportUserAppVersion(app, force = false)
         val now = System.currentTimeMillis()
         if (now - lastForegroundUpdateCheckMs < 15_000L) return
         lastForegroundUpdateCheckMs = now
@@ -417,25 +791,27 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
                 }
                 val res = cloudRepo.getAppUpdateConfig()
                 res.onSuccess { cfg ->
-                    _appUpdateConfig.value = cfg
+                    // Resolve completion state BEFORE emitting _appUpdateConfig to avoid any popup flash
                     handleIncomingAppUpdateConfig(appCtx, cfg)
-                    val installedCode = BuildConfig.VERSION_CODE.toLong()
-                    val currentUsername = com.example.util.UserAccountManager.currentUser.value?.username
-                    val alreadyDownloaded = cfg != null && isReleaseAlreadyDownloaded(appCtx, cfg, currentUsername)
+                    _appUpdateConfig.value = cfg
+                    val identity = resolveActiveIdentity()
+                    val currentUsername = identity.username.takeIf { it != "guest" }
+                    val effectiveCode = effectiveInstalledVersionCode(appCtx, currentUsername)
+                    val effectiveName = effectiveInstalledVersionName(appCtx, currentUsername)
+                    val alreadyCompleted = cfg != null && isReleaseAlreadyCompleted(appCtx, cfg, currentUsername)
                     val eligible = cfg != null &&
                         cfg.isUpdateEnabled &&
-                        cfg.latestVersionCode > installedCode &&
-                        cfg.appliesToUser(currentUsername)
-                    if (eligible && cfg != null && !alreadyDownloaded) {
+                        cfg.latestVersionCode > effectiveCode &&
+                        cfg.appliesToUser(currentUsername) &&
+                        !alreadyCompleted
+                    if (eligible && cfg != null) {
                         _updateCheckMessage.value = "Update v${cfg.latestVersionName} (Build ${cfg.latestVersionCode}) is available!"
                         if (manualTrigger) {
                             _updateDismissedForSession.value = false
                             _showUpdateDialogExplicitly.value = true
                         }
-                    } else if (eligible && cfg != null && alreadyDownloaded && manualTrigger) {
-                        _updateCheckMessage.value = "You already downloaded v${cfg.latestVersionName} (Build ${cfg.latestVersionCode}). You'll be notified when a newer update is released."
                     } else if (manualTrigger) {
-                        _updateCheckMessage.value = "You're up to date (v${BuildConfig.VERSION_NAME} • Build $installedCode)."
+                        _updateCheckMessage.value = "You're up to date (v$effectiveName • Build $effectiveCode). No update needed until a new version is released."
                     }
                 }.onFailure { err ->
                     if (manualTrigger) {
@@ -467,53 +843,227 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
     }
 
     /**
-     * Called when a user downloads an OTA update (in-app APK or browser).
-     * 1. Persists the releaseKey locally so the update popup & notification NEVER reappear
-     *    until Admin publishes a NEW update.
-     * 2. Logs the user's download in Cloud Firestore `/update_downloads` so Admin can see
-     *    exactly who downloaded the update.
+     * Called when ANY person (regular user OR Admin) downloads/installs an OTA update.
+     * 1. Synchronously commits releaseKey + completedVersionCode + completedVersionName locally
+     *    and cancels notification 9998 so the update popup, banner, notification, and Settings
+     *    buttons NEVER ask them again until Admin releases a NEW version.
+     * 2. Writes BOTH `/update_downloads/{user}_v{code}` AND `/app_installations/{user}` in Cloud Firestore
+     *    (including canonical Admin handle mirror for Admins) on an application-scoped IO coroutine.
+     * 3. Immediately updates the in-app Admin lists so Admins who installed the update appear right away.
      */
     fun recordUserUpdateDownload(config: CloudAppUpdateConfig, downloadMethod: String) {
         val app = getApplication<Application>()
-        val user = com.example.util.UserAccountManager.currentUser.value
+        val identity = resolveActiveIdentity()
         val key = config.releaseKey()
-        val cleanUsername = user?.username?.trim()?.removePrefix("@").orEmpty().ifBlank { "guest" }
+        val effectiveCode = maxOf(BuildConfig.VERSION_CODE.toLong(), config.latestVersionCode)
+        val effectiveName = config.latestVersionName.ifBlank { BuildConfig.VERSION_NAME }
+        val model = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim().ifBlank { "Android" }
+        val canonicalAdminHandle = resolveCanonicalAdminHandle(identity)
 
-        getDownloadedUpdatePrefs(app)?.edit()?.apply {
-            putString("downloaded_release_device", key)
-            if (cleanUsername != "guest") {
-                putString("downloaded_release_user_${cleanUsername.lowercase()}", key)
-            }
-            apply()
-        }
-        _downloadedUpdateKey.value = key
-        lastNotifiedUpdateReleaseKey = key
+        // 1. Synchronous local persistence + cancel status-bar update notification immediately
+        persistCompletedUpdateLocally(
+            application = app,
+            username = identity.username,
+            releaseKey = key,
+            versionCode = effectiveCode,
+            versionName = effectiveName
+        )
+        saveLastNotifiedReleaseKey(app, key)
+        NotificationHelper.cancelAppUpdateNotification(app.applicationContext)
         _showUpdateDialogExplicitly.value = false
         _updateDismissedForSession.value = true
+        _updateCheckMessage.value = "Update v$effectiveName (Build $effectiveCode) completed. You won't be asked again until a new version is released."
 
-        viewModelScope.launch {
+        // 2. Optimistically reflect this user/admin in the in-app Admin lists immediately
+        val nowTs = Timestamp.now()
+        val optimisticDownload = CloudUpdateDownload(
+            id = "${AdminCloudDatabaseRepository.normalizeAccountId(identity.username)}_v$effectiveCode",
+            username = identity.username,
+            name = identity.name,
+            email = identity.email,
+            isAdmin = identity.isAdmin,
+            role = identity.role,
+            versionCode = effectiveCode,
+            versionName = effectiveName,
+            releaseKey = key,
+            deviceModel = model,
+            downloadMethod = if (downloadMethod.equals("browser", ignoreCase = true)) "browser" else "in_app",
+            downloadedAt = nowTs
+        )
+        _updateDownloads.value = mergeUpdateDownloads(_updateDownloads.value, listOf(optimisticDownload))
+        val optimisticInstall = CloudAppInstallation(
+            id = AdminCloudDatabaseRepository.normalizeAccountId(identity.username),
+            username = identity.username,
+            name = identity.name,
+            email = identity.email,
+            isAdmin = identity.isAdmin,
+            role = identity.role,
+            versionCode = effectiveCode,
+            versionName = effectiveName,
+            deviceModel = model,
+            updatedAt = nowTs
+        )
+        _appInstallations.value = mergeAppInstallations(_appInstallations.value, listOf(optimisticInstall))
+
+        // 3. Durable Cloud Firestore writes on application-level IO scope (survives Activity/VM destruction)
+        updateTrackingScope.launch {
+            val repo = AdminCloudDatabaseRepository(app.applicationContext)
             runCatching {
-                val model = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim()
-                AdminCloudDatabaseRepository(app.applicationContext).recordUpdateDownload(
-                    username = cleanUsername,
-                    name = user?.name.orEmpty().ifBlank { cleanUsername },
-                    email = user?.email.orEmpty(),
-                    versionCode = config.latestVersionCode,
-                    versionName = config.latestVersionName,
+                repo.recordUpdateDownload(
+                    username = identity.username,
+                    name = identity.name,
+                    email = identity.email,
+                    versionCode = effectiveCode,
+                    versionName = effectiveName,
                     releaseKey = key,
                     deviceModel = model,
-                    downloadMethod = downloadMethod
+                    downloadMethod = downloadMethod,
+                    isAdmin = identity.isAdmin,
+                    role = identity.role
+                )
+            }
+            runCatching {
+                repo.reportAppInstallation(
+                    username = identity.username,
+                    versionCode = effectiveCode,
+                    versionName = effectiveName,
+                    deviceModel = model,
+                    name = identity.name,
+                    email = identity.email,
+                    isAdmin = identity.isAdmin,
+                    role = identity.role
+                )
+            }
+            // Mirror to canonical Admin handle (kmjashwanth01 / krsmcxofficial / ks95025) if different
+            if (!canonicalAdminHandle.isNullOrBlank() &&
+                AdminCloudDatabaseRepository.normalizeAccountId(identity.username) != AdminCloudDatabaseRepository.normalizeAccountId(canonicalAdminHandle)
+            ) {
+                runCatching {
+                    repo.recordUpdateDownload(
+                        username = canonicalAdminHandle,
+                        name = identity.name,
+                        email = identity.email,
+                        versionCode = effectiveCode,
+                        versionName = effectiveName,
+                        releaseKey = key,
+                        deviceModel = model,
+                        downloadMethod = downloadMethod,
+                        isAdmin = true,
+                        role = "Admin"
+                    )
+                }
+                runCatching {
+                    repo.reportAppInstallation(
+                        username = canonicalAdminHandle,
+                        versionCode = effectiveCode,
+                        versionName = effectiveName,
+                        deviceModel = model,
+                        name = identity.name,
+                        email = identity.email,
+                        isAdmin = true,
+                        role = "Admin"
+                    )
+                }
+            }
+            if (identity.isAdmin) {
+                val targetCode = maxOf(effectiveCode, _appUpdateConfig.value?.latestVersionCode ?: effectiveCode)
+                runCatching {
+                    repo.fetchKnownAdminsUpdateStatus(targetCode).onSuccess { (adminDls, adminInsts) ->
+                        _updateDownloads.value = mergeUpdateDownloads(_updateDownloads.value, adminDls)
+                        _appInstallations.value = mergeAppInstallations(_appInstallations.value, adminInsts)
+                    }
+                }
+                runCatching {
+                    repo.listUpdateDownloadsForAdmin().onSuccess { list ->
+                        if (list.isNotEmpty()) _updateDownloads.value = mergeUpdateDownloads(_updateDownloads.value, list)
+                    }
+                }
+                runCatching {
+                    repo.listAppInstallationsForAdmin().onSuccess { list ->
+                        if (list.isNotEmpty()) _appInstallations.value = mergeAppInstallations(_appInstallations.value, list)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun mergeUpdateDownloads(
+        current: List<CloudUpdateDownload>,
+        incoming: List<CloudUpdateDownload>
+    ): List<CloudUpdateDownload> {
+        val byKey = linkedMapOf<String, CloudUpdateDownload>()
+        for (item in current + incoming) {
+            val normUser = item.username.trim().removePrefix("@").lowercase()
+            val k = "${normUser}_v${item.versionCode}"
+            val prev = byKey[k]
+            if (prev == null) {
+                byKey[k] = item
+            } else {
+                val prevTime = prev.downloadedAt?.toDate()?.time ?: 0L
+                val newTime = item.downloadedAt?.toDate()?.time ?: 0L
+                val best = if (newTime >= prevTime) item else prev
+                byKey[k] = best.copy(
+                    isAdmin = prev.isAdminDownload() || item.isAdminDownload(),
+                    role = if (prev.isAdminDownload() || item.isAdminDownload()) "Admin" else best.role,
+                    email = best.email.ifBlank { prev.email.ifBlank { item.email } },
+                    name = best.name.ifBlank { prev.name.ifBlank { item.name } }
                 )
             }
         }
+        return byKey.values.sortedByDescending { it.downloadedAt?.toDate()?.time ?: 0L }
+    }
+
+    private fun mergeAppInstallations(
+        current: List<CloudAppInstallation>,
+        incoming: List<CloudAppInstallation>
+    ): List<CloudAppInstallation> {
+        val byUser = linkedMapOf<String, CloudAppInstallation>()
+        for (item in current + incoming) {
+            val k = item.username.trim().removePrefix("@").lowercase()
+            val prev = byUser[k]
+            if (prev == null) {
+                byUser[k] = item
+            } else {
+                val prevTime = prev.updatedAt?.toDate()?.time ?: 0L
+                val newTime = item.updatedAt?.toDate()?.time ?: 0L
+                val best = if (item.versionCode > prev.versionCode || (item.versionCode == prev.versionCode && newTime >= prevTime)) {
+                    item
+                } else {
+                    prev
+                }
+                byUser[k] = best.copy(
+                    isAdmin = prev.isAdminInstallation() || item.isAdminInstallation(),
+                    role = if (prev.isAdminInstallation() || item.isAdminInstallation()) "Admin" else best.role,
+                    email = best.email.ifBlank { prev.email.ifBlank { item.email } },
+                    name = best.name.ifBlank { prev.name.ifBlank { item.name } }
+                )
+            }
+        }
+        return byUser.values.sortedByDescending { it.updatedAt?.toDate()?.time ?: 0L }
     }
 
     fun loadAppInstallationsForAdmin() {
         val appCtx = getApplication<Application>()
         viewModelScope.launch {
+            val repo = AdminCloudDatabaseRepository(appCtx)
+            val targetCode = _appUpdateConfig.value?.latestVersionCode ?: BuildConfig.VERSION_CODE.toLong()
+            // Always fetch the 3 authorized Admins via per-doc get (works even before Google re-verify)
             runCatching {
-                AdminCloudDatabaseRepository(appCtx).listAppInstallationsForAdmin()
-                    .onSuccess { list -> _appInstallations.value = list }
+                repo.fetchKnownAdminsUpdateStatus(targetCode).onSuccess { (adminDls, adminInsts) ->
+                    if (adminInsts.isNotEmpty()) {
+                        _appInstallations.value = mergeAppInstallations(_appInstallations.value, adminInsts)
+                    }
+                    if (adminDls.isNotEmpty()) {
+                        _updateDownloads.value = mergeUpdateDownloads(_updateDownloads.value, adminDls)
+                    }
+                }
+            }
+            // Also fetch the complete collection of all users + admins when Google Admin session is active
+            runCatching {
+                repo.listAppInstallationsForAdmin()
+                    .onSuccess { list ->
+                        _appInstallations.value = mergeAppInstallations(_appInstallations.value, list)
+                    }
             }
         }
     }
@@ -521,9 +1071,25 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
     fun loadUpdateDownloadsForAdmin() {
         val appCtx = getApplication<Application>()
         viewModelScope.launch {
+            val repo = AdminCloudDatabaseRepository(appCtx)
+            val targetCode = _appUpdateConfig.value?.latestVersionCode ?: BuildConfig.VERSION_CODE.toLong()
+            // Always fetch the 3 authorized Admins via per-doc get (works even before Google re-verify)
             runCatching {
-                AdminCloudDatabaseRepository(appCtx).listUpdateDownloadsForAdmin()
-                    .onSuccess { list -> _updateDownloads.value = list }
+                repo.fetchKnownAdminsUpdateStatus(targetCode).onSuccess { (adminDls, adminInsts) ->
+                    if (adminDls.isNotEmpty()) {
+                        _updateDownloads.value = mergeUpdateDownloads(_updateDownloads.value, adminDls)
+                    }
+                    if (adminInsts.isNotEmpty()) {
+                        _appInstallations.value = mergeAppInstallations(_appInstallations.value, adminInsts)
+                    }
+                }
+            }
+            // Also fetch the complete collection of all users + admins when Google Admin session is active
+            runCatching {
+                repo.listUpdateDownloadsForAdmin()
+                    .onSuccess { list ->
+                        _updateDownloads.value = mergeUpdateDownloads(_updateDownloads.value, list)
+                    }
             }
         }
     }

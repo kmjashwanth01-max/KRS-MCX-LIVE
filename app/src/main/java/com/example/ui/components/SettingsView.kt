@@ -98,6 +98,9 @@ fun SettingsView(
     updatesHistory: List<CloudAppUpdateRecord> = emptyList(),
     appInstallations: List<CloudAppInstallation> = emptyList(),
     updateDownloads: List<CloudUpdateDownload> = emptyList(),
+    downloadedUpdateKey: String? = null,
+    completedUpdateVersionCode: Long = 0L,
+    completedUpdateVersionName: String? = null,
     isCheckingForUpdate: Boolean = false,
     updateCheckMessage: String? = null,
     isPublishingUpdate: Boolean = false,
@@ -106,6 +109,7 @@ fun SettingsView(
     onOpenUpdateDialog: () -> Unit = {},
     onLoadInstallations: () -> Unit = {},
     onLoadUpdateDownloads: () -> Unit = {},
+    onAdminVerified: () -> Unit = {},
     onUpdateDownloaded: ((CloudAppUpdateConfig, String) -> Unit)? = null,
     onPublishAppUpdate: (
         latestVersionCode: Long,
@@ -152,6 +156,12 @@ fun SettingsView(
     val isGoogleAdmin = AdminCloudDatabaseRepository.isAuthorizedAdminEmail(googleSignedInEmail)
     val isAdminAccount = isGoogleAdmin || AdminCloudDatabaseRepository.isAuthorizedAdminEmail(currentUser?.email)
     val hasReleasedUpdates = hasReleasedAppUpdates(updatesHistory, appUpdateConfig)
+    val effectiveInstalledCode = maxOf(BuildConfig.VERSION_CODE.toLong(), completedUpdateVersionCode)
+    val effectiveInstalledName = if (completedUpdateVersionCode > BuildConfig.VERSION_CODE.toLong() && !completedUpdateVersionName.isNullOrBlank()) {
+        completedUpdateVersionName
+    } else {
+        BuildConfig.VERSION_NAME
+    }
 
     var versionCodeInput by remember { mutableStateOf((maxOf(BuildConfig.VERSION_CODE.toLong() + 1L, appUpdateConfig?.latestVersionCode ?: 2L)).toString()) }
     var versionNameInput by remember { mutableStateOf(appUpdateConfig?.latestVersionName?.takeIf { it != BuildConfig.VERSION_NAME } ?: "1.1") }
@@ -167,8 +177,8 @@ fun SettingsView(
     var forceUpdateInput by remember { mutableStateOf(appUpdateConfig?.isForceUpdate ?: false) }
     var alsoBroadcastNoticeInput by remember { mutableStateOf(true) }
 
-    LaunchedEffect(isGoogleAdmin) {
-        if (isGoogleAdmin) {
+    LaunchedEffect(isAdminAccount, isGoogleAdmin) {
+        if (isAdminAccount || isGoogleAdmin) {
             onLoadInstallations()
             onLoadUpdateDownloads()
         }
@@ -559,7 +569,12 @@ fun SettingsView(
         }
 
         // 5c. IN-APP UPDATES (OTA FROM CLOUD DATABASE `/updates`)
-        val hasRemoteUpdate = isRemoteUpdateAvailable(appUpdateConfig, currentUser?.username)
+        val hasRemoteUpdate = isRemoteUpdateAvailable(
+            config = appUpdateConfig,
+            currentUsername = currentUser?.username,
+            downloadedReleaseKey = downloadedUpdateKey,
+            completedVersionCode = completedUpdateVersionCode
+        )
         Card(
             shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = TitaniumDarkSurface),
@@ -609,9 +624,10 @@ fun SettingsView(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Installed: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                                text = "Installed: v$effectiveInstalledName (Build $effectiveInstalledCode)",
                                 color = GoldLight,
-                                fontSize = 10.5.sp
+                                fontSize = 10.5.sp,
+                                modifier = Modifier.testTag("settings_installed_version_text")
                             )
                         }
                     }
@@ -636,7 +652,7 @@ fun SettingsView(
                     text = if (hasRemoteUpdate) {
                         "A newer release (v${appUpdateConfig?.latestVersionName} • Build ${appUpdateConfig?.latestVersionCode}) is stored in Cloud Database (/updates). Tap Update Now to download and install."
                     } else {
-                        "Automatically synced with KRS Cloud Database (/updates) so every new release stored there reaches all users immediately."
+                        "You are up to date on v$effectiveInstalledName (Build $effectiveInstalledCode). You will not be prompted again until a new version is released."
                     },
                     color = Color.LightGray,
                     fontSize = 11.sp,
@@ -777,7 +793,10 @@ fun SettingsView(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     visibleUpdates.take(if (isAdminAccount) 20 else 5).forEach { rel ->
-                        val isInstalledOrOlder = rel.versionCode <= BuildConfig.VERSION_CODE.toLong()
+                        val relKey = rel.toConfig().releaseKey()
+                        val isAlreadyCompletedRelease = !downloadedUpdateKey.isNullOrBlank() && downloadedUpdateKey == relKey
+                        val isInstalledOrOlder = rel.versionCode <= effectiveInstalledCode || isAlreadyCompletedRelease
+                        val isCurrentInstalledRelease = rel.versionCode == effectiveInstalledCode || isAlreadyCompletedRelease
                         val isDeletableRelease = rel.id != "v1_0_initial" ||
                             rel.versionCode > 1L ||
                             rel.isUpdateEnabled ||
@@ -823,25 +842,27 @@ fun SettingsView(
                                             shape = RoundedCornerShape(4.dp),
                                             color = when {
                                                 !isInstalledOrOlder && rel.isUpdateEnabled -> MarketGreenGlow
-                                                isInstalledOrOlder && rel.versionCode == BuildConfig.VERSION_CODE.toLong() -> GoldPrimary.copy(alpha = 0.2f)
+                                                isCurrentInstalledRelease -> GoldPrimary.copy(alpha = 0.2f)
                                                 else -> Color(0xFF1E293B)
                                             }
                                         ) {
                                             Text(
                                                 text = when {
                                                     !isInstalledOrOlder && rel.isUpdateEnabled -> "AVAILABLE"
-                                                    rel.versionCode == BuildConfig.VERSION_CODE.toLong() -> "INSTALLED"
+                                                    isCurrentInstalledRelease -> "INSTALLED"
                                                     !rel.isUpdateEnabled -> "DRAFT"
                                                     else -> "ARCHIVE"
                                                 },
                                                 color = when {
                                                     !isInstalledOrOlder && rel.isUpdateEnabled -> MarketGreen
-                                                    rel.versionCode == BuildConfig.VERSION_CODE.toLong() -> GoldPrimary
+                                                    isCurrentInstalledRelease -> GoldPrimary
                                                     else -> Color.LightGray
                                                 },
                                                 fontSize = 8.5.sp,
                                                 fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                                modifier = Modifier
+                                                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                                                    .testTag("release_status_badge_${rel.id}")
                                             )
                                         }
                                     }
@@ -921,6 +942,270 @@ fun SettingsView(
             }
         }
 
+        // 5c-bis. ADMIN UPDATE STATUS TRACKER (SHOWS EXACTLY WHICH ADMINS UPDATED THE LATEST RELEASE VS NOT UPDATED YET)
+        if (isAdminAccount) {
+            val latestTargetBuild = maxOf(
+                BuildConfig.VERSION_CODE.toLong(),
+                appUpdateConfig?.latestVersionCode ?: BuildConfig.VERSION_CODE.toLong()
+            )
+            val latestTargetName = appUpdateConfig?.latestVersionName?.takeIf { it.isNotBlank() } ?: BuildConfig.VERSION_NAME
+            val latestTargetKey = appUpdateConfig?.releaseKey().orEmpty()
+
+            data class AdminStatusRow(
+                val handleKey: String,
+                val email: String,
+                val displayName: String,
+                val isUpdated: Boolean,
+                val installedVersionLabel: String,
+                val deviceModel: String,
+                val lastActivityText: String
+            )
+
+            val adminStatusRows = remember(appInstallations, updateDownloads, latestTargetBuild, latestTargetKey) {
+                val orderedAdminEmails = listOf(
+                    "kmjashwanth01@gmail.com",
+                    "krsmcxofficial@gmail.com",
+                    "ks95025@gmail.com"
+                )
+                val rows = mutableListOf<AdminStatusRow>()
+                val matchedHandles = mutableSetOf<String>()
+
+                for (adminEmail in orderedAdminEmails) {
+                    val handle = adminEmail.substringBefore("@").lowercase()
+                    matchedHandles.add(handle)
+
+                    val matchingDls = updateDownloads.filter { dl ->
+                        dl.email.equals(adminEmail, ignoreCase = true) ||
+                            dl.username.trim().removePrefix("@").equals(handle, ignoreCase = true) ||
+                            dl.id.startsWith("${handle}_v", ignoreCase = true)
+                    }
+                    val matchingInsts = appInstallations.filter { inst ->
+                        inst.email.equals(adminEmail, ignoreCase = true) ||
+                            inst.username.trim().removePrefix("@").equals(handle, ignoreCase = true) ||
+                            inst.id.equals(handle, ignoreCase = true)
+                    }
+
+                    val bestDl = matchingDls.maxByOrNull { it.versionCode * 1_000_000L + ((it.downloadedAt?.toDate()?.time ?: 0L) / 1000L) }
+                    val bestInst = matchingInsts.maxByOrNull { it.versionCode * 1_000_000L + ((it.updatedAt?.toDate()?.time ?: 0L) / 1000L) }
+
+                    val dlMatchesLatest = bestDl != null && (
+                        bestDl.versionCode >= latestTargetBuild ||
+                            (latestTargetKey.isNotBlank() && bestDl.releaseKey == latestTargetKey)
+                        )
+                    val instMatchesLatest = bestInst != null && bestInst.versionCode >= latestTargetBuild
+                    val isUpdated = dlMatchesLatest || instMatchesLatest
+
+                    val highestCode = maxOf(bestDl?.versionCode ?: 0L, bestInst?.versionCode ?: 0L)
+                    val highestName = when {
+                        bestDl != null && bestDl.versionCode >= (bestInst?.versionCode ?: 0L) -> bestDl.versionName
+                        bestInst != null -> bestInst.versionName
+                        else -> ""
+                    }
+                    val versionLabel = if (highestCode > 0L) {
+                        "v${highestName.ifBlank { "1.0" }} (Build $highestCode)"
+                    } else {
+                        "No activity recorded yet"
+                    }
+                    val device = bestDl?.deviceModel?.ifBlank { null }
+                        ?: bestInst?.deviceModel?.ifBlank { null }
+                        ?: "Not synced yet"
+                    val activityMs = maxOf(
+                        bestDl?.downloadedAt?.toDate()?.time ?: 0L,
+                        bestInst?.updatedAt?.toDate()?.time ?: 0L
+                    ).takeIf { it > 0L }
+                    val displayName = bestDl?.name?.takeIf { it.isNotBlank() && !it.equals(handle, ignoreCase = true) }
+                        ?: bestInst?.name?.takeIf { it.isNotBlank() && !it.equals(handle, ignoreCase = true) }
+                        ?: handle
+
+                    rows.add(
+                        AdminStatusRow(
+                            handleKey = handle,
+                            email = adminEmail,
+                            displayName = displayName,
+                            isUpdated = isUpdated,
+                            installedVersionLabel = versionLabel,
+                            deviceModel = device,
+                            lastActivityText = formatLastUsedDateTime(activityMs)
+                        )
+                    )
+                }
+
+                // Also include any other Admin record present in Firestore under a custom handle
+                val extraAdminHandles = (
+                    updateDownloads.filter { it.isAdminDownload() }.map { it.username.trim().removePrefix("@").lowercase() } +
+                        appInstallations.filter { it.isAdminInstallation() }.map { it.username.trim().removePrefix("@").lowercase() }
+                    ).distinct().filter { h ->
+                    h.isNotBlank() && h !in matchedHandles &&
+                        orderedAdminEmails.none { email ->
+                            updateDownloads.any { it.username.trim().removePrefix("@").equals(h, ignoreCase = true) && it.email.equals(email, ignoreCase = true) } ||
+                                appInstallations.any { it.username.trim().removePrefix("@").equals(h, ignoreCase = true) && it.email.equals(email, ignoreCase = true) }
+                        }
+                }
+
+                for (extraHandle in extraAdminHandles) {
+                    val bestDl = updateDownloads
+                        .filter { it.username.trim().removePrefix("@").equals(extraHandle, ignoreCase = true) }
+                        .maxByOrNull { it.versionCode }
+                    val bestInst = appInstallations
+                        .filter { it.username.trim().removePrefix("@").equals(extraHandle, ignoreCase = true) }
+                        .maxByOrNull { it.versionCode }
+                    val highestCode = maxOf(bestDl?.versionCode ?: 0L, bestInst?.versionCode ?: 0L)
+                    val isUpdated = highestCode >= latestTargetBuild
+                    val highestName = bestDl?.versionName?.ifBlank { null } ?: bestInst?.versionName?.ifBlank { null } ?: "1.0"
+                    val activityMs = maxOf(
+                        bestDl?.downloadedAt?.toDate()?.time ?: 0L,
+                        bestInst?.updatedAt?.toDate()?.time ?: 0L
+                    ).takeIf { it > 0L }
+                    rows.add(
+                        AdminStatusRow(
+                            handleKey = extraHandle,
+                            email = bestDl?.email?.ifBlank { null } ?: bestInst?.email.orEmpty(),
+                            displayName = bestDl?.name?.ifBlank { null } ?: bestInst?.name?.ifBlank { null } ?: "@$extraHandle",
+                            isUpdated = isUpdated,
+                            installedVersionLabel = "v$highestName (Build $highestCode)",
+                            deviceModel = bestDl?.deviceModel?.ifBlank { null } ?: bestInst?.deviceModel?.ifBlank { null } ?: "Android",
+                            lastActivityText = formatLastUsedDateTime(activityMs)
+                        )
+                    )
+                }
+
+                rows
+            }
+
+            val updatedAdminsCount = adminStatusRows.count { it.isUpdated }
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = TitaniumDarkSurface),
+                border = androidx.compose.foundation.BorderStroke(1.2.dp, GoldPrimary),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("admin_update_status_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Admin Update Status",
+                                color = GoldPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                text = "Latest Release: v$latestTargetName (Build $latestTargetBuild) • $updatedAdminsCount/${adminStatusRows.size} Admins Updated",
+                                color = GoldLight,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.testTag("admin_status_summary_text")
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                onLoadUpdateDownloads()
+                                onLoadInstallations()
+                            },
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("btn_refresh_admin_status")
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = "Refresh Admin Status", tint = GoldPrimary, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Refresh", color = GoldPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    adminStatusRows.forEach { row ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = TitaniumBackground,
+                            border = androidx.compose.foundation.BorderStroke(
+                                1.dp,
+                                if (row.isUpdated) MarketGreen.copy(alpha = 0.65f) else GoldPrimary.copy(alpha = 0.45f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("admin_status_row_${row.handleKey}")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = row.displayName,
+                                            color = Color.White,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(4.dp),
+                                            color = GoldPrimary
+                                        ) {
+                                            Text(
+                                                text = "ADMIN",
+                                                color = Color.Black,
+                                                fontSize = 8.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
+                                            )
+                                        }
+                                    }
+                                    if (row.email.isNotBlank()) {
+                                        Text(
+                                            text = row.email,
+                                            color = GoldLight,
+                                            fontSize = 10.sp
+                                        )
+                                    }
+                                    Text(
+                                        text = "${row.installedVersionLabel} • ${row.deviceModel}",
+                                        color = Color.LightGray,
+                                        fontSize = 9.5.sp
+                                    )
+                                    Text(
+                                        text = "Last synced: ${row.lastActivityText}",
+                                        color = Color.LightGray.copy(alpha = 0.8f),
+                                        fontSize = 9.sp
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = if (row.isUpdated) MarketGreenGlow else Color(0xFF451A03)
+                                ) {
+                                    Text(
+                                        text = if (row.isUpdated) "UPDATED" else "NOT UPDATED",
+                                        color = if (row.isUpdated) MarketGreen else GoldPrimary,
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        modifier = Modifier
+                                            .padding(horizontal = 6.dp, vertical = 3.dp)
+                                            .testTag("admin_status_pill_${row.handleKey}")
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // 5d. ADMIN CLOUD UPDATE PUBLISHER (STORES IN `/updates` COLLECTION + NOTIFIES USERS)
         if (isAdminAccount) {
             Card(
@@ -969,18 +1254,24 @@ fun SettingsView(
 
                     if (!isGoogleAdmin) {
                         Text(
-                            text = "Sign in with Admin Cloud account (kmjashwanth01@gmail.com, krsmcxofficial@gmail.com, or ks95025@gmail.com) to publish or delete updates securely:",
+                            text = "Sign in with Admin Cloud account (kmjashwanth01@gmail.com, krsmcxofficial@gmail.com, or ks95025@gmail.com) to publish/delete updates and view all regular users:",
                             color = Color(0xFFFFC5C5),
                             fontSize = 11.sp
                         )
                         com.example.util.GoogleSignInButton(
                             onAuthSuccess = { firebaseUser ->
-                                googleSignedInEmail = firebaseUser.email.orEmpty()
+                                val signedEmail = firebaseUser.email.orEmpty()
+                                googleSignedInEmail = signedEmail
                                 UserAccountManager.onGoogleSignIn(
                                     uid = firebaseUser.uid,
                                     email = firebaseUser.email,
                                     displayName = firebaseUser.displayName
                                 )
+                                if (AdminCloudDatabaseRepository.isAuthorizedAdminEmail(signedEmail)) {
+                                    onAdminVerified()
+                                    onLoadInstallations()
+                                    onLoadUpdateDownloads()
+                                }
                             },
                             onAuthError = { err ->
                                 Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
@@ -1211,20 +1502,33 @@ fun SettingsView(
                         }
                     }
 
-                    if (isGoogleAdmin || updateDownloads.isNotEmpty()) {
+                    if (isAdminAccount || isGoogleAdmin || updateDownloads.isNotEmpty()) {
+                        val adminsDownloadedCount = updateDownloads.count { it.isAdminDownload() }
+                        val usersDownloadedCount = updateDownloads.size - adminsDownloadedCount
                         HorizontalDivider(color = TitaniumBorder)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "Update Downloads (${updateDownloads.size})",
-                                color = MarketGreen,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.testTag("admin_update_downloads_header")
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Update Downloads (${updateDownloads.size})",
+                                    color = MarketGreen,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.testTag("admin_update_downloads_header")
+                                )
+                                if (updateDownloads.isNotEmpty()) {
+                                    Text(
+                                        text = "Admins Updated: $adminsDownloadedCount • Users Updated: $usersDownloadedCount",
+                                        color = GoldLight,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.testTag("admin_update_downloads_summary")
+                                    )
+                                }
+                            }
                             TextButton(
                                 onClick = onLoadUpdateDownloads,
                                 modifier = Modifier
@@ -1239,18 +1543,22 @@ fun SettingsView(
 
                         if (updateDownloads.isEmpty()) {
                             Text(
-                                text = "Users who download an app update will appear here with their name, version, device, and exact download time.",
+                                text = "Both Admins and Users who install/download an app update will appear here and in Cloud Database (/update_downloads).",
                                 color = Color.LightGray,
                                 fontSize = 10.5.sp
                             )
                         } else {
                             updateDownloads.take(100).forEach { dl ->
+                                val isAdminEntry = dl.isAdminDownload()
                                 val downloadedAtText = formatLastUsedDateTime(dl.downloadedAt?.toDate()?.time)
                                 val displayName = dl.name.takeIf { it.isNotBlank() && !it.equals(dl.username, ignoreCase = true) }
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
                                     color = TitaniumBackground,
-                                    border = androidx.compose.foundation.BorderStroke(1.dp, MarketGreen.copy(alpha = 0.4f)),
+                                    border = androidx.compose.foundation.BorderStroke(
+                                        1.dp,
+                                        if (isAdminEntry) GoldPrimary.copy(alpha = 0.7f) else MarketGreen.copy(alpha = 0.4f)
+                                    ),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(vertical = 3.dp)
@@ -1267,14 +1575,42 @@ fun SettingsView(
                                             modifier = Modifier.weight(1f),
                                             verticalArrangement = Arrangement.spacedBy(2.dp)
                                         ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = if (displayName != null) "$displayName (@${dl.username})" else "@${dl.username}",
+                                                    color = Color.White,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                if (isAdminEntry) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(4.dp),
+                                                        color = GoldPrimary
+                                                    ) {
+                                                        Text(
+                                                            text = "ADMIN",
+                                                            color = Color.Black,
+                                                            fontSize = 8.sp,
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            modifier = Modifier
+                                                                .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                                                                .testTag("admin_download_badge_${dl.username}")
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            if (dl.email.isNotBlank()) {
+                                                Text(
+                                                    text = dl.email,
+                                                    color = GoldLight.copy(alpha = 0.85f),
+                                                    fontSize = 9.5.sp
+                                                )
+                                            }
                                             Text(
-                                                text = if (displayName != null) "$displayName (@${dl.username})" else "@${dl.username}",
-                                                color = Color.White,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                            Text(
-                                                text = "Downloaded v${dl.versionName} (Build ${dl.versionCode}) • ${dl.deviceModel}",
+                                                text = "Installed v${dl.versionName} (Build ${dl.versionCode}) • ${dl.deviceModel}",
                                                 color = Color.LightGray,
                                                 fontSize = 10.sp
                                             )
@@ -1289,7 +1625,7 @@ fun SettingsView(
                                                     modifier = Modifier.size(12.dp)
                                                 )
                                                 Text(
-                                                    text = "Downloaded: $downloadedAtText",
+                                                    text = "Updated: $downloadedAtText",
                                                     color = GoldLight,
                                                     fontSize = 10.sp,
                                                     fontWeight = FontWeight.Medium
@@ -1315,19 +1651,33 @@ fun SettingsView(
                         }
                     }
 
-                    if (isGoogleAdmin || appInstallations.isNotEmpty()) {
+                    if (isAdminAccount || isGoogleAdmin || appInstallations.isNotEmpty()) {
+                        val adminsInstalledCount = appInstallations.count { it.isAdminInstallation() }
+                        val usersInstalledCount = appInstallations.size - adminsInstalledCount
                         HorizontalDivider(color = TitaniumBorder)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "User App Versions (${appInstallations.size})",
-                                color = GoldLight,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "User & Admin App Versions (${appInstallations.size})",
+                                    color = GoldLight,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.testTag("admin_app_versions_header")
+                                )
+                                if (appInstallations.isNotEmpty()) {
+                                    Text(
+                                        text = "Admins: $adminsInstalledCount • Users: $usersInstalledCount",
+                                        color = Color.LightGray,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.testTag("admin_app_versions_summary")
+                                    )
+                                }
+                            }
                             TextButton(
                                 onClick = onLoadInstallations,
                                 modifier = Modifier.height(48.dp)
@@ -1340,7 +1690,7 @@ fun SettingsView(
 
                         if (appInstallations.isEmpty()) {
                             Text(
-                                text = "User build versions and last-used date & time appear here automatically when traders open the app.",
+                                text = "Both Admin and User build versions and last-used date & time appear here automatically from Cloud Database (/app_installations).",
                                 color = Color.LightGray,
                                 fontSize = 10.5.sp
                             )
@@ -1353,13 +1703,18 @@ fun SettingsView(
                                     .toSet()
                             }
                             appInstallations.take(50).forEach { inst ->
+                                val isAdminEntry = inst.isAdminInstallation()
                                 val isCurrent = inst.versionCode >= latestTargetBuild
                                 val hasDownloadedLatest = inst.username.trim().removePrefix("@").lowercase() in downloadedUsernamesForLatest
                                 val lastUsedFormatted = formatLastUsedDateTime(inst.updatedAt?.toDate()?.time)
+                                val displayName = inst.name.takeIf { it.isNotBlank() && !it.equals(inst.username, ignoreCase = true) }
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
                                     color = TitaniumBackground,
-                                    border = androidx.compose.foundation.BorderStroke(1.dp, TitaniumBorder),
+                                    border = androidx.compose.foundation.BorderStroke(
+                                        1.dp,
+                                        if (isAdminEntry) GoldPrimary.copy(alpha = 0.7f) else TitaniumBorder
+                                    ),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(vertical = 3.dp)
@@ -1376,14 +1731,42 @@ fun SettingsView(
                                             modifier = Modifier.weight(1f),
                                             verticalArrangement = Arrangement.spacedBy(2.dp)
                                         ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = if (displayName != null) "$displayName (@${inst.username})" else "@${inst.username}",
+                                                    color = Color.White,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                                if (isAdminEntry) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(4.dp),
+                                                        color = GoldPrimary
+                                                    ) {
+                                                        Text(
+                                                            text = "ADMIN",
+                                                            color = Color.Black,
+                                                            fontSize = 8.sp,
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            modifier = Modifier
+                                                                .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                                                                .testTag("admin_install_badge_${inst.username}")
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            if (inst.email.isNotBlank()) {
+                                                Text(
+                                                    text = inst.email,
+                                                    color = GoldLight.copy(alpha = 0.85f),
+                                                    fontSize = 9.5.sp
+                                                )
+                                            }
                                             Text(
-                                                text = "@${inst.username} • ${inst.deviceModel}",
-                                                color = Color.White,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                            Text(
-                                                text = "v${inst.versionName} (Build ${inst.versionCode})",
+                                                text = "v${inst.versionName} (Build ${inst.versionCode}) • ${inst.deviceModel}",
                                                 color = Color.LightGray,
                                                 fontSize = 10.sp
                                             )
@@ -1418,7 +1801,7 @@ fun SettingsView(
                                             Text(
                                                 text = when {
                                                     isCurrent -> "LATEST"
-                                                    hasDownloadedLatest -> "DOWNLOADED"
+                                                    hasDownloadedLatest -> "UPDATED"
                                                     else -> "OUTDATED"
                                                 },
                                                 color = when {
@@ -1748,6 +2131,9 @@ fun SettingsView(
                             )
                             if (AdminCloudDatabaseRepository.isAuthorizedAdminEmail(signedEmail)) {
                                 showAdminVerifyDialog = false
+                                onAdminVerified()
+                                onLoadInstallations()
+                                onLoadUpdateDownloads()
                                 Toast.makeText(
                                     context,
                                     "Admin verified ($signedEmail). You can now release or delete updates.",

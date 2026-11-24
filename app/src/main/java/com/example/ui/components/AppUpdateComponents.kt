@@ -52,14 +52,18 @@ import com.example.util.AppUpdateInstaller
 fun isRemoteUpdateAvailable(
     config: CloudAppUpdateConfig?,
     currentUsername: String? = null,
-    downloadedReleaseKey: String? = null
+    downloadedReleaseKey: String? = null,
+    completedVersionCode: Long = 0L
 ): Boolean {
     if (config == null) return false
+    val effectiveInstalledCode = maxOf(BuildConfig.VERSION_CODE.toLong(), completedVersionCode)
+    if (config.latestVersionCode <= effectiveInstalledCode) {
+        return false
+    }
     if (!downloadedReleaseKey.isNullOrBlank() && downloadedReleaseKey == config.releaseKey()) {
         return false
     }
     return config.isUpdateEnabled &&
-        config.latestVersionCode > BuildConfig.VERSION_CODE.toLong() &&
         config.appliesToUser(currentUsername)
 }
 

@@ -134,6 +134,10 @@ service cloud.firestore {
              (data.versionCode is int || data.versionCode is float) && data.versionCode >= 1 && data.versionCode <= 1000000 &&
              data.versionName is string && data.versionName.size() >= 1 && data.versionName.size() <= 40 &&
              data.deviceModel is string && data.deviceModel.size() >= 1 && data.deviceModel.size() <= 100 &&
+             (!('name' in data) || (data.name is string && data.name.size() <= 100)) &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 150)) &&
+             (!('isAdmin' in data) || data.isAdmin is bool) &&
+             (!('role' in data) || (data.role is string && data.role.size() <= 60)) &&
              data.updatedAt is timestamp;
     }
 
@@ -160,6 +164,8 @@ service cloud.firestore {
              data.releaseKey is string && data.releaseKey.size() >= 1 && data.releaseKey.size() <= 160 &&
              data.deviceModel is string && data.deviceModel.size() >= 1 && data.deviceModel.size() <= 100 &&
              data.downloadMethod is string && (data.downloadMethod == 'in_app' || data.downloadMethod == 'browser') &&
+             (!('isAdmin' in data) || data.isAdmin is bool) &&
+             (!('role' in data) || (data.role is string && data.role.size() <= 60)) &&
              data.downloadedAt is timestamp;
     }
 
@@ -307,7 +313,7 @@ service cloud.firestore {
 
       allow create, update: if isValidId(installId) &&
                                incoming().keys().hasAll(['username', 'versionCode', 'versionName', 'deviceModel', 'updatedAt']) &&
-                               incoming().keys().hasOnly(['username', 'versionCode', 'versionName', 'deviceModel', 'updatedAt']) &&
+                               incoming().keys().hasOnly(['username', 'versionCode', 'versionName', 'deviceModel', 'name', 'email', 'isAdmin', 'role', 'updatedAt']) &&
                                isValidAppInstallation(incoming());
 
       allow delete: if isAdmin() && isValidId(installId);
@@ -349,16 +355,17 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
-    // 8. Per-User App Update Download Audit Log (/update_downloads/{downloadId}):
-    // - Allows clients to record when a user downloads an OTA update release.
-    // - Viewing, listing, or deleting who downloaded updates is strictly restricted to the Admin.
+    // 8. Per-User & Admin App Update Download Audit Log (/update_downloads/{downloadId}):
+    // - Allows clients (both regular users and Admins) to record when they complete/download an OTA update release
+    //   and to check their own `{username}_v{code}` completion record after reinstalling the app.
+    // - Listing all downloads or deleting records is strictly restricted to the Admin.
     match /update_downloads/{downloadId} {
-      allow get: if isAdmin() && isValidId(downloadId);
+      allow get: if isValidId(downloadId);
       allow list: if isAdmin();
 
       allow create, update: if isValidId(downloadId) &&
                                incoming().keys().hasAll(['username', 'name', 'email', 'versionCode', 'versionName', 'releaseKey', 'deviceModel', 'downloadMethod', 'downloadedAt']) &&
-                               incoming().keys().hasOnly(['username', 'name', 'email', 'versionCode', 'versionName', 'releaseKey', 'deviceModel', 'downloadMethod', 'downloadedAt']) &&
+                               incoming().keys().hasOnly(['username', 'name', 'email', 'versionCode', 'versionName', 'releaseKey', 'deviceModel', 'downloadMethod', 'isAdmin', 'role', 'downloadedAt']) &&
                                isValidUpdateDownload(incoming());
 
       allow delete: if isAdmin() && isValidId(downloadId);

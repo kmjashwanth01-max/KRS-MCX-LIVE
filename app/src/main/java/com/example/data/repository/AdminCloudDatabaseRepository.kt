@@ -198,11 +198,20 @@ data class CloudAppUpdateConfig(
 data class CloudAppInstallation(
     @DocumentId val id: String = "",
     val username: String = "",
+    val name: String = "",
+    val email: String = "",
+    @get:PropertyName("isAdmin") val isAdmin: Boolean = false,
+    val role: String = "User",
     val versionCode: Long = 1L,
     val versionName: String = "1.0",
     val deviceModel: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    fun isAdminInstallation(): Boolean =
+        isAdmin ||
+            AdminCloudDatabaseRepository.isAuthorizedAdminUsernameOrEmail(username, email) ||
+            role.contains("Admin", ignoreCase = true)
+}
 
 @IgnoreExtraProperties
 data class CloudUpdateDownload(
@@ -210,13 +219,20 @@ data class CloudUpdateDownload(
     val username: String = "",
     val name: String = "",
     val email: String = "",
+    @get:PropertyName("isAdmin") val isAdmin: Boolean = false,
+    val role: String = "User",
     val versionCode: Long = 1L,
     val versionName: String = "1.0",
     val releaseKey: String = "",
     val deviceModel: String = "",
     val downloadMethod: String = "in_app",
     @ServerTimestamp val downloadedAt: Timestamp? = null
-)
+) {
+    fun isAdminDownload(): Boolean =
+        isAdmin ||
+            AdminCloudDatabaseRepository.isAuthorizedAdminUsernameOrEmail(username, email) ||
+            role.contains("Admin", ignoreCase = true)
+}
 
 @IgnoreExtraProperties
 data class CloudAppUpdateRecord(
@@ -279,9 +295,17 @@ class AdminCloudDatabaseRepository(
             "ks95025@gmail.com"
         )
 
+        val ADMIN_USERNAMES = ADMIN_EMAILS.map { it.substringBefore("@") }.toSet()
+
         fun isAuthorizedAdminEmail(email: String?): Boolean {
             val normalized = email?.trim()?.lowercase().orEmpty()
             return normalized.isNotBlank() && normalized in ADMIN_EMAILS
+        }
+
+        fun isAuthorizedAdminUsernameOrEmail(username: String?, email: String?): Boolean {
+            if (isAuthorizedAdminEmail(email)) return true
+            val cleanUser = username?.trim()?.removePrefix("@")?.lowercase().orEmpty()
+            return cleanUser.isNotBlank() && (cleanUser in ADMIN_USERNAMES || cleanUser in ADMIN_EMAILS)
         }
 
         private val restHttpClient by lazy {
@@ -432,6 +456,36 @@ class AdminCloudDatabaseRepository(
                 }
             } catch (_: Throwable) {
                 false
+            }
+        }
+    }
+
+    /**
+     * Direct HTTPS REST GET for a single Firestore document so reinstall completion lookups
+     * succeed even when the local Firestore SDK cache is empty or offline-queued.
+     */
+    private suspend fun fetchDocumentFieldsViaFirestoreRestApi(
+        collection: String,
+        documentId: String
+    ): JSONObject? {
+        val dbId = resolveDatabaseId() ?: return null
+        if (documentId.isBlank()) return null
+        return withContext(Dispatchers.IO) {
+            try {
+                val url = "https://firestore.googleapis.com/v1/projects/$CLOUD_PROJECT_ID/databases/$dbId/documents/$collection/$documentId"
+                val req = Request.Builder()
+                    .url(url)
+                    .get()
+                    .header("Accept", "application/json")
+                    .build()
+                restHttpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@withContext null
+                    val body = resp.body?.string().orEmpty()
+                    if (body.isBlank()) return@withContext null
+                    JSONObject(body).optJSONObject("fields")
+                }
+            } catch (_: Throwable) {
+                null
             }
         }
     }
@@ -1392,16 +1446,28 @@ class AdminCloudDatabaseRepository(
         username: String,
         versionCode: Long,
         versionName: String,
-        deviceModel: String
+        deviceModel: String,
+        name: String = "",
+        email: String = "",
+        isAdmin: Boolean = false,
+        role: String = if (isAdmin) "Admin" else "User"
     ): Result<Unit> = runCatching {
         val docId = resolveAccountId(username)
         val cleanUser = username.trim().removePrefix("@").ifBlank { docId }.take(60)
+        val cleanName = name.trim().ifBlank { cleanUser }.take(100)
+        val cleanEmail = email.trim().take(150)
+        val resolvedIsAdmin = isAdmin || isAuthorizedAdminEmail(cleanEmail) || role.contains("Admin", ignoreCase = true)
+        val cleanRole = role.trim().ifBlank { if (resolvedIsAdmin) "Admin" else "User" }.take(60)
         val cleanVersionName = versionName.trim().ifBlank { "1.0" }.take(40)
         val cleanModel = deviceModel.trim().ifBlank { "Android Device" }.take(100)
         val cleanCode = versionCode.coerceIn(1L, 1_000_000L)
 
         val payload = mapOf(
             "username" to cleanUser,
+            "name" to cleanName,
+            "email" to cleanEmail,
+            "isAdmin" to resolvedIsAdmin,
+            "role" to cleanRole,
             "versionCode" to cleanCode,
             "versionName" to cleanVersionName,
             "deviceModel" to cleanModel,
@@ -1417,6 +1483,10 @@ class AdminCloudDatabaseRepository(
                 documentId = docId,
                 fieldsMap = mapOf(
                     "username" to cleanUser,
+                    "name" to cleanName,
+                    "email" to cleanEmail,
+                    "isAdmin" to resolvedIsAdmin,
+                    "role" to cleanRole,
                     "versionCode" to cleanCode,
                     "versionName" to cleanVersionName,
                     "deviceModel" to cleanModel,
@@ -1427,6 +1497,65 @@ class AdminCloudDatabaseRepository(
                 throw e
             }
         }
+    }
+
+    /**
+     * Fetches a single user's or admin's installation record from `/app_installations/{docId}`
+     * so reinstalling the app restores their highest completed/installed version from Cloud Firestore.
+     */
+    suspend fun getUserAppInstallation(username: String): Result<CloudAppInstallation?> = runCatching {
+        val docId = resolveAccountId(username)
+        if (docId.isBlank()) return@runCatching null
+        try {
+            val docRef = db.collection("app_installations").document(docId)
+            val snap = try {
+                docRef.get(Source.SERVER).await()
+            } catch (serverErr: Exception) {
+                if (serverErr is CancellationException || isPermissionDeniedError(serverErr)) throw serverErr
+                docRef.get().await()
+            }
+            if (snap.exists()) {
+                return@runCatching snap.toObject(CloudAppInstallation::class.java)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Fall through to REST lookup
+        }
+
+        val fields = fetchDocumentFieldsViaFirestoreRestApi("app_installations", docId) ?: return@runCatching null
+        CloudAppInstallation(
+            id = docId,
+            username = fields.optJSONObject("username")?.optString("stringValue").orEmpty().ifBlank { docId },
+            name = fields.optJSONObject("name")?.optString("stringValue").orEmpty(),
+            email = fields.optJSONObject("email")?.optString("stringValue").orEmpty(),
+            isAdmin = fields.optJSONObject("isAdmin")?.optBoolean("booleanValue", false) ?: false,
+            role = fields.optJSONObject("role")?.optString("stringValue").orEmpty().ifBlank { "User" },
+            versionCode = fields.optJSONObject("versionCode")?.optString("integerValue")?.toLongOrNull() ?: 1L,
+            versionName = fields.optJSONObject("versionName")?.optString("stringValue").orEmpty().ifBlank { "1.0" },
+            deviceModel = fields.optJSONObject("deviceModel")?.optString("stringValue").orEmpty(),
+            updatedAt = parseRestTimestampField(fields, "updatedAt")
+        )
+    }
+
+    private fun parseRestTimestampField(fields: JSONObject, key: String): Timestamp? {
+        val raw = fields.optJSONObject(key)?.optString("timestampValue").orEmpty().trim()
+        if (raw.isBlank()) return null
+        val patterns = listOf(
+            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss'Z'"
+        )
+        val normalized = raw.replace(Regex("(\\.\\d{3})\\d+Z$"), "$1Z")
+        for (p in patterns) {
+            try {
+                val sdf = SimpleDateFormat(p, Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("UTC")
+                }
+                val parsed = sdf.parse(normalized)
+                if (parsed != null) return Timestamp(parsed)
+            } catch (_: Throwable) {}
+        }
+        return null
     }
 
     // ==================== ADMIN-ONLY DATABASE OPERATIONS ====================
@@ -1779,6 +1908,7 @@ class AdminCloudDatabaseRepository(
      */
     suspend fun listAppInstallationsForAdmin(): Result<List<CloudAppInstallation>> = runCatching {
         val path = "app_installations"
+        ensureAdminDocIfEligible()
         try {
             val snap = try {
                 db.collection(path).get(Source.SERVER).await()
@@ -1797,8 +1927,9 @@ class AdminCloudDatabaseRepository(
     }
 
     /**
-     * Records that a user downloaded an OTA app update in `/update_downloads/{docId}` so the
-     * Admin can audit exactly who downloaded which version, when, and on which device.
+     * Records that a user OR Admin downloaded/installed an OTA app update in `/update_downloads/{docId}`
+     * so the Admin can audit everyone (both Users and Admins) who updated, when, and on which device.
+     * Uses Firestore SDK `.set()` with automatic direct HTTPS REST fallback so writes are never lost.
      */
     suspend fun recordUpdateDownload(
         username: String,
@@ -1808,11 +1939,15 @@ class AdminCloudDatabaseRepository(
         versionName: String,
         releaseKey: String,
         deviceModel: String,
-        downloadMethod: String
+        downloadMethod: String,
+        isAdmin: Boolean = false,
+        role: String = if (isAdmin) "Admin" else "User"
     ): Result<Unit> = runCatching {
-        val safeUsername = username.trim().ifBlank { "guest" }.take(60)
-        val safeName = name.trim().take(100)
+        val safeUsername = username.trim().removePrefix("@").ifBlank { "guest" }.take(60)
+        val safeName = name.trim().ifBlank { safeUsername }.take(100)
         val safeEmail = email.trim().take(150)
+        val resolvedIsAdmin = isAdmin || isAuthorizedAdminEmail(safeEmail) || role.contains("Admin", ignoreCase = true)
+        val safeRole = role.trim().ifBlank { if (resolvedIsAdmin) "Admin" else "User" }.take(60)
         val safeVersionCode = versionCode.coerceIn(1L, 1_000_000L)
         val safeVersionName = versionName.trim().ifBlank { "1.0" }.take(40)
         val safeReleaseKey = releaseKey.trim().ifBlank { "v$safeVersionCode" }.take(160)
@@ -1821,34 +1956,147 @@ class AdminCloudDatabaseRepository(
         val docId = "${normalizeAccountId(safeUsername)}_v$safeVersionCode".take(128)
         val path = "update_downloads/$docId"
 
+        val sdkPayload = mapOf(
+            "username" to safeUsername,
+            "name" to safeName,
+            "email" to safeEmail,
+            "isAdmin" to resolvedIsAdmin,
+            "role" to safeRole,
+            "versionCode" to safeVersionCode,
+            "versionName" to safeVersionName,
+            "releaseKey" to safeReleaseKey,
+            "deviceModel" to safeDevice,
+            "downloadMethod" to safeMethod,
+            "downloadedAt" to FieldValue.serverTimestamp()
+        )
         try {
-            db.collection("update_downloads").document(docId).set(
-                mapOf(
+            db.collection("update_downloads").document(docId).set(sdkPayload).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val restOk = !isPermissionDeniedError(e) && syncViaFirestoreRestApi(
+                collection = "update_downloads",
+                documentId = docId,
+                fieldsMap = mapOf(
                     "username" to safeUsername,
                     "name" to safeName,
                     "email" to safeEmail,
+                    "isAdmin" to resolvedIsAdmin,
+                    "role" to safeRole,
                     "versionCode" to safeVersionCode,
                     "versionName" to safeVersionName,
                     "releaseKey" to safeReleaseKey,
                     "deviceModel" to safeDevice,
                     "downloadMethod" to safeMethod,
-                    "downloadedAt" to FieldValue.serverTimestamp()
+                    "downloadedAt" to "__SERVER_TIMESTAMP__"
                 )
-            ).await()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
-            throw e
+            )
+            if (!restOk) {
+                handleFirestoreError(e, OperationType.WRITE, path)
+                throw e
+            }
         }
     }
 
     /**
-     * Lists all per-user update download audit records in `/update_downloads`
+     * Checks `/update_downloads/{username}_v{versionCode}` in Cloud Firestore so if a user or admin
+     * already completed that update (even after reinstalling the APK), they are NOT prompted again
+     * until a NEW version is released.
+     */
+    suspend fun getUserCompletedUpdateDownload(
+        username: String,
+        versionCode: Long
+    ): Result<CloudUpdateDownload?> = runCatching {
+        val safeUsername = username.trim().removePrefix("@")
+        if (safeUsername.isBlank()) return@runCatching null
+        val safeVersionCode = versionCode.coerceIn(1L, 1_000_000L)
+        val docId = "${normalizeAccountId(safeUsername)}_v$safeVersionCode".take(128)
+
+        try {
+            val docRef = db.collection("update_downloads").document(docId)
+            val snap = try {
+                docRef.get(Source.SERVER).await()
+            } catch (serverErr: Exception) {
+                if (serverErr is CancellationException || isPermissionDeniedError(serverErr)) throw serverErr
+                docRef.get().await()
+            }
+            if (snap.exists()) {
+                return@runCatching snap.toObject(CloudUpdateDownload::class.java)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Fall through to REST lookup
+        }
+
+        val fields = fetchDocumentFieldsViaFirestoreRestApi("update_downloads", docId) ?: return@runCatching null
+        CloudUpdateDownload(
+            id = docId,
+            username = fields.optJSONObject("username")?.optString("stringValue").orEmpty().ifBlank { safeUsername },
+            name = fields.optJSONObject("name")?.optString("stringValue").orEmpty(),
+            email = fields.optJSONObject("email")?.optString("stringValue").orEmpty(),
+            isAdmin = fields.optJSONObject("isAdmin")?.optBoolean("booleanValue", false) ?: false,
+            role = fields.optJSONObject("role")?.optString("stringValue").orEmpty().ifBlank { "User" },
+            versionCode = fields.optJSONObject("versionCode")?.optString("integerValue")?.toLongOrNull() ?: safeVersionCode,
+            versionName = fields.optJSONObject("versionName")?.optString("stringValue").orEmpty().ifBlank { "1.0" },
+            releaseKey = fields.optJSONObject("releaseKey")?.optString("stringValue").orEmpty(),
+            deviceModel = fields.optJSONObject("deviceModel")?.optString("stringValue").orEmpty(),
+            downloadMethod = fields.optJSONObject("downloadMethod")?.optString("stringValue").orEmpty().ifBlank { "in_app" },
+            downloadedAt = parseRestTimestampField(fields, "downloadedAt")
+        )
+    }
+
+    /**
+     * Fetches the live Firestore update/installation status for all authorized Admins
+     * (`kmjashwanth01@gmail.com`, `krsmcxofficial@gmail.com`, `ks95025@gmail.com`) via per-document
+     * `get` (with REST fallback), so Admins ALWAYS see whether every Admin has updated the latest
+     * release or not even before Google Cloud re-verification.
+     */
+    suspend fun fetchKnownAdminsUpdateStatus(
+        targetVersionCode: Long
+    ): Result<Pair<List<CloudUpdateDownload>, List<CloudAppInstallation>>> = runCatching {
+        val downloads = mutableListOf<CloudUpdateDownload>()
+        val installations = mutableListOf<CloudAppInstallation>()
+        val versionsToCheck = buildList {
+            if (targetVersionCode > 1L) add(targetVersionCode)
+        }
+
+        for (adminEmail in ADMIN_EMAILS) {
+            val handle = adminEmail.substringBefore("@")
+            val inst = runCatching { getUserAppInstallation(handle).getOrNull() }.getOrNull()
+            if (inst != null) {
+                installations.add(
+                    inst.copy(
+                        email = inst.email.ifBlank { adminEmail },
+                        isAdmin = true,
+                        role = "Admin"
+                    )
+                )
+            }
+            for (ver in versionsToCheck) {
+                val dl = runCatching { getUserCompletedUpdateDownload(handle, ver).getOrNull() }.getOrNull()
+                if (dl != null) {
+                    downloads.add(
+                        dl.copy(
+                            email = dl.email.ifBlank { adminEmail },
+                            isAdmin = true,
+                            role = "Admin"
+                        )
+                    )
+                }
+            }
+        }
+
+        Pair(downloads, installations)
+    }
+
+    /**
+     * Lists all per-user and admin update download audit records in `/update_downloads`
      * (Strictly restricted to Admin in firestore.rules).
      */
     suspend fun listUpdateDownloadsForAdmin(): Result<List<CloudUpdateDownload>> = runCatching {
         val path = "update_downloads"
+        ensureAdminDocIfEligible()
         try {
             val snap = try {
                 db.collection(path).get(Source.SERVER).await()

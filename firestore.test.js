@@ -426,11 +426,14 @@ test("ONLY Admin can publish releases to /updates collection while app users can
   await assertSucceeds(ksAdminDb.collection("announcements").doc("ann_ks_1").delete());
   await assertSucceeds(ksAdminDb.collection("app_config").doc("app_update").delete());
 
-  // 8. /update_downloads: clients can record a valid download; ONLY Admin can read, list, or delete
+  // 8. /update_downloads & /app_installations: both Users AND Admins can record updates with isAdmin/role metadata;
+  //    per-doc get works for reinstall sync; ONLY Admin can list all or delete
   const downloadDoc = {
     username: "alice_trader",
     name: "Alice Trader",
     email: "alice@example.com",
+    isAdmin: false,
+    role: "User",
     versionCode: 2,
     versionName: "1.1",
     releaseKey: "v2_1.1_12345_",
@@ -441,6 +444,36 @@ test("ONLY Admin can publish releases to /updates collection while app users can
   await assertSucceeds(
     aliceDb.collection("update_downloads").doc("alice_trader_v2").set(downloadDoc)
   );
+  // Admin who installed the update is ALSO recorded in both /update_downloads and /app_installations
+  const adminDownloadDoc = {
+    username: "kmjashwanth01",
+    name: "K.M. Jashwanth",
+    email: "kmjashwanth01@gmail.com",
+    isAdmin: true,
+    role: "Admin",
+    versionCode: 2,
+    versionName: "1.1",
+    releaseKey: "v2_1.1_12345_",
+    deviceModel: "Pixel 9 Pro",
+    downloadMethod: "in_app",
+    downloadedAt: now,
+  };
+  await assertSucceeds(
+    ksAdminDb.collection("update_downloads").doc("kmjashwanth01_v2").set(adminDownloadDoc)
+  );
+  await assertSucceeds(
+    ksAdminDb.collection("app_installations").doc("kmjashwanth01").set({
+      username: "kmjashwanth01",
+      name: "K.M. Jashwanth",
+      email: "kmjashwanth01@gmail.com",
+      isAdmin: true,
+      role: "Admin",
+      versionCode: 2,
+      versionName: "1.1",
+      deviceModel: "Pixel 9 Pro",
+      updatedAt: now,
+    })
+  );
   // Invalid downloadMethod must fail validation
   await assertFails(
     aliceDb.collection("update_downloads").doc("alice_bad_v2").set({
@@ -448,12 +481,14 @@ test("ONLY Admin can publish releases to /updates collection while app users can
       downloadMethod: "unknown_source",
     })
   );
-  // Regular user CANNOT read, list, or delete who downloaded updates
-  await assertFails(aliceDb.collection("update_downloads").doc("alice_trader_v2").get());
+  // Client can get their own completion record after reinstall, but CANNOT list all or delete
+  await assertSucceeds(aliceDb.collection("update_downloads").doc("alice_trader_v2").get());
   await assertFails(aliceDb.collection("update_downloads").get());
   await assertFails(aliceDb.collection("update_downloads").doc("alice_trader_v2").delete());
   // Admin CAN read, list, and delete update download audit records
-  await assertSucceeds(ksAdminDb.collection("update_downloads").doc("alice_trader_v2").get());
+  await assertSucceeds(ksAdminDb.collection("update_downloads").doc("kmjashwanth01_v2").get());
   await assertSucceeds(ksAdminDb.collection("update_downloads").get());
   await assertSucceeds(ksAdminDb.collection("update_downloads").doc("alice_trader_v2").delete());
+  await assertSucceeds(ksAdminDb.collection("update_downloads").doc("kmjashwanth01_v2").delete());
 });
+

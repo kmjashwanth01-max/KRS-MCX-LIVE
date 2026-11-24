@@ -134,4 +134,13 @@ object NotificationHelper {
             // Permission POST_NOTIFICATIONS may not be granted
         }
     }
+
+    fun cancelAppUpdateNotification(context: Context) {
+        try {
+            NotificationManagerCompat.from(context).cancel(9998)
+        } catch (_: Throwable) {
+            // Ignore on restricted environments
+        }
+    }
 }
+

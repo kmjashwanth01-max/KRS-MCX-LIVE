@@ -1000,4 +1000,95 @@ class ExampleUnitTest {
             )
         )
     }
+
+    @Test
+    fun testCompletedVersionCodeBlocksRepeatPromptEvenAfterReinstallUntilNewVersion() {
+        val v2Config = com.example.data.repository.CloudAppUpdateConfig(
+            id = "app_update",
+            latestVersionCode = 2L,
+            latestVersionName = "1.1",
+            apkDownloadUrl = "https://example.com/krs_v1.1.apk",
+            releaseNotes = "Latest fixes",
+            isForceUpdate = false,
+            isUpdateEnabled = true,
+            targetUsername = ""
+        )
+
+        // Simulates clean APK reinstall where downloadedReleaseKey is null but completedVersionCode=2 was restored from Firestore
+        assertFalse(
+            "Once completedVersionCode >= latestVersionCode, person must NOT be asked to update again",
+            com.example.ui.components.isRemoteUpdateAvailable(
+                config = v2Config,
+                currentUsername = "trader1",
+                downloadedReleaseKey = null,
+                completedVersionCode = 2L
+            )
+        )
+
+        // As soon as a NEW version (Build 3 / v1.2) is released, update prompt immediately returns
+        val v3Config = v2Config.copy(latestVersionCode = 3L, latestVersionName = "1.2")
+        assertTrue(
+            "When a NEW version (Build 3 > completedVersionCode 2) is released, update must appear again",
+            com.example.ui.components.isRemoteUpdateAvailable(
+                config = v3Config,
+                currentUsername = "trader1",
+                downloadedReleaseKey = v2Config.releaseKey(),
+                completedVersionCode = 2L
+            )
+        )
+    }
+
+    @Test
+    fun testAdminDownloadAndInstallationMetadataDetection() {
+        val adminDownloadByFlag = com.example.data.repository.CloudUpdateDownload(
+            username = "kmjashwanth01",
+            name = "K.M. Jashwanth",
+            email = "kmjashwanth01@gmail.com",
+            isAdmin = true,
+            role = "Admin",
+            versionCode = 2L,
+            versionName = "1.1"
+        )
+        val adminDownloadByEmailOnly = com.example.data.repository.CloudUpdateDownload(
+            username = "ks95025",
+            email = "ks95025@gmail.com",
+            isAdmin = false,
+            role = "User",
+            versionCode = 2L,
+            versionName = "1.1"
+        )
+        val regularUserDownload = com.example.data.repository.CloudUpdateDownload(
+            username = "alice_trader",
+            email = "alice@example.com",
+            isAdmin = false,
+            role = "User",
+            versionCode = 2L,
+            versionName = "1.1"
+        )
+
+        assertTrue(adminDownloadByFlag.isAdminDownload())
+        assertTrue(adminDownloadByEmailOnly.isAdminDownload())
+        assertFalse(regularUserDownload.isAdminDownload())
+
+        val adminInstall = com.example.data.repository.CloudAppInstallation(
+            username = "krsmcxofficial",
+            name = "KRS Admin",
+            email = "krsmcxofficial@gmail.com",
+            isAdmin = true,
+            role = "Admin",
+            versionCode = 2L,
+            versionName = "1.1"
+        )
+        val regularInstall = com.example.data.repository.CloudAppInstallation(
+            username = "alice_trader",
+            email = "alice@example.com",
+            isAdmin = false,
+            role = "User",
+            versionCode = 2L,
+            versionName = "1.1"
+        )
+        assertTrue(adminInstall.isAdminInstallation())
+        assertFalse(regularInstall.isAdminInstallation())
+    }
 }
+
