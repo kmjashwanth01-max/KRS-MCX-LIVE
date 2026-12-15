@@ -12,9 +12,13 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.example.KrsApplication
 import com.example.MainActivity
 import com.example.R
+import com.example.data.McxRatesRepository
 import com.example.data.VijayBullionApiClient
+import com.example.data.VijayBullionFeed
+import com.example.util.AppCrashlyticsManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -26,9 +30,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Keeps both K.R.S. Home Screen Widgets (4-rate Gold/Silver/Cent + Silver MCX/1kg/Cent)
- * updating strictly every 1 second with real-time red/green price ticks even while the app
- * UI is backgrounded. Automatically shuts itself down when zero widgets remain pinned.
+ * Keeps all K.R.S. Home Screen Widgets updating with real-time red/green ticks and 1-second graphs.
+ *
+ * Cross-OEM Android OS crash safety guarantees (Pixel OS, One UI, MIUI/HyperOS, OriginOS,
+ * Funtouch OS, OxygenOS, ColorOS, Realme UI, Nothing OS, AOSP — Android 9 through 16):
+ * - NEVER invokes startForegroundService() from background AppWidgetProvider broadcasts.
+ * - Uses monochrome vector small icon (ic_bullion_notification) for the foreground notification.
+ * - Handles Android 15+ dataSync FGS onTimeout() cleanly without RemoteServiceException.
+ * - If startForeground() throws on any OEM skin, immediately calls stopSelf().
+ * - Coordinates ONE shared ticker loop across all 4 widget providers to eliminate duplicate HTTP/UI churn.
  */
 class WidgetLiveTickerService : Service() {
 
@@ -37,31 +47,164 @@ class WidgetLiveTickerService : Service() {
         private const val NOTIFICATION_ID = 4901
 
         @Volatile
-        private var isRunning: Boolean = false
+        var isRunning: Boolean = false
+            internal set
 
-        fun ensureRunning(context: Context) {
-            if (isRunning) return
-            if (!WidgetPriceTracker.hasActiveWidgets(context)) return
-            try {
-                val intent = Intent(context.applicationContext, WidgetLiveTickerService::class.java)
+        @Volatile
+        internal var lastFgsStartAttemptRejected: Boolean = false
+            private set
+
+        private val coordinatorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        @Volatile
+        private var sharedTickerJob: Job? = null
+
+        @Volatile
+        private var lastOffHoursMcxMs: Long = 0L
+
+        fun ensureRunning(
+            context: Context,
+            fromForeground: Boolean = KrsApplication.isAppInForeground
+        ): Boolean {
+            if (isRunning) return true
+            val appCtx = context.applicationContext
+            if (!WidgetPriceTracker.hasActiveWidgetsCached(appCtx)) return false
+
+            // On Android 8+ / 12+ across all OEMs (Pixel OS, One UI, MIUI/HyperOS, OriginOS, Funtouch OS,
+            // OxygenOS, ColorOS), calling startForegroundService() from background widget broadcasts is restricted.
+            if (!fromForeground && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                lastFgsStartAttemptRejected = true
+                return false
+            }
+
+            return try {
+                lastFgsStartAttemptRejected = false
+                val intent = Intent(appCtx, WidgetLiveTickerService::class.java)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    ContextCompat.startForegroundService(context.applicationContext, intent)
+                    ContextCompat.startForegroundService(appCtx, intent)
                 } else {
-                    context.applicationContext.startService(intent)
+                    appCtx.startService(intent)
                 }
-            } catch (_: Throwable) {
-                // Background start restrictions (e.g., ForegroundServiceStartNotAllowedException on Android 12+):
-                // Widget provider coroutine ticker and next foreground session will resume cleanly.
+                true
+            } catch (t: Throwable) {
+                lastFgsStartAttemptRejected = true
+                AppCrashlyticsManager.recordException(t, "WidgetLiveTickerService.ensureRunning")
+                false
+            }
+        }
+
+        fun startSharedWidgetTicker(
+            context: Context,
+            fromForeground: Boolean = KrsApplication.isAppInForeground
+        ) {
+            val appCtx = context.applicationContext
+            if (fromForeground) {
+                ensureRunning(appCtx, fromForeground = true)
+            }
+            if (sharedTickerJob?.isActive == true) return
+            synchronized(this) {
+                if (sharedTickerJob?.isActive == true) return
+                sharedTickerJob = coordinatorScope.launch {
+                    runSharedTickerLoop(appCtx)
+                }
+            }
+        }
+
+        fun stopSharedTickerIfNoWidgets(context: Context) {
+            val appCtx = context.applicationContext
+            if (!WidgetPriceTracker.hasActiveWidgetsCached(appCtx, forceRefresh = true)) {
+                sharedTickerJob?.cancel()
+                sharedTickerJob = null
+                stopIfNoWidgets(appCtx)
             }
         }
 
         fun stopIfNoWidgets(context: Context) {
-            if (!WidgetPriceTracker.hasActiveWidgets(context)) {
+            val appCtx = context.applicationContext
+            if (!WidgetPriceTracker.hasActiveWidgetsCached(appCtx, forceRefresh = true)) {
                 runCatching {
-                    context.applicationContext.stopService(
-                        Intent(context.applicationContext, WidgetLiveTickerService::class.java)
-                    )
+                    appCtx.stopService(Intent(appCtx, WidgetLiveTickerService::class.java))
                 }
+            }
+        }
+
+        internal suspend fun pollOnceAndBroadcastWidgets(
+            appCtx: Context,
+            forceManual: Boolean = false
+        ) {
+            val cycleStartMs = System.currentTimeMillis()
+            val cal = McxRatesRepository.getIstCalendar()
+            val isLiveWindow = McxRatesRepository.isMcxMarketOpenForCalendar(cal)
+            val lastKnown = WidgetPriceTracker.loadLastFeed(appCtx)
+            val shouldPollMcx = forceManual || isLiveWindow || (cycleStartMs - lastOffHoursMcxMs >= 5_000L)
+
+            var currentFeed: VijayBullionFeed = lastKnown
+            var synced = false
+
+            if (shouldPollMcx) {
+                if (!isLiveWindow) lastOffHoursMcxMs = cycleStartMs
+                val rawFeed = withTimeoutOrNull(1850L) {
+                    VijayBullionApiClient.fetchLatestBroadcast()
+                }
+                if (rawFeed != null) {
+                    currentFeed = VijayBullionApiClient.autoCorrectAndValidateFeed(
+                        rawFeed.copy(isOfflineFeedActive = false),
+                        lastKnown
+                    )
+                    synced = true
+                    VijayBullionApiClient.buildIndicativeRatesFromFeed(currentFeed)?.let { ind ->
+                        WidgetPriceTracker.saveIndicativeRates(appCtx, ind)
+                    }
+                }
+            }
+
+            val markSynced: Boolean? = when {
+                synced -> {
+                    WidgetPriceTracker.recordValidSync(appCtx, cycleStartMs)
+                    true
+                }
+                shouldPollMcx -> {
+                    WidgetPriceTracker.recordSyncFailure(appCtx)
+                    false
+                }
+                else -> null
+            }
+
+            val feedToRender = if (synced) currentFeed else lastKnown
+            // Record ticks / update directions ONCE for this cycle before pushing views
+            val dirs = WidgetPriceTracker.updateWithFeed(
+                context = appCtx,
+                newFeed = feedToRender,
+                markRealApi = (markSynced == true)
+            )
+            BullionAppWidgetProvider.updateAllWidgetsWithDirections(appCtx, feedToRender, dirs, markSynced)
+            SilverAppWidgetProvider.updateAllWidgetsWithDirections(appCtx, feedToRender, dirs, markSynced)
+            GoldGraphAppWidgetProvider.updateAllWidgetsWithDirections(appCtx, feedToRender, dirs, markSynced)
+            SilverGraphAppWidgetProvider.updateAllWidgetsWithDirections(appCtx, feedToRender, dirs, markSynced)
+        }
+
+        private suspend fun runSharedTickerLoop(appCtx: Context) {
+            while (coordinatorScope.isActive) {
+                val cycleStartMs = System.currentTimeMillis()
+                if (!WidgetPriceTracker.hasActiveWidgetsCached(appCtx)) {
+                    delay(4_000L)
+                    continue
+                }
+                if (WidgetPriceTracker.shouldBackgroundServicePoll()) {
+                    try {
+                        pollOnceAndBroadcastWidgets(appCtx, forceManual = false)
+                    } catch (t: Throwable) {
+                        WidgetPriceTracker.recordSyncFailure(appCtx)
+                        AppCrashlyticsManager.recordException(t, "WidgetTicker.loop")
+                    }
+                }
+                val elapsed = System.currentTimeMillis() - cycleStartMs
+                val isLiveWindow = McxRatesRepository.isMcxMarketOpenForCalendar(
+                    McxRatesRepository.getIstCalendar()
+                )
+                val targetDelay = if (isLiveWindow) 1_000L else 5_000L
+                val sleepMs = (targetDelay - elapsed).coerceIn(250L, targetDelay)
+                delay(sleepMs)
             }
         }
     }
@@ -73,57 +216,74 @@ class WidgetLiveTickerService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        if (!promoteToForeground()) {
+            isRunning = false
+            stopSelf()
+            return
+        }
         isRunning = true
-        promoteToForeground()
         startTickerLoop()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        promoteToForeground()
+        if (!WidgetPriceTracker.hasActiveWidgetsCached(applicationContext)) {
+            isRunning = false
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        if (!promoteToForeground()) {
+            isRunning = false
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        isRunning = true
         if (tickerJob?.isActive != true) {
             startTickerLoop()
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
-    private fun promoteToForeground() {
-        try {
-            val nm = getSystemService(NotificationManager::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm != null) {
-                if (nm.getNotificationChannel(CHANNEL_ID) == null) {
-                    val channel = NotificationChannel(
-                        CHANNEL_ID,
-                        "Live Widget 1s Price Ticker",
-                        NotificationManager.IMPORTANCE_MIN
-                    ).apply {
-                        description = "Streams real-time 1-second Gold, Silver & Cent rates to pinned home screen widgets"
-                        setShowBadge(false)
-                        setSound(null, null)
-                        enableVibration(false)
-                    }
-                    nm.createNotificationChannel(channel)
+    internal fun buildForegroundNotification(): Notification {
+        val nm = getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm != null) {
+            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    "Live Widget 1s Price Ticker",
+                    NotificationManager.IMPORTANCE_MIN
+                ).apply {
+                    description = "Streams real-time 1-second Gold, Silver & Cent rates to pinned home screen widgets"
+                    setShowBadge(false)
+                    setSound(null, null)
+                    enableVibration(false)
                 }
+                nm.createNotificationChannel(channel)
             }
+        }
 
-            val openAppIntent = PendingIntent.getActivity(
-                this,
-                0,
-                Intent(this, MainActivity::class.java).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                },
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
+        val openAppIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
 
-            val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_krs_app_logo)
-                .setContentTitle("K.R.S. Live 1s Widget Sync")
-                .setContentText("Updating MCX, Physical & Spot Cent widgets every second")
-                .setPriority(NotificationCompat.PRIORITY_MIN)
-                .setSilent(true)
-                .setOngoing(true)
-                .setContentIntent(openAppIntent)
-                .build()
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_bullion_notification)
+            .setContentTitle("K.R.S. Live 1s Widget Sync")
+            .setContentText("Updating MCX, Physical & Spot Cent widgets every second")
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setSilent(true)
+            .setOngoing(true)
+            .setContentIntent(openAppIntent)
+            .build()
+    }
 
+    private fun promoteToForeground(): Boolean {
+        return try {
+            val notification = buildForegroundNotification()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
                     NOTIFICATION_ID,
@@ -133,7 +293,11 @@ class WidgetLiveTickerService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
-        } catch (_: Throwable) {}
+            true
+        } catch (t: Throwable) {
+            AppCrashlyticsManager.recordException(t, "WidgetLiveTickerService.promoteToForeground")
+            false
+        }
     }
 
     private fun startTickerLoop() {
@@ -141,40 +305,34 @@ class WidgetLiveTickerService : Service() {
         tickerJob = serviceScope.launch {
             while (isActive) {
                 val cycleStartMs = System.currentTimeMillis()
-                if (!WidgetPriceTracker.hasActiveWidgets(this@WidgetLiveTickerService)) {
+                if (!WidgetPriceTracker.hasActiveWidgetsCached(this@WidgetLiveTickerService)) {
                     stopSelf()
                     break
                 }
-
                 if (WidgetPriceTracker.shouldBackgroundServicePoll()) {
                     try {
-                        val lastKnown = WidgetPriceTracker.loadLastFeed(this@WidgetLiveTickerService)
-                        val rawFeed = withTimeoutOrNull(2500L) {
-                            VijayBullionApiClient.fetchLatestBroadcast()
-                        }
-                        val validFeed = if (rawFeed != null) {
-                            VijayBullionApiClient.autoCorrectAndValidateFeed(rawFeed, lastKnown)
-                        } else {
-                            lastKnown
-                        }
-                        val syncedNow = rawFeed != null || WidgetPriceTracker.hasReceivedRealResponse(this@WidgetLiveTickerService)
-                        BullionAppWidgetProvider.updateAllWidgets(
-                            this@WidgetLiveTickerService,
-                            validFeed,
-                            markSynced = syncedNow
-                        )
-                        SilverAppWidgetProvider.updateAllWidgets(
-                            this@WidgetLiveTickerService,
-                            validFeed,
-                            markSynced = syncedNow
-                        )
-                    } catch (_: Throwable) {}
+                        pollOnceAndBroadcastWidgets(this@WidgetLiveTickerService, forceManual = false)
+                    } catch (_: Throwable) {
+                        WidgetPriceTracker.recordSyncFailure(this@WidgetLiveTickerService)
+                    }
                 }
                 val elapsed = System.currentTimeMillis() - cycleStartMs
-                val sleepMs = (1000L - elapsed).coerceIn(150L, 1000L)
+                val isLiveWindow = McxRatesRepository.isMcxMarketOpenForCalendar(
+                    McxRatesRepository.getIstCalendar()
+                )
+                val targetDelay = if (isLiveWindow) 1_000L else 5_000L
+                val sleepMs = (targetDelay - elapsed).coerceIn(250L, targetDelay)
                 delay(sleepMs)
             }
         }
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        // Required on Android 15+ (API 35+) across Pixel OS, One UI 7, HyperOS 2, OriginOS 5,
+        // Funtouch OS 15, and OxygenOS 15 for FOREGROUND_SERVICE_TYPE_DATA_SYNC 6-hour limit
+        isRunning = false
+        tickerJob?.cancel()
+        runCatching { stopSelf(startId) }
     }
 
     override fun onDestroy() {

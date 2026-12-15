@@ -51,10 +51,16 @@ fun LiveTickerHeader(
         label = "pulseAlpha"
     )
 
+    val isDark = LocalIsDarkTheme.current
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(TitaniumDarkSurface)
+            .liquidGlassSurface(
+                shape = RoundedCornerShape(18.dp),
+                isDarkMode = isDark,
+                elevated = true,
+                borderWidth = 0.85.dp
+            )
     ) {
         // Active Banner (for price alerts or notifications)
         AnimatedVisibility(visible = activeBanner != null) {
@@ -63,7 +69,7 @@ fun LiveTickerHeader(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(MarketGreenGlow)
-                        .border(1.dp, MarketGreen, RoundedCornerShape(0.dp))
+                        .border(0.8.dp, MarketGreen.copy(alpha = 0.55f), RoundedCornerShape(0.dp))
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -81,19 +87,19 @@ fun LiveTickerHeader(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = activeBanner,
-                            color = TextWhitePrimary,
+                            color = if (isDark) TextWhitePrimary else TitaniumLightTextPrimary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium
                         )
                     }
                     IconButton(
                         onClick = onDismissBanner,
-                        modifier = Modifier.size(28.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Dismiss banner",
-                            tint = TextMutedSecondary,
+                            tint = if (isDark) TextMutedSecondary else TitaniumLightTextSecondary,
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -113,9 +119,13 @@ fun LiveTickerHeader(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(TitaniumCardSurface)
-                    .border(1.dp, TitaniumBorder, RoundedCornerShape(20.dp))
+                    .liquidGlassSurface(
+                        shape = RoundedCornerShape(20.dp),
+                        isDarkMode = isDark,
+                        accentTint = if (isLiveActive) MarketGreen else null,
+                        elevated = false,
+                        borderWidth = 0.8.dp
+                    )
                     .clickable { onToggleLive() }
                     .padding(horizontal = 10.dp, vertical = 5.dp)
                     .testTag("toggle_live_button")
@@ -132,17 +142,18 @@ fun LiveTickerHeader(
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = if (isLiveActive) "LIVE 1s" else "PAUSED",
-                    color = if (isLiveActive) MarketGreen else TextDimTertiary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.5.sp
+                    color = if (isLiveActive) (if (isDark) MarketGreen else MarketGreenDark) else TextDimTertiary,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 0.4.sp
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = "• $lastTickTime",
-                    color = TextMutedSecondary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Normal
+                    color = if (isDark) TextMutedSecondary else TitaniumLightTextSecondary,
+                    style = TabularNumeralStyle,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
                 )
             }
 
@@ -150,15 +161,15 @@ fun LiveTickerHeader(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = if (isMarketOpen) MarketGreenGlow else TitaniumCardElevated,
+                    color = if (isMarketOpen) MarketGreenGlow else (if (isDark) Color(0x42181A1F) else Color(0xFFE2E8F0)),
                     modifier = Modifier.padding(end = 8.dp)
                 ) {
                     Text(
                         text = marketStatusText,
-                        color = if (isMarketOpen) MarketGreen else TextMutedSecondary,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        color = if (isMarketOpen) (if (isDark) MarketGreen else MarketGreenDark) else (if (isDark) TextMutedSecondary else TitaniumLightTextSecondary),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
                 }
 
@@ -166,34 +177,45 @@ fun LiveTickerHeader(
                 IconButton(
                     onClick = onToggleHaptic,
                     modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(if (hapticEnabled) GoldGlow else Color.Transparent)
+                        .size(48.dp)
                         .testTag("toggle_haptic_button")
                 ) {
-                    Icon(
-                        imageVector = if (hapticEnabled) Icons.Default.Vibration else Icons.Default.Smartphone,
-                        contentDescription = "Toggle haptic tick",
-                        tint = if (hapticEnabled) GoldPrimary else TextDimTertiary,
-                        modifier = Modifier.size(16.dp)
-                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(if (hapticEnabled) GoldGlow else Color.Transparent)
+                    ) {
+                        Icon(
+                            imageVector = if (hapticEnabled) Icons.Default.Vibration else Icons.Default.Smartphone,
+                            contentDescription = "Toggle haptic tick",
+                            tint = if (hapticEnabled) (if (isDark) GoldPrimary else GoldLightMode) else TextDimTertiary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
 
                 // Pause/Resume 1s streaming button
                 IconButton(
                     onClick = onToggleLive,
                     modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(TitaniumCardSurface)
+                        .size(48.dp)
                         .testTag("play_pause_button")
                 ) {
-                    Icon(
-                        imageVector = if (isLiveActive) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = if (isLiveActive) "Pause 1s feed" else "Resume 1s feed",
-                        tint = TextWhitePrimary,
-                        modifier = Modifier.size(16.dp)
-                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(32.dp)
+                            .liquidGlassSurface(shape = CircleShape, isDarkMode = isDark, elevated = false, borderWidth = 0.75.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isLiveActive) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (isLiveActive) "Pause 1s feed" else "Resume 1s feed",
+                            tint = if (isDark) TextWhitePrimary else TitaniumLightTextPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
             }
         }
@@ -202,10 +224,14 @@ fun LiveTickerHeader(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(TitaniumCardSurface)
-                .border(1.dp, GoldPrimary.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                .padding(horizontal = 16.dp, vertical = 6.dp)
+                .liquidGlassSurface(
+                    shape = RoundedCornerShape(14.dp),
+                    isDarkMode = isDark,
+                    accentTint = GoldPrimary,
+                    elevated = false,
+                    borderWidth = 0.8.dp
+                )
                 .padding(horizontal = 12.dp, vertical = 7.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
@@ -220,15 +246,15 @@ fun LiveTickerHeader(
                 Spacer(modifier = Modifier.width(7.dp))
                 Text(
                     text = "KRS BULLION REAL-TIME FEED",
-                    color = GoldLight,
+                    color = if (isDark) GoldLight else GoldLightMode,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.5.sp
+                    letterSpacing = 0.4.sp
                 )
             }
             Text(
-                text = "GOLD 1.46L (MCX 1.42L) • SILVER 1.90L",
-                color = TextWhitePrimary,
+                text = "LIVE MCX • PHYSICAL • SPOT CENT ($)",
+                color = if (isDark) TextWhitePrimary else TitaniumLightTextPrimary,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold
             )

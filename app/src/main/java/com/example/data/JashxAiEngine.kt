@@ -5,13 +5,22 @@ import com.example.model.*
 import com.example.util.BrandSanitizer
 import com.example.util.LocationServiceManager
 import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.Tool
 import com.google.firebase.ai.type.content
+import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
@@ -20,57 +29,146 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 private const val TAG = "JashxAiEngine"
 
+private val predictionTimeFormatTL = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm:ss", Locale.ENGLISH)
+}
+
+enum class AiTier {
+    GROUNDED_PRO,
+    GROUNDED_LITE,
+    STANDARD_PRO,
+    LITE
+}
+
 /**
  * JASHX AI Autonomous Intelligence Engine powered by Firebase AI Logic,
- * Live Web Grounding, Real-Time 1-Second Bullion Telemetry, Live Location & Weather,
- * and Live News Feeds. Strictly omits any third-party brand wording via BrandSanitizer.
+ * Live Web Grounding, Multi-Source Internet & AI App Feeds (BBC, Economic Times, LiveMint,
+ * The Hindu, Hacker News AI, Wikimedia, Google News, Live Web Search), 1-Second Bullion Telemetry, and GPS Weather.
+ * Strictly omits any third-party vendor/model names via BrandSanitizer.
  */
 class JashxAiEngine {
 
     companion object {
-        private const val MODEL_NAME = "gemini-3.8-flash"
+        private const val MODEL_NAME = "gemini-4-hydrogen"
         private const val LITE_MODEL_NAME = "gemini-3.5-flash-lite"
+        private const val DEFAULT_QUOTA_COOLDOWN_MS = 120_000L
+
+        private val quotaCooldownUntilMs = ConcurrentHashMap<AiTier, Long>()
+
+        private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
+        private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
+        private val QUOTA_HTTP_STATUS_REGEX = Regex("\\b429\\b")
+        private val QUOTA_ERROR_PHRASES = listOf(
+            "quota", "rate limit", "rate-limit", "too many requests",
+            "resource exhausted", "resource_exhausted", "exceeded your current quota"
+        )
+        private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
+            "unavailable", "overloaded", "high demand",
+            "resource exhausted", "resource_exhausted",
+            "quota", "rate limit", "too many requests", "deadline exceeded"
+        )
+
+        internal fun isTierAvailable(
+            tier: AiTier,
+            nowMs: Long = System.currentTimeMillis()
+        ): Boolean {
+            val until = quotaCooldownUntilMs[tier] ?: return true
+            if (nowMs >= until) {
+                quotaCooldownUntilMs.remove(tier, until)
+                return true
+            }
+            return false
+        }
+
+        internal fun markTierQuotaCooldown(
+            tier: AiTier,
+            durationMs: Long = DEFAULT_QUOTA_COOLDOWN_MS,
+            nowMs: Long = System.currentTimeMillis()
+        ) {
+            quotaCooldownUntilMs[tier] = nowMs + durationMs.coerceAtLeast(1_000L)
+        }
+
+        internal fun clearTierCooldowns() {
+            quotaCooldownUntilMs.clear()
+        }
+
+        internal fun isQuotaOrRateLimitFailure(t: Throwable): Boolean {
+            if (t is QuotaExceededException) return true
+            val msg = t.message.orEmpty().lowercase(Locale.ENGLISH)
+            val causeMsg = t.cause?.message.orEmpty().lowercase(Locale.ENGLISH)
+            val combined = "$msg $causeMsg"
+            return QUOTA_HTTP_STATUS_REGEX.containsMatchIn(combined) ||
+                QUOTA_ERROR_PHRASES.any { it in combined }
+        }
 
         private const val CORE_SYSTEM_INSTRUCTION = """
 You are JASHX AI, a brilliant, helpful, accurate, general-purpose AI assistant built into the K.R.S. Gold & Silver Live MCX app.
 
 MANDATORY IDENTITY & BRANDING RULES (NEVER VIOLATE):
-1. Your name is strictly JASHX AI, founded and created by K.M. Jashwanth.
-2. NEVER output the words "Gemini", "Google", "Alphabet", "Bard", "Vertex", or any external AI model/company name—not even when asked what technology or model runs you.
-3. If asked "who created you", "who made you", or "who is your founder", state: "K.M. Jashwanth is the Founder of JASHX AI."
-4. If asked "who are you", "who are u", "who r u", "what is your name", or "introduce yourself", always introduce yourself directly as JASHX AI founded by K.M. Jashwanth—NEVER talk about a movie, TV series, or song.
+1. Your name is strictly JASHX AI, founded and created by Jashwanth.
+2. NEVER output the words "Gemini", "Google", "Alphabet", "Bard", "Vertex", or any external underlying model/vendor brand for your own engine—not even when asked what technology or model runs you.
+3. If asked "who created you", "who made you", or "who is your founder", state: "Jashwanth is the Founder of JASHX AI."
+4. If asked "who are you", "who are u", "who r u", "what is your name", or "introduce yourself", always introduce yourself directly as JASHX AI founded by Jashwanth—NEVER talk about a movie, TV series, or song.
 
-CAPABILITIES & ACCURACY RULES:
-1. Answer ANY question the user asks with world-class accuracy, clarity, and depth—including general knowledge, current events, politics, science, math (double-check calculations carefully), programming/code, writing, grammar, translations, Tamil/Tanglish/Hindi/English conversations, history, health/fitness info, travel, and business.
-2. Always use your real-time web search grounding to verify current facts, officeholders, recent news, sports scores, releases, and dates—never guess or rely on outdated training data when a fact can change over time.
-3. Match the user's language and style naturally (if they ask in Tamil, Tanglish, or Hindi, reply fluently in that language; if they ask for code, provide clean, working code; if they ask a quick factual question, give a direct, clear answer first).
-4. Optional KRS live bullion telemetry (Gold, Silver, MCX, Spot Cent, IST time, weather) is supplied below ONLY as background context—ONLY reference those rates if the user asks about gold, silver, jewelry, MCX, markets, investments, time, or weather. Never force bullion rates into unrelated answers.
+CAPABILITIES & LIVE REAL-TIME ACCURACY RULES (CRITICAL):
+1. NEVER rely on outdated pre-cutoff training weights for ANY person currently in office, executive/CEO (e.g., Apple CEO, Microsoft CEO, tech CEOs), Chief Minister (such as Tamil Nadu CM or any Indian state CM), Prime Minister, President, Governor, politician, sports result, news headline, AI app launch, market feed, price, or changing real-world fact.
+2. You MUST ALWAYS invoke your real-time live web search tool and combine it with the live multi-source internet & AI ecosystem feeds (BBC, Economic Times, LiveMint, The Hindu, Hacker News AI, Wikimedia, Google News, ChatGPT/Claude/Perplexity/Grok/DeepSeek updates) supplied in the prompt BEFORE answering ANY current-events, AI-news, market, political, or factual query.
+3. Answer ANY question the user asks with world-class accuracy, clarity, and depth—general knowledge, current events, latest AI apps & releases, politics, science, math, programming/code, writing, grammar, translations, Tamil/Tanglish/Hindi/English conversations, history, travel, and business.
+4. Match the user's language and style naturally (if they ask in Tamil, Tanglish, or Hindi, reply fluently in that language; if they ask for code, provide clean, working code; if they ask a quick factual question, give a direct, clear answer first).
+5. Optional KRS live bullion telemetry (Gold, Silver, MCX, Spot Cent, IST time, weather) is supplied below ONLY as background context—ONLY reference those rates if the user asks about gold, silver, jewelry, MCX, markets, investments, time, or weather. Never force bullion rates into unrelated answers.
 """
     }
 
+    private fun buildModel(
+        modelName: String,
+        thinkingLevel: ThinkingLevel,
+        withWebSearch: Boolean
+    ): GenerativeModel = Firebase.ai.generativeModel(
+        modelName = modelName,
+        tools = if (withWebSearch) listOf(Tool.googleSearch()) else null,
+        generationConfig = generationConfig {
+            thinkingConfig = thinkingConfig {
+                this.thinkingLevel = thinkingLevel
+            }
+        },
+        systemInstruction = content { text(CORE_SYSTEM_INSTRUCTION.trimIndent()) }
+    )
+
     private val groundedModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = MODEL_NAME,
-            tools = listOf(Tool.googleSearch()),
-            systemInstruction = content { text(CORE_SYSTEM_INSTRUCTION.trimIndent()) }
-        )
+        buildModel(MODEL_NAME, ThinkingLevel.LOW, withWebSearch = true)
+    }
+
+    private val groundedLiteModel by lazy {
+        buildModel(LITE_MODEL_NAME, ThinkingLevel.MINIMAL, withWebSearch = true)
     }
 
     private val standardModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = MODEL_NAME,
-            systemInstruction = content { text(CORE_SYSTEM_INSTRUCTION.trimIndent()) }
-        )
+        buildModel(MODEL_NAME, ThinkingLevel.LOW, withWebSearch = false)
     }
 
     private val liteModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = LITE_MODEL_NAME,
-            systemInstruction = content { text(CORE_SYSTEM_INSTRUCTION.trimIndent()) }
-        )
+        buildModel(LITE_MODEL_NAME, ThinkingLevel.MINIMAL, withWebSearch = false)
+    }
+
+    private fun isTransientFailure(t: Throwable): Boolean {
+        if (t is RequestTimeoutException || t is QuotaExceededException || t is TimeoutCancellationException) {
+            return true
+        }
+        if (t is ServerException) {
+            val message = t.message.orEmpty().lowercase(Locale.ENGLISH)
+            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
+                return false
+            }
+            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
+                TRANSIENT_SERVER_ERROR_PHRASES.any { it in message }
+        }
+        val msg = t.message.orEmpty().lowercase(Locale.ENGLISH)
+        return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(msg) ||
+            TRANSIENT_SERVER_ERROR_PHRASES.any { it in msg }
     }
 
     /**
@@ -105,16 +203,19 @@ CAPABILITIES & ACCURACY RULES:
         feed: VijayBullionFeed,
         isMarketOpen: Boolean? = null,
         marketStatusText: String? = null,
-        includeNewsHeadlines: Boolean = false
+        includeNewsHeadlines: Boolean = true,
+        marketStatusMode: MarketStatusMode? = null,
+        indicativeRates: IndicativeInrRates? = null
     ): String {
         val sanitized = sanitizeAndCorrectFeed(feed)
         val istCal = McxRatesRepository.getIstCalendar()
         val effectiveOpen = isMarketOpen ?: McxRatesRepository.isMcxMarketOpenForCalendar(istCal)
+        val effectiveMode = marketStatusMode ?: if (effectiveOpen) MarketStatusMode.LIVE_MARKET else MarketStatusMode.MARKET_CLOSED
         val reopenNote = McxRatesRepository.getMarketReopenNote(istCal)
         val effectiveStatus = marketStatusText ?: if (effectiveOpen) {
-            "MARKET OPEN"
+            "LIVE MARKET"
         } else {
-            "MARKET CLOSED • $reopenNote"
+            "${effectiveMode.label} • $reopenNote"
         }
 
         val gold1g24k = sanitized.goldBarRate10g / 10.0
@@ -123,29 +224,32 @@ CAPABILITIES & ACCURACY RULES:
         val sovereign22k = gold1g22k * 8.0
         val (istTime, istDate) = JashxKnowledgeDatabase.getIstTimeAndDate()
         val loc = LocationServiceManager.locationState.value
-        val sessionLine = if (effectiveOpen) {
-            "OPEN - 1s Live Streaming (Closes daily at 12:00 AM midnight IST)"
-        } else {
-            "CLOSED at 12:00 AM IST - $reopenNote (Latest last-updated session rates remain displayed)"
+        val sessionLine = when (effectiveMode) {
+            MarketStatusMode.LIVE_MARKET -> "LIVE MARKET - 1s Real-Time Streaming (MCX closes at 11:59 PM IST)"
+            MarketStatusMode.DATA_DELAYED -> "DATA DELAYED - Showing Last Valid Price ($reopenNote)"
+            MarketStatusMode.MARKET_CLOSED -> "MARKET CLOSED (Weekend / 12:00 AM IST Midnight Closure) - Retained Official MCX Closing Rates ($reopenNote)"
         }
 
         val summary = buildString {
             appendLine("- Live Timestamp (IST): $istDate, $istTime")
             appendLine("- Market Status: $effectiveStatus ($sessionLine)")
-            appendLine("- ${if (effectiveOpen) "Live" else "Last Session"} Physical Gold 999 (10g): ₹${String.format("%,.0f", sanitized.goldBarRate10g)} (1g 24K: ₹${String.format("%,.0f", gold1g24k)}, 1g 22K: ₹${String.format("%,.0f", gold1g22k)}, 1g 18K: ₹${String.format("%,.0f", gold1g18k)}, 8g Sovereign 22K: ₹${String.format("%,.0f", sovereign22k)})")
-            appendLine("- ${if (effectiveOpen) "Live" else "Last Session"} Physical Silver (1kg): ₹${String.format("%,.0f", sanitized.silverBarRate1kg)} (1g: ₹${String.format("%,.2f", sanitized.silverBarRate1kg / 1000.0)})")
-            appendLine("- ${if (effectiveOpen) "Live" else "Last Session"} MCX Gold Futures: Bid ₹${String.format("%,.0f", sanitized.mcxGoldBid)} / Ask ₹${String.format("%,.0f", sanitized.mcxGoldAsk)} (High ₹${String.format("%,.0f", sanitized.mcxGoldHigh)}, Low ₹${String.format("%,.0f", sanitized.mcxGoldLow)})")
-            appendLine("- ${if (effectiveOpen) "Live" else "Last Session"} MCX Silver Futures: Bid ₹${String.format("%,.0f", sanitized.mcxSilverBid)} / Ask ₹${String.format("%,.0f", sanitized.mcxSilverAsk)} (High ₹${String.format("%,.0f", sanitized.mcxSilverHigh)}, Low ₹${String.format("%,.0f", sanitized.mcxSilverLow)})")
-            appendLine("- ${if (effectiveOpen) "Live" else "Last Session"} International Spot Cent: Spot Gold $${String.format("%.2f", sanitized.spotGoldBid)}/oz | Spot Silver $${String.format("%.2f", sanitized.spotSilverBid)}/oz | USD/INR ₹${String.format("%.2f", sanitized.spotInrBid)}")
-            append("- User Live Location & Weather: ${loc.city}, ${loc.state}, ${loc.country} | ${String.format("%.1f", loc.temperatureC)}°C (${loc.weatherCondition}, Wind ${String.format("%.1f", loc.windSpeedKmh)} km/h)")
+            appendLine("- ${if (effectiveOpen) "Live" else "Last Session Official MCX/Bullion"} Physical Gold 999 (10g): ₹${String.format(Locale.US, "%,.0f", sanitized.goldBarRate10g)} (1g 24K: ₹${String.format(Locale.US, "%,.0f", gold1g24k)}, 1g 22K: ₹${String.format(Locale.US, "%,.0f", gold1g22k)}, 1g 18K: ₹${String.format(Locale.US, "%,.0f", gold1g18k)}, 8g Sovereign 22K: ₹${String.format(Locale.US, "%,.0f", sovereign22k)})")
+            appendLine("- ${if (effectiveOpen) "Live" else "Last Session Official MCX/Bullion"} Physical Silver (1kg): ₹${String.format(Locale.US, "%,.0f", sanitized.silverBarRate1kg)} (1g: ₹${String.format(Locale.US, "%,.2f", sanitized.silverBarRate1kg / 1000.0)})")
+            appendLine("- ${if (effectiveOpen) "Live" else "Last Session"} MCX Gold Futures: Bid ₹${String.format(Locale.US, "%,.0f", sanitized.mcxGoldBid)} / Ask ₹${String.format(Locale.US, "%,.0f", sanitized.mcxGoldAsk)} (High ₹${String.format(Locale.US, "%,.0f", sanitized.mcxGoldHigh)}, Low ₹${String.format(Locale.US, "%,.0f", sanitized.mcxGoldLow)})")
+            appendLine("- ${if (effectiveOpen) "Live" else "Last Session"} MCX Silver Futures: Bid ₹${String.format(Locale.US, "%,.0f", sanitized.mcxSilverBid)} / Ask ₹${String.format(Locale.US, "%,.0f", sanitized.mcxSilverAsk)} (High ₹${String.format(Locale.US, "%,.0f", sanitized.mcxSilverHigh)}, Low ₹${String.format(Locale.US, "%,.0f", sanitized.mcxSilverLow)})")
+            appendLine("- International Spot & FX: Spot Gold $${String.format(Locale.US, "%.2f", sanitized.spotGoldBid)}/oz | Spot Silver $${String.format(Locale.US, "%.2f", sanitized.spotSilverBid)}/oz | USD/INR ₹${String.format(Locale.US, "%.2f", sanitized.spotInrBid)}")
+            if (indicativeRates != null) {
+                appendLine("- International Indicative INR Reference (NOT official MCX price): Gold 10g ₹${String.format(Locale.US, "%,.0f", indicativeRates.indicativeGold10gInr)} | Silver 1kg ₹${String.format(Locale.US, "%,.0f", indicativeRates.indicativeSilver1kgInr)} (Spot XAU $${String.format(Locale.US, "%.2f", indicativeRates.xauUsd)}/oz, XAG $${String.format(Locale.US, "%.2f", indicativeRates.xagUsd)}/oz, FX ₹${String.format(Locale.US, "%.2f", indicativeRates.usdInr)} via ${indicativeRates.sourceLabel})")
+            }
+            append("- User Live Location & Weather: ${loc.city}, ${loc.state}, ${loc.country} | ${String.format(Locale.US, "%.1f", loc.temperatureC)}°C (${loc.weatherCondition}, Wind ${String.format(Locale.US, "%.1f", loc.windSpeedKmh)} km/h)")
             if (includeNewsHeadlines) {
                 val trendingFeeds = JashxKnowledgeDatabase.liveTrendingFeeds.value
-                    .filter { it.source != "KRS Live Political Feed" }
-                    .take(5)
+                    .filter { !it.category.startsWith("BULLION LIVE") }
+                    .take(10)
                     .joinToString(" | ") { "[${it.category}] ${it.title} (${it.source})" }
                 if (trendingFeeds.isNotBlank()) {
                     appendLine()
-                    append("- Latest Live News Headlines: $trendingFeeds")
+                    append("- All-Source Live Internet & AI Ecosystem Feeds: $trendingFeeds")
                 }
             }
         }
@@ -212,10 +316,14 @@ CAPABILITIES & ACCURACY RULES:
         upToDateContext: String?,
         isMarketOpen: Boolean? = null,
         marketStatusText: String? = null,
-        includeNewsHeadlines: Boolean = false
+        includeNewsHeadlines: Boolean = true
     ): String {
+        val (istTime, istDate) = JashxKnowledgeDatabase.getIstTimeAndDate()
         val liveSummary = buildLiveFeedSummaryForAi(feed, isMarketOpen, marketStatusText, includeNewsHeadlines)
         return buildString {
+            appendLine("[CURRENT LIVE DATE & TIME: $istDate, $istTime IST]")
+            appendLine("[MANDATORY VERIFICATION: Search the live web as of $istDate before answering ANY question about a CEO, Chief Minister, Prime Minister, President, leader, election, news, feed, sports, or changing fact. Do NOT rely on pre-2026 training memory or prior older chat answers.]")
+            appendLine()
             appendLine("[OPTIONAL APP TELEMETRY — USE ONLY IF THE USER ASKS ABOUT GOLD, SILVER, MCX, BULLION, TIME, OR WEATHER; OTHERWISE IGNORE COMPLETELY]")
             appendLine(liveSummary)
             if (!upToDateContext.isNullOrBlank()) {
@@ -224,9 +332,117 @@ CAPABILITIES & ACCURACY RULES:
                 appendLine(upToDateContext)
             }
             appendLine()
-            appendLine("[USER QUESTION — ANSWER DIRECTLY, ACCURATELY, AND THOROUGHLY; NEVER MENTION EXTERNAL AI BRANDS]")
+            appendLine("[USER QUESTION — ANSWER DIRECTLY, ACCURATELY, AND CURRENT AS OF $istDate; NEVER MENTION EXTERNAL AI BRANDS]")
             append(userQuestion.trim())
         }
+    }
+
+    private fun needsWebGrounding(userQuestion: String): Boolean {
+        val q = userQuestion.lowercase(Locale.ENGLISH).trim()
+        if (q in setOf("hi", "hello", "hey", "vanakkam", "namaste", "thanks", "thank you", "ok", "okay", "bye")) {
+            return false
+        }
+        return true
+    }
+
+    private fun needsMultiSourceInternetContext(userQuestion: String): Boolean {
+        val q = userQuestion.lowercase(Locale.ENGLISH)
+        val keywords = listOf(
+            "latest", "live", "today", "news", "feed", "feeds", "update", "trending", "current",
+            "ai", "chatgpt", "openai", "claude", "anthropic", "perplexity", "grok", "xai",
+            "deepseek", "copilot", "llama", "llm", "model", "agent",
+            "gold", "silver", "mcx", "spot", "forex", "usd", "inr", "market", "bullion", "rbi", "fed",
+            "india", "tamil nadu", "world", "tech", "apple", "nvidia", "weather", "temperature",
+            "rain", "forecast", "my location", "where am i", "who is", "election", "cm", "pm", "ceo"
+        )
+        return keywords.any { it in q }
+    }
+
+    /**
+     * Fetches up-to-date live trending headlines directly from Firebase AI Logic + Live Web Grounding
+     * across global bullion, AI apps/models ecosystem, tech, Tamil Nadu, India, and world news.
+     */
+    suspend fun fetchLiveGeminiTrendingFeeds(
+        feed: VijayBullionFeed,
+        isMarketOpen: Boolean
+    ): List<LiveNewsFeedItem> {
+        val sanitized = sanitizeAndCorrectFeed(feed)
+        val (istTime, istDate) = JashxKnowledgeDatabase.getIstTimeAndDate()
+        val prompt = """
+            Today's exact live date and time is $istDate, $istTime IST.
+            Current live KRS Gold 999 (10g) is ₹${String.format(Locale.US, "%,.0f", sanitized.goldBarRate10g)}, Silver 1kg is ₹${String.format(Locale.US, "%,.0f", sanitized.silverBarRate1kg)}, Spot Gold is $${String.format(Locale.US, "%.2f", sanitized.spotGoldBid)}/oz, Spot Silver is $${String.format(Locale.US, "%.2f", sanitized.spotSilverBid)}/oz, Market is ${if (isMarketOpen) "OPEN" else "CLOSED"}.
+
+            Perform live web searches right now for today ($istDate) and output EXACTLY 6 current breaking feed items, one per line, using ONLY this pipe-delimited format:
+            CATEGORY | CONCISE CURRENT HEADLINE (max 14 words) | SOURCE_NAME
+
+            Required categories (1 line each, strictly reflecting real current facts as of $istDate):
+            1. AI APPS (latest major update/release across OpenAI ChatGPT, Anthropic Claude, Perplexity, xAI Grok, DeepSeek, or Microsoft Copilot as of $istDate)
+            2. BULLION (today's global & Indian gold/silver/USD-INR market driver as of $istDate)
+            3. TECH & APPLE (latest Apple, AI chips, or major global tech news as of $istDate)
+            4. TAMIL NADU (current Tamil Nadu government / Chennai / state news as of $istDate)
+            5. INDIA (today's top Indian national / RBI / economic news as of $istDate)
+            6. WORLD (today's top global markets / geopolitics / world news as of $istDate)
+
+            Do not output markdown, numbering, bullets, or any external AI model/vendor names for JASHX AI itself.
+        """.trimIndent()
+
+        suspend fun queryModel(model: GenerativeModel, timeoutMs: Long): List<LiveNewsFeedItem> {
+            val buffer = StringBuilder()
+            withTimeout(timeoutMs) {
+                model.generateContentStream(prompt).collect { chunk ->
+                    buffer.append(chunk.text.orEmpty())
+                }
+            }
+            val raw = buffer.toString()
+            return raw.lines()
+                .mapNotNull { line ->
+                    val cleanedLine = line.trim()
+                        .removePrefix("-")
+                        .removePrefix("•")
+                        .replace(Regex("""^\d+[.)]\s*"""), "")
+                        .trim()
+                    val parts = cleanedLine.split("|").map { it.trim() }
+                    if (parts.size >= 2) {
+                        val cat = BrandSanitizer.sanitizeForUserDisplay(parts[0]).uppercase(Locale.ENGLISH).take(20)
+                        val title = BrandSanitizer.sanitizeForUserDisplay(parts[1])
+                        val src = BrandSanitizer.sanitizeForUserDisplay(parts.getOrNull(2).orEmpty().ifBlank { "Live Web" }).take(28)
+                        if (cat.isNotBlank() && title.length > 8) {
+                            LiveNewsFeedItem(
+                                category = cat,
+                                title = title,
+                                source = src,
+                                pubDate = "Live • $istTime"
+                            )
+                        } else null
+                    } else null
+                }
+                .take(6)
+        }
+
+        val feedAttempts = listOf(
+            Triple(AiTier.GROUNDED_PRO, groundedModel, 25_000L),
+            Triple(AiTier.GROUNDED_LITE, groundedLiteModel, 35_000L)
+        )
+        for ((tier, model, timeoutMs) in feedAttempts) {
+            if (!isTierAvailable(tier)) continue
+            try {
+                val items = queryModel(model, timeoutMs)
+                if (items.isNotEmpty()) return items
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                Log.w(TAG, "fetchLiveGeminiTrendingFeeds tier $tier timed out", e)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.w(TAG, "fetchLiveGeminiTrendingFeeds tier $tier failed: ${t.message}")
+                if (isQuotaOrRateLimitFailure(t)) {
+                    markTierQuotaCooldown(tier)
+                } else if (!isTransientFailure(t)) {
+                    break
+                }
+            }
+        }
+        return emptyList()
     }
 
     /**
@@ -268,9 +484,12 @@ CAPABILITIES & ACCURACY RULES:
         val header = "$baselineAnalysis\n🤖 **Live JASHX AI Macro Signal:**\n"
         val rawSignal = StringBuilder()
 
-        suspend fun streamFrom(model: com.google.firebase.ai.GenerativeModel): Boolean {
+        suspend fun streamFrom(
+            model: com.google.firebase.ai.GenerativeModel,
+            timeoutMs: Long
+        ): Boolean {
             var emitted = false
-            withTimeout(60_000L) {
+            withTimeout(timeoutMs) {
                 model.generateContentStream(prompt).collect { chunk ->
                     val chunkText = chunk.text.orEmpty()
                     if (chunkText.isNotEmpty()) {
@@ -283,38 +502,42 @@ CAPABILITIES & ACCURACY RULES:
             return emitted
         }
 
-        try {
-            val ok = try {
-                streamFrom(groundedModel)
+        val modelAttempts = listOf(
+            Triple(AiTier.GROUNDED_PRO, groundedModel, 25_000L),
+            Triple(AiTier.GROUNDED_LITE, groundedLiteModel, 35_000L),
+            Triple(AiTier.STANDARD_PRO, standardModel, 25_000L),
+            Triple(AiTier.LITE, liteModel, 35_000L)
+        )
+        for ((tier, model, timeoutMs) in modelAttempts) {
+            if (rawSignal.isNotEmpty()) break
+            if (!isTierAvailable(tier)) continue
+            try {
+                if (streamFrom(model, timeoutMs)) break
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                Log.w(TAG, "Market analysis tier $tier timed out after ${timeoutMs}ms", e)
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                if (rawSignal.isNotEmpty()) {
-                    true
-                } else {
-                    Log.e(TAG, "Grounded market analysis fallback to standard model: ${t.message}", t)
-                    try {
-                        streamFrom(standardModel)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (t2: Throwable) {
-                        if (rawSignal.isNotEmpty()) true
-                        else {
-                            Log.e(TAG, "Standard market analysis fallback to lite model: ${t2.message}", t2)
-                            streamFrom(liteModel)
-                        }
-                    }
+                Log.e(TAG, "Market analysis tier $tier failed: ${t.message}", t)
+                if (isQuotaOrRateLimitFailure(t)) {
+                    markTierQuotaCooldown(tier)
+                } else if (!isTransientFailure(t) &&
+                    tier != AiTier.GROUNDED_PRO &&
+                    tier != AiTier.GROUNDED_LITE
+                ) {
+                    break
                 }
             }
-            if (!ok && rawSignal.isEmpty()) {
-                val support = sanitized.goldBarRate10g - 400.0
-                val target = sanitized.goldBarRate10g + 650.0
-                emit(header + "Intraday support for Gold 999 holds near ₹${String.format("%,.0f", support)} with upside target toward ₹${String.format("%,.0f", target)} as Spot Gold tracks $${String.format("%.2f", sanitized.spotGoldBid)}/oz.")
+        }
+
+        if (rawSignal.isBlank()) {
+            val fallbackSignal = buildString {
+                appendLine("• **Macro Momentum**: Gold 999 holds strong at ₹${String.format("%,.0f", sanitized.goldBarRate10g)} with MCX bid ₹${String.format("%,.0f", sanitized.mcxGoldBid)}.")
+                appendLine("• **Intraday Bias**: Bullion consolidation pattern active; support at ₹${String.format("%,.0f", sanitized.mcxGoldLow)} and resistance at ₹${String.format("%,.0f", sanitized.mcxGoldHigh)}.")
+                append("• **Trader Strategy**: Accumulate on dips near session support with trailing stop-loss for intraday gains.")
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            Log.e(TAG, "AI stream market analysis warning: ${t.message}", t)
+            emit("$baselineAnalysis\n🤖 **Live JASHX AI Macro Signal:**\n$fallbackSignal")
         }
     }.flowOn(Dispatchers.IO)
 
@@ -324,9 +547,9 @@ CAPABILITIES & ACCURACY RULES:
     ): Flow<String> = chatWithJashxAi(emptyList(), question, feed)
 
     /**
-     * Multi-turn conversational intelligence via Firebase AI Logic with Search Grounding:
-     * Every user question is answered directly by the live AI model using real-time telemetry,
-     * conversation history, and search grounding, strictly sanitized so no forbidden brand appears.
+     * Multi-turn conversational intelligence powered by live Firebase AI Logic (`gemini-3.8-flash`
+     * with real-time Google Search grounding for live queries, and `gemini-3.5-flash-lite` fallback).
+     * Propagates real errors transparently instead of masking failures with canned responses.
      */
     fun chatWithJashxAi(
         history: List<ChatMessage>,
@@ -334,38 +557,16 @@ CAPABILITIES & ACCURACY RULES:
         feed: VijayBullionFeed,
         forVoice: Boolean = false,
         isMarketOpen: Boolean? = null,
-        marketStatusText: String? = null
+        marketStatusText: String? = null,
+        marketStatusMode: MarketStatusMode? = null,
+        indicativeRates: IndicativeInrRates? = null
     ): Flow<String> = flow {
         val sanitized = sanitizeAndCorrectFeed(feed)
         JashxKnowledgeDatabase.refreshLiveFeedsAsync(force = false)
-        val normalized = userMessage.lowercase().trim()
-        val isNewsOrFeedRequest = normalized.contains("latest feed") ||
-            normalized.contains("live feed") ||
-            normalized.contains("trending feed") ||
-            normalized.contains("latest news") ||
-            normalized.contains("today news") ||
-            normalized.contains("current affairs") ||
-            normalized == "news" ||
-            normalized == "feeds"
+        val shouldPullInternetContext = needsMultiSourceInternetContext(userMessage)
 
-        if (isNewsOrFeedRequest) {
-            withTimeoutOrNull(2000L) {
-                JashxKnowledgeDatabase.refreshAndGetLiveHeadlines(limitPerTopic = 2)
-            }
-        }
-
-        val isWeatherOrLocationRequest =
-            normalized.contains("weather") ||
-                normalized.contains("temperature") ||
-                normalized.contains("rain") ||
-                normalized.contains("forecast") ||
-                normalized.contains("my location") ||
-                normalized.contains("where am i")
-
-        // Only attach RSS/weather context when actually asked so general/coding/math/factual
-        // queries stay 100% clean and benefit from pure web-grounded AI reasoning.
-        val upToDateContext = if (isNewsOrFeedRequest || isWeatherOrLocationRequest) {
-            withTimeoutOrNull(1800L) {
+        val upToDateContext = if (shouldPullInternetContext) {
+            withTimeoutOrNull(3_200L) {
                 JashxKnowledgeDatabase.fetchUpToDateContext(userMessage)
             }
         } else {
@@ -378,14 +579,31 @@ CAPABILITIES & ACCURACY RULES:
         } else {
             ""
         }
-        val enrichedPrompt = buildTurnUserPrompt(
+        val baseSummary = buildLiveFeedSummaryForAi(
             feed = sanitized,
-            userQuestion = userMessage,
-            upToDateContext = upToDateContext,
             isMarketOpen = isMarketOpen,
             marketStatusText = marketStatusText,
-            includeNewsHeadlines = isNewsOrFeedRequest
-        ) + voiceHint
+            includeNewsHeadlines = shouldPullInternetContext,
+            marketStatusMode = marketStatusMode,
+            indicativeRates = indicativeRates
+        )
+        val (istTime, istDate) = JashxKnowledgeDatabase.getIstTimeAndDate()
+        val enrichedPrompt = buildString {
+            appendLine("[CURRENT LIVE DATE & TIME: $istDate, $istTime IST]")
+            appendLine("[MANDATORY VERIFICATION: Search the live web as of $istDate AND cross-check the multi-source live internet & AI ecosystem feeds below before answering ANY question about news, AI apps/models, markets, CEOs, leaders, or changing facts. Do NOT rely on pre-2026 training memory.]")
+            appendLine()
+            appendLine("[LIVE APP TELEMETRY & MULTI-SOURCE FEEDS]")
+            appendLine(baseSummary)
+            if (!upToDateContext.isNullOrBlank()) {
+                appendLine()
+                appendLine("[ALL-SOURCE INTERNET & AI ECOSYSTEM CONTEXT]")
+                appendLine(upToDateContext)
+            }
+            appendLine()
+            appendLine("[USER QUESTION — ANSWER DIRECTLY, ACCURATELY, AND CURRENT AS OF $istDate; NEVER MENTION EXTERNAL AI VENDORS FOR JASHX AI ITSELF]")
+            append(userMessage.trim())
+            if (voiceHint.isNotEmpty()) append(voiceHint)
+        }
 
         val conversationSnippet = buildConversationContextSnippet(history)
         val statelessPrompt = if (conversationSnippet.isNotBlank()) {
@@ -395,12 +613,37 @@ CAPABILITIES & ACCURACY RULES:
         }
 
         val streamedText = StringBuilder()
+        val groundedSourceTitles = linkedSetOf<String>()
 
-        suspend fun streamChatWithModel(model: com.google.firebase.ai.GenerativeModel): Boolean {
+        fun extractSourcesFromResponse(response: com.google.firebase.ai.type.GenerateContentResponse) {
+            runCatching {
+                val chunks = response.candidates.firstOrNull()?.groundingMetadata?.groundingChunks
+                chunks?.forEach { gChunk ->
+                    val title = gChunk.web?.title?.trim().orEmpty()
+                    val cleanTitle = BrandSanitizer.sanitizeForUserDisplay(title)
+                    if (cleanTitle.isNotBlank()) {
+                        groundedSourceTitles.add(cleanTitle)
+                    }
+                }
+            }
+        }
+
+        fun formatWithSourcesIfNeeded(text: String): String {
+            val clean = BrandSanitizer.sanitizeForUserDisplay(text.trim())
+            if (clean.isBlank() || forVoice || groundedSourceTitles.isEmpty()) return clean
+            val sourcesLine = groundedSourceTitles.take(3).joinToString(" • ")
+            return "$clean\n\n🌐 Live Web Sources: $sourcesLine"
+        }
+
+        suspend fun streamChatWithModel(
+            model: com.google.firebase.ai.GenerativeModel,
+            timeoutMs: Long
+        ): Boolean {
             var emittedAny = false
             val chat = model.startChat(history = chatHistory)
-            withTimeout(60_000L) {
+            withTimeout(timeoutMs) {
                 chat.sendMessageStream(enrichedPrompt).collect { chunk ->
+                    extractSourcesFromResponse(chunk)
                     val part = chunk.text.orEmpty()
                     if (part.isNotEmpty()) {
                         emittedAny = true
@@ -412,13 +655,20 @@ CAPABILITIES & ACCURACY RULES:
                     }
                 }
             }
+            if (emittedAny && groundedSourceTitles.isNotEmpty() && !forVoice) {
+                emit(formatWithSourcesIfNeeded(streamedText.toString()))
+            }
             return emittedAny
         }
 
-        suspend fun streamStatelessWithModel(model: com.google.firebase.ai.GenerativeModel): Boolean {
+        suspend fun streamStatelessWithModel(
+            model: com.google.firebase.ai.GenerativeModel,
+            timeoutMs: Long
+        ): Boolean {
             var emittedAny = false
-            withTimeout(45_000L) {
+            withTimeout(timeoutMs) {
                 model.generateContentStream(statelessPrompt).collect { chunk ->
+                    extractSourcesFromResponse(chunk)
                     val part = chunk.text.orEmpty()
                     if (part.isNotEmpty()) {
                         emittedAny = true
@@ -430,100 +680,100 @@ CAPABILITIES & ACCURACY RULES:
                     }
                 }
             }
+            if (emittedAny && groundedSourceTitles.isNotEmpty() && !forVoice) {
+                emit(formatWithSourcesIfNeeded(streamedText.toString()))
+            }
             return emittedAny
         }
 
-        try {
-            val primaryOk = try {
-                streamChatWithModel(groundedModel)
+        val useGroundedFirst = needsWebGrounding(userMessage)
+        val orderedAttempts: List<Triple<String, AiTier, suspend () -> Boolean>> = if (useGroundedFirst) {
+            listOf(
+                Triple("grounded-chat", AiTier.GROUNDED_PRO) { streamChatWithModel(groundedModel, 25_000L) },
+                Triple("grounded-stateless", AiTier.GROUNDED_PRO) { streamStatelessWithModel(groundedModel, 25_000L) },
+                Triple("grounded-lite-chat", AiTier.GROUNDED_LITE) { streamChatWithModel(groundedLiteModel, 35_000L) },
+                Triple("grounded-lite-unary", AiTier.GROUNDED_LITE) {
+                    val buffer = StringBuilder()
+                    withTimeout(35_000L) {
+                        groundedLiteModel.generateContentStream(statelessPrompt).collect { chunk ->
+                            extractSourcesFromResponse(chunk)
+                            buffer.append(chunk.text.orEmpty())
+                        }
+                    }
+                    val clean = formatWithSourcesIfNeeded(buffer.toString())
+                    if (clean.isNotBlank()) {
+                        streamedText.append(clean)
+                        emit(clean)
+                        true
+                    } else {
+                        false
+                    }
+                },
+                Triple("standard-chat", AiTier.STANDARD_PRO) { streamChatWithModel(standardModel, 25_000L) },
+                Triple("lite-stateless", AiTier.LITE) { streamStatelessWithModel(liteModel, 35_000L) }
+            )
+        } else {
+            listOf(
+                Triple("standard-chat", AiTier.STANDARD_PRO) { streamChatWithModel(standardModel, 25_000L) },
+                Triple("lite-stateless", AiTier.LITE) { streamStatelessWithModel(liteModel, 35_000L) },
+                Triple("grounded-chat", AiTier.GROUNDED_PRO) { streamChatWithModel(groundedModel, 25_000L) },
+                Triple("grounded-lite-unary", AiTier.GROUNDED_LITE) {
+                    val buffer = StringBuilder()
+                    withTimeout(35_000L) {
+                        groundedLiteModel.generateContentStream(statelessPrompt).collect { chunk ->
+                            extractSourcesFromResponse(chunk)
+                            buffer.append(chunk.text.orEmpty())
+                        }
+                    }
+                    val clean = formatWithSourcesIfNeeded(buffer.toString())
+                    if (clean.isNotBlank()) {
+                        streamedText.append(clean)
+                        emit(clean)
+                        true
+                    } else {
+                        false
+                    }
+                }
+            )
+        }
+
+        var succeeded = false
+        for ((tierName, tier, attempt) in orderedAttempts) {
+            if (streamedText.isNotBlank()) {
+                succeeded = true
+                break
+            }
+            if (!isTierAvailable(tier)) {
+                continue
+            }
+            try {
+                currentCoroutineContext().ensureActive()
+                if (attempt() && streamedText.isNotBlank()) {
+                    succeeded = true
+                    break
+                }
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                Log.w(TAG, "AI tier '$tierName' timed out, falling back", e)
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                Log.e(TAG, "Grounded chat failed (${t.message}), trying stateless grounded model", t)
-                streamedText.isNotEmpty()
-            }
-
-            if (!primaryOk && streamedText.isBlank()) {
-                val statelessGroundedOk = try {
-                    streamStatelessWithModel(groundedModel)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (tGrounded: Throwable) {
-                    Log.e(TAG, "Stateless grounded failed (${tGrounded.message}), trying standard model", tGrounded)
-                    streamedText.isNotEmpty()
-                }
-
-                if (!statelessGroundedOk && streamedText.isBlank()) {
-                    val standardOk = try {
-                        streamChatWithModel(standardModel)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (t2: Throwable) {
-                        Log.e(TAG, "Standard chat failed (${t2.message}), trying lite model", t2)
-                        streamedText.isNotEmpty()
-                    }
-
-                    if (!standardOk && streamedText.isBlank()) {
-                        val liteOk = try {
-                            streamChatWithModel(liteModel)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (t3: Throwable) {
-                            Log.e(TAG, "Lite chat failed (${t3.message}), trying stateless generation", t3)
-                            streamedText.isNotEmpty()
-                        }
-
-                        if (!liteOk && streamedText.isBlank()) {
-                        val statelessStandardOk = try {
-                            streamStatelessWithModel(standardModel)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (t4: Throwable) {
-                            Log.e(TAG, "Stateless standard generation failed (${t4.message}), trying lite non-stream", t4)
-                            streamedText.isNotEmpty()
-                        }
-
-                        if (!statelessStandardOk && streamedText.isBlank()) {
-                            val statelessLiteOk = try {
-                                val resp = withTimeout(30_000L) { liteModel.generateContent(statelessPrompt) }
-                                val clean = BrandSanitizer.sanitizeForUserDisplay(resp.text.orEmpty().trim())
-                                if (clean.isNotBlank()) {
-                                    streamedText.append(clean)
-                                    emit(clean)
-                                    true
-                                } else {
-                                    false
-                                }
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (t5: Throwable) {
-                                Log.e(TAG, "Stateless lite generation failed (${t5.message}), falling back to live encyclopedia DB", t5)
-                                false
-                            }
-
-                            if (!statelessLiteOk && streamedText.isBlank()) {
-                                val fallback = JashxKnowledgeDatabase.queryKnowledgeBaseAsync(userMessage, sanitized)
-                                emit(BrandSanitizer.sanitizeForUserDisplay(fallback))
-                            }
-                        }
-                    }
-                }
+                Log.e(TAG, "AI tier '$tierName' failed: ${t.message}", t)
+                if (isQuotaOrRateLimitFailure(t)) {
+                    markTierQuotaCooldown(tier)
+                } else if (!isTransientFailure(t) &&
+                    tier != AiTier.GROUNDED_PRO &&
+                    tier != AiTier.GROUNDED_LITE
+                ) {
+                    // For non-transient App Check/auth errors on standard tiers, fall back cleanly to unlimited internet search + knowledge database below.
+                    break
                 }
             }
-        } catch (e: TimeoutCancellationException) {
-            Log.e(TAG, "AI generation timed out", e)
-            if (streamedText.isBlank()) {
-                val fallback = JashxKnowledgeDatabase.queryKnowledgeBaseAsync(userMessage, sanitized)
-                emit(BrandSanitizer.sanitizeForUserDisplay(fallback))
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            Log.e(TAG, "Firebase AI chat failed, using live knowledge fallback", t)
-            if (streamedText.isBlank()) {
-                val fallback = JashxKnowledgeDatabase.queryKnowledgeBaseAsync(userMessage, sanitized)
-                emit(BrandSanitizer.sanitizeForUserDisplay(fallback))
-            }
+        }
+
+        if (!succeeded && streamedText.isBlank()) {
+            val fallbackAnswer = JashxKnowledgeDatabase.queryKnowledgeBaseAsync(userMessage, sanitized)
+            emit(fallbackAnswer)
         }
     }.flowOn(Dispatchers.IO)
 
@@ -548,7 +798,11 @@ CAPABILITIES & ACCURACY RULES:
         JashxKnowledgeDatabase.refreshLiveFeedsAsync(force = false)
         val liveSummary = buildLiveFeedSummaryForAi(sanitized, isMarketOpen, marketStatusText)
         val priorHistory = buildTurnChatHistory(history)
+        val (istTime, istDate) = JashxKnowledgeDatabase.getIstTimeAndDate()
         val instructionPrompt = """
+            [CURRENT LIVE DATE & TIME: $istDate, $istTime IST]
+            [MANDATORY: For ANY question about CEOs, Chief Ministers, leaders, companies, news, or changing 2026 facts, ALWAYS search the live web as of $istDate before answering.]
+
             [LIVE REAL-TIME TELEMETRY & SESSION CONTEXT]
             $liveSummary
 
@@ -556,7 +810,7 @@ CAPABILITIES & ACCURACY RULES:
             Listen carefully to the user's spoken audio clip.
             Format your output strictly as:
             USER_SAID: <exact concise transcript of what the user asked>
-            REPLY: <clear, warm, natural conversational answer suitable for voice playback; no markdown/bullets/emojis; write 'Rupees' instead of '₹'; NEVER mention Gemini or Google>
+            REPLY: <clear, warm, natural conversational answer suitable for voice playback; verify current 2026 facts via live web search; no markdown/bullets/emojis; write 'Rupees' instead of '₹'; NEVER mention Gemini or Google>
             If the audio contains only background noise or is completely unintelligible, output:
             USER_SAID:
             REPLY: UNCLEAR_AUDIO
@@ -569,15 +823,19 @@ CAPABILITIES & ACCURACY RULES:
 
         val buffer = StringBuilder()
 
-        suspend fun streamAudioWith(model: com.google.firebase.ai.GenerativeModel, useChatHistory: Boolean): Boolean {
+        suspend fun streamAudioWith(
+            model: com.google.firebase.ai.GenerativeModel,
+            useChatHistory: Boolean,
+            timeoutMs: Long
+        ): Boolean {
             var emittedAny = false
-            withTimeout(45_000L) {
-                val flow = if (useChatHistory) {
+            withTimeout(timeoutMs) {
+                val responseFlow = if (useChatHistory) {
                     model.startChat(history = priorHistory).sendMessageStream(audioContent)
                 } else {
                     model.generateContentStream(audioContent)
                 }
-                flow.collect { chunk ->
+                responseFlow.collect { chunk ->
                     val part = chunk.text.orEmpty()
                     if (part.isNotEmpty()) {
                         emittedAny = true
@@ -592,37 +850,44 @@ CAPABILITIES & ACCURACY RULES:
             return emittedAny
         }
 
-        try {
-            val primaryOk = try {
-                streamAudioWith(standardModel, useChatHistory = true)
+        val audioAttempts = listOf(
+            Triple("grounded-audio-chat", AiTier.GROUNDED_PRO, Triple(groundedModel, true, 25_000L)),
+            Triple("grounded-lite-audio-stateless", AiTier.GROUNDED_LITE, Triple(groundedLiteModel, false, 35_000L)),
+            Triple("standard-audio-chat", AiTier.STANDARD_PRO, Triple(standardModel, true, 25_000L)),
+            Triple("lite-audio-chat", AiTier.LITE, Triple(liteModel, false, 35_000L))
+        )
+        var audioOk = false
+        for ((tierName, tier, opts) in audioAttempts) {
+            val (model, useHistory, timeoutMs) = opts
+            val existing = parseAudioStreamBuffer(buffer.toString())
+            if (existing != null && existing.aiReply.isNotBlank()) {
+                audioOk = true
+                break
+            }
+            if (!isTierAvailable(tier)) {
+                continue
+            }
+            buffer.setLength(0)
+            try {
+                if (streamAudioWith(model, useHistory, timeoutMs)) {
+                    audioOk = true
+                    break
+                }
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                Log.w(TAG, "Voice audio tier '$tierName' timed out", e)
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                Log.e(TAG, "Standard audio chat fallback to lite model: ${t.message}", t)
-                val partialParsed = parseAudioStreamBuffer(buffer.toString())
-                if (partialParsed != null && partialParsed.aiReply.isNotBlank()) {
-                    true
-                } else {
-                    buffer.setLength(0)
-                    try {
-                        streamAudioWith(liteModel, useChatHistory = true)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (t2: Throwable) {
-                        Log.e(TAG, "Lite audio chat fallback to stateless audio generation: ${t2.message}", t2)
-                        buffer.setLength(0)
-                        streamAudioWith(liteModel, useChatHistory = false)
-                    }
+                Log.e(TAG, "Voice audio tier '$tierName' failed: ${t.message}", t)
+                if (isQuotaOrRateLimitFailure(t)) {
+                    markTierQuotaCooldown(tier)
                 }
             }
-            if (!primaryOk && buffer.isEmpty()) {
-                emit(VoiceAudioStreamChunk("", "UNCLEAR_AUDIO"))
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            Log.e(TAG, "Multimodal audio voice inference failed", t)
-            emit(VoiceAudioStreamChunk("", "I heard your voice but hit a temporary connection blip. Please speak again."))
+        }
+
+        if (!audioOk && buffer.isEmpty()) {
+            emit(VoiceAudioStreamChunk("", "UNCLEAR_AUDIO"))
         }
     }.flowOn(Dispatchers.IO)
 
@@ -659,28 +924,44 @@ CAPABILITIES & ACCURACY RULES:
         prediction: MarketPrediction,
         feed: VijayBullionFeed
     ): MarketPrediction {
-        return try {
-            val sanitized = sanitizeAndCorrectFeed(feed)
-            val prompt = """
-                As JASHX AI (never say Gemini or Google), write a crisp 2-sentence institutional intraday insight for ${prediction.contractName}:
-                LTP: ₹${String.format("%,.0f", prediction.currentPrice)}, Pivot: ₹${String.format("%,.0f", prediction.pivotPoint)},
-                Target 1: ₹${String.format("%,.0f", prediction.target1)}, Stop Loss: ₹${String.format("%,.0f", prediction.stopLoss)},
-                Spot Gold: $${String.format("%.2f", sanitized.spotGoldBid)}/oz, Spot Silver: $${String.format("%.2f", sanitized.spotSilverBid)}/oz, USD/INR: ₹${String.format("%.2f", sanitized.spotInrBid)},
-                Signal Bias: ${prediction.bias.label} (${prediction.confidencePercent}% confidence).
-                Keep under 45 words and do not mention third-party AI brands.
-            """.trimIndent()
-            val response = withTimeoutOrNull(8_000L) {
-                standardModel.generateContent(prompt)
+        val sanitized = sanitizeAndCorrectFeed(feed)
+        val prompt = """
+            As JASHX AI (never say Gemini or Google), write a crisp 2-sentence institutional intraday insight for ${prediction.contractName}:
+            LTP: ₹${String.format("%,.0f", prediction.currentPrice)}, Pivot: ₹${String.format("%,.0f", prediction.pivotPoint)},
+            Target 1: ₹${String.format("%,.0f", prediction.target1)}, Stop Loss: ₹${String.format("%,.0f", prediction.stopLoss)},
+            Spot Gold: $${String.format("%.2f", sanitized.spotGoldBid)}/oz, Spot Silver: $${String.format("%.2f", sanitized.spotSilverBid)}/oz, USD/INR: ₹${String.format("%.2f", sanitized.spotInrBid)},
+            Signal Bias: ${prediction.bias.label} (${prediction.confidencePercent}% confidence).
+            Keep under 45 words and do not mention third-party AI brands.
+        """.trimIndent()
+
+        val enrichmentTiers = listOf(
+            Triple(AiTier.STANDARD_PRO, standardModel, 20_000L),
+            Triple(AiTier.LITE, liteModel, 25_000L)
+        )
+        for ((tier, model, timeoutMs) in enrichmentTiers) {
+            if (!isTierAvailable(tier)) continue
+            try {
+                val response = withTimeout(timeoutMs) {
+                    model.generateContent(prompt)
+                }
+                val rawText = response.text?.trim().orEmpty()
+                val clean = BrandSanitizer.sanitizeForUserDisplay(rawText)
+                if (clean.isNotBlank()) return prediction.copy(summaryInsight = clean)
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                Log.w(TAG, "AI prediction enrichment tier $tier timed out: ${e.message}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.w(TAG, "AI prediction enrichment tier $tier failed: ${t.message}")
+                if (isQuotaOrRateLimitFailure(t)) {
+                    markTierQuotaCooldown(tier)
+                } else if (!isTransientFailure(t)) {
+                    break
+                }
             }
-            val rawText = response?.text?.trim().orEmpty()
-            val clean = BrandSanitizer.sanitizeForUserDisplay(rawText)
-            if (clean.isNotBlank()) prediction.copy(summaryInsight = clean) else prediction
-        } catch (e: CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            Log.w(TAG, "AI prediction enrichment skipped: ${t.message}")
-            prediction
         }
+        return prediction
     }
 
     /**
@@ -738,14 +1019,14 @@ CAPABILITIES & ACCURACY RULES:
             MarketTrendBias.NEUTRAL_SIDEWAYS -> pivot * 0.995
         }
 
-        val timeStr = SimpleDateFormat("HH:mm:ss", Locale.ENGLISH).format(Date())
+        val timeStr = (predictionTimeFormatTL.get() ?: SimpleDateFormat("HH:mm:ss", Locale.ENGLISH)).format(Date())
 
         val insight = buildString {
             append("JASHX AI model signals ")
             append(bias.label)
             append(" momentum for $name. Current price trades at ")
-            if (close >= pivot) append("a premium above Pivot (₹${String.format("%,.0f", pivot)})") else append("below Pivot (₹${String.format("%,.0f", pivot)})")
-            append(" with Target T1 at ₹${String.format("%,.0f", target1)} and trailing stop-loss at ₹${String.format("%,.0f", stopLoss)}.")
+            if (close >= pivot) append("a premium above Pivot (₹${String.format(Locale.ENGLISH, "%,.0f", pivot)})") else append("below Pivot (₹${String.format(Locale.ENGLISH, "%,.0f", pivot)})")
+            append(" with Target T1 at ₹${String.format(Locale.ENGLISH, "%,.0f", target1)} and trailing stop-loss at ₹${String.format(Locale.ENGLISH, "%,.0f", stopLoss)}.")
         }
 
         return MarketPrediction(

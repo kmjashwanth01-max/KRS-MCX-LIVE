@@ -17,6 +17,16 @@ import java.util.*
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
+private val diagTimeFormatTL = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm:ss", Locale.ENGLISH)
+}
+private val diagDateFormatTL = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("dd MMM, hh:mm a", Locale.ENGLISH)
+}
+private val diagReportFormatTL = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.ENGLISH)
+}
+
 data class AppDiagnosticEvent(
     val timestamp: Long = System.currentTimeMillis(),
     val tag: String,
@@ -24,7 +34,7 @@ data class AppDiagnosticEvent(
     val isError: Boolean = false
 ) {
     val formattedTime: String
-        get() = SimpleDateFormat("HH:mm:ss", Locale.ENGLISH).format(Date(timestamp))
+        get() = (diagTimeFormatTL.get() ?: SimpleDateFormat("HH:mm:ss", Locale.ENGLISH)).format(Date(timestamp))
 }
 
 data class FeedbackItem(
@@ -33,13 +43,14 @@ data class FeedbackItem(
     val category: String
 ) {
     val formattedDate: String
-        get() = SimpleDateFormat("dd MMM, hh:mm a", Locale.ENGLISH).format(Date(timestamp))
+        get() = (diagDateFormatTL.get() ?: SimpleDateFormat("dd MMM, hh:mm a", Locale.ENGLISH)).format(Date(timestamp))
 }
 
 object AppDiagnosticsManager {
 
     const val ADMIN_EMAIL = "krsmcxofficial@gmail.com"
     const val CREATOR_EMAIL = "kmjashwanth01@gmail.com"
+    const val CO_ADMIN_EMAIL = "ks95025@gmail.com"
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val emailHttpClient by lazy {
@@ -111,22 +122,28 @@ object AppDiagnosticsManager {
         addLog(AppDiagnosticEvent(tag = tag, message = message, isError = isError))
     }
 
+    private val logMutationLock = Any()
+
     fun submitFeedback(message: String, category: String) {
         if (message.isBlank()) return
         val item = FeedbackItem(message = message.trim(), category = category)
-        val list = _feedbacks.value.toMutableList()
-        list.add(0, item)
-        _feedbacks.value = list
+        synchronized(logMutationLock) {
+            val list = _feedbacks.value.toMutableList()
+            list.add(0, item)
+            _feedbacks.value = list
+        }
         logGeneral("FEEDBACK", "New client feedback registered in category '$category'")
     }
 
     private fun addLog(event: AppDiagnosticEvent) {
-        val current = _recentLogs.value.toMutableList()
-        current.add(0, event)
-        if (current.size > 100) {
-            current.removeAt(current.size - 1)
+        synchronized(logMutationLock) {
+            val current = _recentLogs.value.toMutableList()
+            current.add(0, event)
+            if (current.size > 100) {
+                current.removeAt(current.size - 1)
+            }
+            _recentLogs.value = current
         }
-        _recentLogs.value = current
     }
 
     fun getUptimeSummary(): String {
@@ -160,7 +177,7 @@ object AppDiagnosticsManager {
         totalAccountsCount: Int,
         allAccounts: List<UserProfile>
     ): String {
-        val timestampStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.ENGLISH).format(Date())
+        val timestampStr = (diagReportFormatTL.get() ?: SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.ENGLISH)).format(Date())
         return buildString {
             appendLine("==================================================")
             appendLine("🔔 KRS GOLD & SILVER - IMMEDIATE ACCOUNT & SIGN-IN REPORT")
@@ -175,7 +192,7 @@ object AppDiagnosticsManager {
             appendLine(user.toTextFileContent())
             appendLine("==================================================")
             appendLine("Automated Real-Time Dispatch to $ADMIN_EMAIL")
-            appendLine("Powered by JASHX AI (Founder: K.M. Jashwanth)")
+            appendLine("Powered by JASHX AI (Founder: Jashwanth)")
             appendLine("==================================================")
         }
     }
@@ -207,8 +224,11 @@ object AppDiagnosticsManager {
             ioScope.launch {
                 // 1. Sync to separate Admin-Only Google Cloud Firestore Database
                 try {
+                    if (UserAccountManager.isUserLocallyBlockedAsDeleted(user.username, user.email)) {
+                        return@launch
+                    }
                     val repo = AdminCloudDatabaseRepository(appCtx)
-                    repo.saveUserAccount(
+                    val saveRes = repo.saveUserAccount(
                         username = user.username,
                         name = user.name,
                         city = user.city,
@@ -220,15 +240,67 @@ object AppDiagnosticsManager {
                         phone = user.phone,
                         pin4Digit = user.pin4Digit
                     )
-                    repo.recordLoginAndMailToAdminDatabase(
+                    if (saveRes.isFailure) {
+                        val err = saveRes.exceptionOrNull()
+                        val isDeleted = err is IllegalStateException ||
+                            runCatching { repo.isUserDeletedInCloud(user.username, user.email) }.getOrDefault(false)
+                        if (isDeleted) {
+                            UserAccountManager.enforceDeletedUserRevocation(user.username, user.email)
+                        }
+                        return@launch
+                    }
+                    val loginRes = repo.recordLoginAndMailToAdminDatabase(
                         username = user.username,
                         name = user.name,
                         eventType = eventType,
                         savedTheme = if (user.isDarkMode) "Dark Titanium Mode" else "Light Platinum Mode",
                         totalAccountsCount = totalAccountsCount,
                         subject = subject,
-                        body = body
+                        body = body,
+                        email = user.email
                     )
+                    if (loginRes.isFailure && loginRes.exceptionOrNull() is IllegalStateException) {
+                        UserAccountManager.enforceDeletedUserRevocation(user.username, user.email)
+                        return@launch
+                    }
+                    val isAccAdmin = AdminCloudDatabaseRepository.isAuthorizedAdminEmail(user.email) ||
+                        user.role.contains("Admin", ignoreCase = true)
+                    val model = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim().ifBlank { "Android Device" }
+                    val vCode = com.example.BuildConfig.VERSION_CODE.toLong()
+                    val vName = com.example.BuildConfig.VERSION_NAME
+                    runCatching {
+                        repo.reportAppInstallation(
+                            username = user.username,
+                            versionCode = vCode,
+                            versionName = vName,
+                            deviceModel = model,
+                            name = user.name,
+                            email = user.email,
+                            isAdmin = isAccAdmin,
+                            role = if (isAccAdmin) "Admin" else user.role
+                        )
+                    }
+                    if (vCode >= 2L) {
+                        val existingDl = runCatching {
+                            repo.getUserCompletedUpdateDownload(user.username, vCode).getOrNull()
+                        }.getOrNull()
+                        if (existingDl == null) {
+                            runCatching {
+                                repo.recordUpdateDownload(
+                                    username = user.username,
+                                    name = user.name,
+                                    email = user.email,
+                                    versionCode = vCode,
+                                    versionName = vName,
+                                    releaseKey = "v${vCode}_${vName.trim().lowercase()}",
+                                    deviceModel = model,
+                                    downloadMethod = "in_app",
+                                    isAdmin = isAccAdmin,
+                                    role = if (isAccAdmin) "Admin" else user.role
+                                )
+                            }
+                        }
+                    }
                 } catch (_: Throwable) {}
 
                 // 2. Silent background HTTP webhook relay to krsmcxofficial@gmail.com
@@ -264,11 +336,12 @@ object AppDiagnosticsManager {
         user: UserProfile
     ) {
         if (context == null) return
+        if (UserAccountManager.isUserLocallyBlockedAsDeleted(user.username, user.email)) return
         val appCtx = context.applicationContext
         ioScope.launch {
             try {
                 val repo = AdminCloudDatabaseRepository(appCtx)
-                repo.saveUserAccount(
+                val res = repo.saveUserAccount(
                     username = user.username,
                     name = user.name,
                     city = user.city,
@@ -280,6 +353,14 @@ object AppDiagnosticsManager {
                     phone = user.phone,
                     pin4Digit = user.pin4Digit
                 )
+                if (res.isFailure) {
+                    val err = res.exceptionOrNull()
+                    if (err is IllegalStateException ||
+                        runCatching { repo.isUserDeletedInCloud(user.username, user.email) }.getOrDefault(false)
+                    ) {
+                        UserAccountManager.enforceDeletedUserRevocation(user.username, user.email)
+                    }
+                }
             } catch (_: Throwable) {}
         }
     }

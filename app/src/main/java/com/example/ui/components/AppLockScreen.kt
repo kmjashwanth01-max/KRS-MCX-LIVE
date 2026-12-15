@@ -1,15 +1,19 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Backspace
+import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
@@ -19,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -82,13 +87,14 @@ fun AppLockScreen(
         errorMessage = null
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(TitaniumBackground)
-            .testTag("app_lock_screen"),
-        contentAlignment = Alignment.Center
+    LiquidGlassBackdrop(
+        isDarkMode = true,
+        modifier = modifier.testTag("app_lock_screen")
     ) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -139,14 +145,19 @@ fun AppLockScreen(
             Spacer(modifier = Modifier.height(14.dp))
 
             // User Profile Pill
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = TitaniumCardSurface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, GoldPrimary.copy(alpha = 0.4f)),
-                modifier = Modifier.padding(horizontal = 12.dp)
+            Box(
+                modifier = Modifier
+                    .padding(horizontal = 12.dp)
+                    .liquidGlassSurface(
+                        shape = RoundedCornerShape(22.dp),
+                        isDarkMode = true,
+                        accentTint = GoldPrimary,
+                        elevated = false,
+                        borderWidth = 0.85.dp
+                    )
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
@@ -165,7 +176,7 @@ fun AppLockScreen(
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = user?.name ?: "K.M. Jashwanth",
+                        text = user?.name ?: "Jashwanth",
                         color = Color.White,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold
@@ -192,10 +203,10 @@ fun AppLockScreen(
                         modifier = Modifier
                             .size(18.dp)
                             .clip(CircleShape)
-                            .background(if (isFilled) GoldPrimary else TitaniumCardBg)
+                            .background(if (isFilled) GoldPrimary else Color.White.copy(alpha = 0.10f))
                             .border(
-                                1.5.dp,
-                                if (isFilled) GoldPrimary else TitaniumBorder,
+                                1.2.dp,
+                                if (isFilled) GoldLight else Color.White.copy(alpha = 0.30f),
                                 CircleShape
                             )
                     )
@@ -206,16 +217,16 @@ fun AppLockScreen(
 
             // Biometric Quick Unlock Option (if supported or enabled)
             if (onBiometricClicked != null) {
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = GoldPrimary.copy(alpha = 0.12f),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, GoldPrimary.copy(alpha = 0.6f)),
-                    modifier = Modifier
-                        .clickable { onBiometricClicked() }
-                        .testTag("btn_biometric_unlock")
+                LiquidGlassPill(
+                    selected = true,
+                    onClick = { onBiometricClicked() },
+                    isDarkMode = true,
+                    accentColor = GoldPrimary,
+                    shape = RoundedCornerShape(22.dp),
+                    modifier = Modifier.testTag("btn_biometric_unlock")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
@@ -239,16 +250,16 @@ fun AppLockScreen(
             // Error Message Pill
             AnimatedVisibility(visible = errorMessage != null) {
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = Color(0xFF3E1212),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFF5252))
+                    shape = RoundedCornerShape(10.dp),
+                    color = MarketRed.copy(alpha = 0.16f),
+                    border = androidx.compose.foundation.BorderStroke(0.9.dp, MarketRed.copy(alpha = 0.65f))
                 ) {
                     Text(
                         text = errorMessage ?: "",
                         color = Color(0xFFFF8A80),
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                     )
                 }
             }
@@ -294,13 +305,17 @@ fun AppLockScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.Center
             ) {
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = TitaniumCardSurface,
-                    border = androidx.compose.foundation.BorderStroke(0.5.dp, GoldPrimary.copy(alpha = 0.3f))
+                Box(
+                    modifier = Modifier.liquidGlassSurface(
+                        shape = RoundedCornerShape(22.dp),
+                        isDarkMode = true,
+                        accentTint = GoldPrimary,
+                        elevated = false,
+                        borderWidth = 0.75.dp
+                    )
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
@@ -320,6 +335,7 @@ fun AppLockScreen(
                 }
             }
         }
+        }
     }
 }
 
@@ -328,44 +344,60 @@ private fun KeypadButton(
     label: String,
     onClick: () -> Unit
 ) {
-    Surface(
-        shape = CircleShape,
-        color = TitaniumCardSurface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, TitaniumBorder),
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.90f else 1f,
+        animationSpec = liquidGlassSpring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "keypadScale"
+    )
+
+    Box(
+        contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(68.dp)
-            .clickable { onClick() }
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .liquidGlassSurface(
+                shape = CircleShape,
+                isDarkMode = true,
+                accentTint = if (label == "DEL") GoldPrimary else null,
+                elevated = true,
+                borderWidth = 1.1.dp
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = androidx.compose.material3.ripple(color = GoldPrimary.copy(alpha = 0.28f)),
+                onClick = onClick
+            )
             .testTag("keypad_$label")
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.fillMaxSize()
-        ) {
-            when (label) {
-                "DEL" -> {
-                    Icon(
-                        imageVector = Icons.Default.Backspace,
-                        contentDescription = "Delete",
-                        tint = GoldLight,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-                "C" -> {
-                    Text(
-                        text = "CLR",
-                        color = Color.Gray,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                else -> {
-                    Text(
-                        text = label,
-                        color = Color.White,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+        when (label) {
+            "DEL" -> {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Backspace,
+                    contentDescription = "Delete",
+                    tint = GoldLight,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            "C" -> {
+                Text(
+                    text = "CLR",
+                    color = Color.LightGray,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            else -> {
+                Text(
+                    text = label,
+                    color = Color.White,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }

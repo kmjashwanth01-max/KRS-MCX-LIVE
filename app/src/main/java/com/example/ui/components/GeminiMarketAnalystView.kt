@@ -21,12 +21,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -34,8 +34,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -56,6 +56,8 @@ import com.example.model.MarketPrediction
 import com.example.ui.theme.*
 import com.example.util.BrandSanitizer
 import java.util.Locale
+
+private var lastAutoFeedRefreshMs: Long = 0L
 
 @Composable
 fun JashxAiMarketAnalystView(
@@ -78,38 +80,27 @@ fun JashxAiMarketAnalystView(
     onClearVoiceError: () -> Unit = {},
     onGenerateAnalysis: () -> Unit,
     onRefreshPrediction: () -> Unit = {},
+    onRefreshLiveFeeds: () -> Unit = { JashxKnowledgeDatabase.refreshLiveFeedsAsync(force = true) },
     onAskQuestion: (String) -> Unit,
+    contentPadding: PaddingValues = PaddingValues(12.dp),
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     var customQuery by remember { mutableStateOf("") }
     val locationState by com.example.util.LocationServiceManager.locationState.collectAsState()
     val liveTrendingFeeds by JashxKnowledgeDatabase.liveTrendingFeeds.collectAsState()
+    val liveFeedSyncTime by JashxKnowledgeDatabase.lastFeedSyncTimestamp.collectAsState()
+    val isSyncingGeminiFeeds by JashxKnowledgeDatabase.isSyncingGeminiFeeds.collectAsState()
 
-    // Human Voice Speaking State (Manual-only when clicking "Speak aloud")
+    // Human Voice Speaking State (Manual-only & lazily initialized when clicking "Speak aloud")
     var isSpeakingNow by remember { mutableStateOf(false) }
     var ttsEngine by remember { mutableStateOf<TextToSpeech?>(null) }
 
     DisposableEffect(context) {
-        var instance: TextToSpeech? = null
-        try {
-            instance = TextToSpeech(context.applicationContext) { status ->
-                if (status == TextToSpeech.SUCCESS) {
-                    val res = instance?.setLanguage(Locale("en", "IN"))
-                    if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
-                        instance?.setLanguage(Locale.US)
-                    }
-                    instance?.setSpeechRate(1.0f)
-                    instance?.setPitch(1.0f)
-                }
-            }
-            ttsEngine = instance
-        } catch (_: Throwable) {}
-
         onDispose {
             try {
-                instance?.stop()
-                instance?.shutdown()
+                ttsEngine?.stop()
+                ttsEngine?.shutdown()
             } catch (_: Throwable) {}
         }
     }
@@ -130,9 +121,25 @@ fun JashxAiMarketAnalystView(
     fun speakTextLikeHuman(rawText: String) {
         try {
             val cleanSpeech = JashxKnowledgeDatabase.toNaturalSpeechText(formatCleanDisplay(rawText))
-            if (cleanSpeech.isNotBlank()) {
-                isSpeakingNow = true
-                ttsEngine?.speak(cleanSpeech, TextToSpeech.QUEUE_FLUSH, null, "jashx_human_voice")
+            if (cleanSpeech.isBlank()) return
+            isSpeakingNow = true
+            val existing = ttsEngine
+            if (existing != null) {
+                existing.speak(cleanSpeech, TextToSpeech.QUEUE_FLUSH, null, "jashx_human_voice")
+            } else {
+                var created: TextToSpeech? = null
+                created = TextToSpeech(context.applicationContext) { status ->
+                    if (status == TextToSpeech.SUCCESS) {
+                        val res = created?.setLanguage(Locale("en", "IN"))
+                        if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+                            created?.setLanguage(Locale.US)
+                        }
+                        created?.setSpeechRate(1.0f)
+                        created?.setPitch(1.0f)
+                        created?.speak(cleanSpeech, TextToSpeech.QUEUE_FLUSH, null, "jashx_human_voice")
+                    }
+                }
+                ttsEngine = created
             }
         } catch (_: Throwable) {}
     }
@@ -144,9 +151,13 @@ fun JashxAiMarketAnalystView(
         } catch (_: Throwable) {}
     }
 
-    // Automatically trigger live RSS feeds refresh when opening the JASHX AI tab (never auto-speaks)
+    // Automatically trigger live Gemini web-grounded feeds refresh when opening the JASHX AI tab (throttled across rapid tab switches; never auto-speaks)
     LaunchedEffect(Unit) {
-        JashxKnowledgeDatabase.refreshLiveFeedsAsync(force = false)
+        val now = System.currentTimeMillis()
+        if (liveTrendingFeeds.isEmpty() || (now - lastAutoFeedRefreshMs) >= 45_000L) {
+            lastAutoFeedRefreshMs = now
+            onRefreshLiveFeeds()
+        }
     }
 
     var micPermissionDeniedHint by remember { mutableStateOf(false) }
@@ -182,33 +193,42 @@ fun JashxAiMarketAnalystView(
         }
     }
 
-    val promptSuggestions = listOf(
-        "📰 Latest Live Feeds",
-        "✨ Who created you?",
-        "📍 My Location & Weather",
-        "🏛️ Who is the CM of Tamil Nadu?",
-        "🌤️ What is the weather today?",
-        "🇮🇳 Indian Politics Feed",
-        "🌍 World Politics Feed",
-        "🪙 How many grams in 1 Sovereign?",
-        "🔮 1h Live Bullion Prediction",
-        "🎯 MCX Buy/Sell Targets",
-        "💍 Is today good for 22K jewelry?"
-    )
+    val promptSuggestions = remember {
+        listOf(
+            "📰 Latest Live Feeds",
+            "🤖 Latest AI Apps Feed",
+            "🌐 Global Markets & Gold News",
+            "✨ Who created you?",
+            "📍 My Location & Weather",
+            "🏛️ Who is the CM of Tamil Nadu?",
+            "🌤️ What is the weather today?",
+            "🇮🇳 Indian Politics Feed",
+            "🌍 World Politics Feed",
+            "🪙 How many grams in 1 Sovereign?",
+            "🔮 1h Live Bullion Prediction",
+            "🎯 MCX Buy/Sell Targets",
+            "💍 Is today good for 22K jewelry?"
+        )
+    }
 
-    Column(
+    val listState = rememberLazyListState()
+    LazyColumn(
+        state = listState,
         modifier = modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState()),
+            .fillMaxSize()
+            .testTag("jashx_ai_list"),
+        contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // 0. JASHX AI Hero Brand Showcase Banner
-        Card(
-            shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(containerColor = TitaniumDarkSurface),
-            border = androidx.compose.foundation.BorderStroke(1.5.dp, GoldPrimary),
-            modifier = Modifier.fillMaxWidth().testTag("jashx_ai_hero_banner")
-        ) {
+        item(key = "jashx_hero_banner", contentType = "hero_banner") {
+            LiquidGlassCard(
+                shape = RoundedCornerShape(20.dp),
+                accentTint = GoldPrimary,
+                elevated = true,
+                borderWidth = 1.4.dp,
+                modifier = Modifier.fillMaxWidth().testTag("jashx_ai_hero_banner")
+            ) {
             Column(modifier = Modifier.padding(14.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -255,13 +275,13 @@ fun JashxAiMarketAnalystView(
                             }
                         }
                         Text(
-                            text = "Human-Speaking AI • Live Trending Feeds",
+                            text = "Human-Speaking AI • All-Source Internet & AI Feeds",
                             color = Color.White,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "K.M. Jashwanth is the Founder of JASHX AI",
+                            text = "Jashwanth is the Founder of JASHX AI",
                             color = GoldLight,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold
@@ -270,13 +290,18 @@ fun JashxAiMarketAnalystView(
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(TitaniumCardBg)
+                                .liquidGlassSurface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    isDarkMode = true,
+                                    accentTint = MarketGreen,
+                                    elevated = false,
+                                    borderWidth = 0.75.dp
+                                )
                                 .clickable {
                                     com.example.util.LocationServiceManager.refreshLocation(context)
                                     onAskQuestion("What is my location and weather?")
                                 }
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
                                 .testTag("jashx_live_location_weather_pill")
                         ) {
                             Icon(
@@ -288,6 +313,7 @@ fun JashxAiMarketAnalystView(
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = "${locationState.city}: ${String.format("%.1f", locationState.temperatureC)}°C • ${locationState.weatherCondition}",
+                                style = TabularNumeralStyle,
                                 color = TextWhitePrimary,
                                 fontSize = 9.5.sp,
                                 fontWeight = FontWeight.SemiBold
@@ -298,38 +324,45 @@ fun JashxAiMarketAnalystView(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                // Live Trending Feeds Strip (Bullion • TN Politics • India • World)
+                // Live Trending Feeds Strip (Bullion 1s • TN Politics • Tech • India • World)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
                         Box(
                             modifier = Modifier
                                 .size(7.dp)
                                 .clip(CircleShape)
-                                .background(MarketGreen)
+                                .background(if (isSyncingGeminiFeeds) GoldPrimary else MarketGreen)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "LIVE TRENDING FEEDS (TAP TO ASK JASHX AI)",
+                            text = "ALL-SOURCE LIVE + AI FEEDS (${liveTrendingFeeds.size}) • $liveFeedSyncTime",
                             color = GoldLight,
                             fontSize = 9.5.sp,
-                            fontWeight = FontWeight.ExtraBold
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("jashx_live_feeds_header")
                         )
                     }
                     Text(
-                        text = "↻ Refresh Feeds",
+                        text = if (isSyncingGeminiFeeds) "↻ Syncing..." else "↻ Refresh All Feeds",
                         color = GoldPrimary,
                         fontSize = 9.5.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
                             .clickable {
-                                JashxKnowledgeDatabase.refreshLiveFeedsAsync(force = true)
+                                onRefreshLiveFeeds()
                                 onAskQuestion("Give me the latest live feeds")
                             }
                             .padding(2.dp)
+                            .testTag("jashx_refresh_feeds_btn")
                     )
                 }
 
@@ -339,18 +372,25 @@ fun JashxAiMarketAnalystView(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    items(liveTrendingFeeds) { item ->
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = TitaniumCardBg,
-                            border = androidx.compose.foundation.BorderStroke(0.8.dp, GoldPrimary.copy(alpha = 0.45f)),
+                    items(
+                        items = liveTrendingFeeds,
+                        key = { "${it.category}|${it.title}|${it.source}" }
+                    ) { item ->
+                        Box(
                             modifier = Modifier
-                                .width(235.dp)
+                                .width(245.dp)
+                                .liquidGlassSurface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    isDarkMode = LocalIsDarkTheme.current,
+                                    accentTint = GoldPrimary,
+                                    elevated = false,
+                                    borderWidth = 0.8.dp
+                                )
                                 .clickable {
-                                    onAskQuestion("Tell me about: ${item.title}")
+                                    onAskQuestion("Tell me the latest live update about: ${item.title}")
                                 }
                         ) {
-                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -360,22 +400,37 @@ fun JashxAiMarketAnalystView(
                                         text = item.category,
                                         color = GoldPrimary,
                                         fontSize = 8.5.sp,
-                                        fontWeight = FontWeight.ExtraBold
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
+                                    Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = item.source,
-                                        color = TextDimTertiary,
-                                        fontSize = 8.sp
+                                        text = item.pubDate.ifBlank { item.source },
+                                        color = MarketGreen,
+                                        fontSize = 7.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
                                     text = item.title,
-                                    color = TextWhitePrimary,
+                                    color = if (LocalIsDarkTheme.current) TextWhitePrimary else Color(0xFF0F172A),
                                     fontSize = 10.sp,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                     lineHeight = 13.sp
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = item.source,
+                                    color = TextDimTertiary,
+                                    fontSize = 8.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -383,39 +438,44 @@ fun JashxAiMarketAnalystView(
                 }
             }
         }
+        }
 
         // 0.5 JASHX AI Real-Time Bidirectional Live Voice Console
-        JashxLiveVoiceConsoleCard(
-            liveVoiceState = liveVoiceState,
-            gold999 = gold999,
-            silver1kg = silver1kg,
-            isMarketOpen = isMarketOpen,
-            micPermissionDeniedHint = micPermissionDeniedHint,
-            onToggleLiveVoice = {
-                val active = liveVoiceState.status == LiveVoiceStatus.CONNECTING ||
-                    liveVoiceState.status == LiveVoiceStatus.LISTENING ||
-                    liveVoiceState.status == LiveVoiceStatus.THINKING ||
-                    liveVoiceState.status == LiveVoiceStatus.SPEAKING
-                if (active && liveVoiceState.isVoiceModalOpen) {
-                    onStopLiveVoice()
-                } else {
-                    launchLiveVoiceWithMicCheck()
+        item(key = "jashx_voice_console", contentType = "voice_console") {
+            JashxLiveVoiceConsoleCard(
+                liveVoiceState = liveVoiceState,
+                gold999 = gold999,
+                silver1kg = silver1kg,
+                isMarketOpen = isMarketOpen,
+                micPermissionDeniedHint = micPermissionDeniedHint,
+                onToggleLiveVoice = {
+                    val active = liveVoiceState.status == LiveVoiceStatus.CONNECTING ||
+                        liveVoiceState.status == LiveVoiceStatus.LISTENING ||
+                        liveVoiceState.status == LiveVoiceStatus.THINKING ||
+                        liveVoiceState.status == LiveVoiceStatus.SPEAKING
+                    if (active && liveVoiceState.isVoiceModalOpen) {
+                        onStopLiveVoice()
+                    } else {
+                        launchLiveVoiceWithMicCheck()
+                    }
+                },
+                onSelectVoicePersona = onSelectVoicePersona,
+                onClearVoiceError = {
+                    micPermissionDeniedHint = false
+                    onClearVoiceError()
                 }
-            },
-            onSelectVoicePersona = onSelectVoicePersona,
-            onClearVoiceError = {
-                micPermissionDeniedHint = false
-                onClearVoiceError()
-            }
-        )
+            )
+        }
 
         // 1. Live Market Predictions Card
-        Card(
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = TitaniumDarkSurface),
-            border = androidx.compose.foundation.BorderStroke(1.dp, GoldPrimary.copy(alpha = 0.55f)),
-            modifier = Modifier.fillMaxWidth().testTag("jashx_prediction_card")
-        ) {
+        item(key = "jashx_prediction_card", contentType = "prediction_card") {
+            LiquidGlassCard(
+                shape = RoundedCornerShape(18.dp),
+                accentTint = GoldPrimary,
+                elevated = true,
+                borderWidth = 1.1.dp,
+                modifier = Modifier.fillMaxWidth().testTag("jashx_prediction_card")
+            ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 // Header Row
                 Row(
@@ -450,7 +510,7 @@ fun JashxAiMarketAnalystView(
 
                     IconButton(
                         onClick = onRefreshPrediction,
-                        modifier = Modifier.size(32.dp).testTag("refresh_prediction_btn")
+                        modifier = Modifier.size(48.dp).testTag("refresh_prediction_btn")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
@@ -507,6 +567,7 @@ fun JashxAiMarketAnalystView(
                             )
                             Text(
                                 text = "₹${String.format("%,.0f", pred.currentPrice)}",
+                                style = TabularNumeralStyle,
                                 color = TextWhitePrimary,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold
@@ -521,42 +582,84 @@ fun JashxAiMarketAnalystView(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Card(
-                            shape = RoundedCornerShape(8.dp),
-                            colors = CardDefaults.cardColors(containerColor = TitaniumCardBg),
-                            border = androidx.compose.foundation.BorderStroke(0.5.dp, GoldLight.copy(alpha = 0.4f)),
-                            modifier = Modifier.weight(1f)
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .liquidGlassSurface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    isDarkMode = LocalIsDarkTheme.current,
+                                    accentTint = GoldLight,
+                                    elevated = false,
+                                    borderWidth = 0.75.dp
+                                )
                         ) {
-                            Column(modifier = Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
                                 Text("TARGET 1", color = GoldLight, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                                 Spacer(modifier = Modifier.height(2.dp))
-                                Text("₹${String.format("%,.0f", pred.target1)}", color = TextWhitePrimary, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                                Text(
+                                    text = "₹${String.format("%,.0f", pred.target1)}",
+                                    style = TabularNumeralStyle,
+                                    color = TextWhitePrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
                             }
                         }
 
-                        Card(
-                            shape = RoundedCornerShape(8.dp),
-                            colors = CardDefaults.cardColors(containerColor = TitaniumCardBg),
-                            border = androidx.compose.foundation.BorderStroke(0.5.dp, MarketGreen.copy(alpha = 0.5f)),
-                            modifier = Modifier.weight(1f)
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .liquidGlassSurface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    isDarkMode = LocalIsDarkTheme.current,
+                                    accentTint = MarketGreen,
+                                    elevated = false,
+                                    borderWidth = 0.75.dp
+                                )
                         ) {
-                            Column(modifier = Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
                                 Text("TARGET 2", color = MarketGreen, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                                 Spacer(modifier = Modifier.height(2.dp))
-                                Text("₹${String.format("%,.0f", pred.target2)}", color = TextWhitePrimary, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                                Text(
+                                    text = "₹${String.format("%,.0f", pred.target2)}",
+                                    style = TabularNumeralStyle,
+                                    color = TextWhitePrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
                             }
                         }
 
-                        Card(
-                            shape = RoundedCornerShape(8.dp),
-                            colors = CardDefaults.cardColors(containerColor = TitaniumCardBg),
-                            border = androidx.compose.foundation.BorderStroke(0.5.dp, MarketRed.copy(alpha = 0.5f)),
-                            modifier = Modifier.weight(1f)
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .liquidGlassSurface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    isDarkMode = LocalIsDarkTheme.current,
+                                    accentTint = MarketRed,
+                                    elevated = false,
+                                    borderWidth = 0.75.dp
+                                )
                         ) {
-                            Column(modifier = Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
                                 Text("STOP LOSS", color = MarketRed, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                                 Spacer(modifier = Modifier.height(2.dp))
-                                Text("₹${String.format("%,.0f", pred.stopLoss)}", color = TextWhitePrimary, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                                Text(
+                                    text = "₹${String.format("%,.0f", pred.stopLoss)}",
+                                    style = TabularNumeralStyle,
+                                    color = TextWhitePrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
                             }
                         }
                     }
@@ -564,38 +667,43 @@ fun JashxAiMarketAnalystView(
                     Spacer(modifier = Modifier.height(10.dp))
 
                     // Floor Trader Pivot Levels (P, R1, S1, R2, S2)
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = TitaniumCardSurface,
-                        border = androidx.compose.foundation.BorderStroke(0.5.dp, TitaniumBorder),
-                        modifier = Modifier.fillMaxWidth()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .liquidGlassSurface(
+                                shape = RoundedCornerShape(12.dp),
+                                isDarkMode = LocalIsDarkTheme.current,
+                                accentTint = SilverPrimary,
+                                elevated = false,
+                                borderWidth = 0.75.dp
+                            )
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text("S2", color = MarketRed, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                                Text("₹${String.format("%,.0f", pred.support2)}", color = TextWhitePrimary, fontSize = 10.5.sp)
+                                Text("₹${String.format("%,.0f", pred.support2)}", style = TabularNumeralStyle, color = TextWhitePrimary, fontSize = 10.5.sp)
                             }
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text("S1", color = MarketRed.copy(alpha = 0.8f), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                                Text("₹${String.format("%,.0f", pred.support1)}", color = TextWhitePrimary, fontSize = 10.5.sp)
+                                Text("₹${String.format("%,.0f", pred.support1)}", style = TabularNumeralStyle, color = TextWhitePrimary, fontSize = 10.5.sp)
                             }
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text("PIVOT (P)", color = GoldPrimary, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
-                                Text("₹${String.format("%,.0f", pred.pivotPoint)}", color = GoldLight, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                Text("₹${String.format("%,.0f", pred.pivotPoint)}", style = TabularNumeralStyle, color = GoldLight, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                             }
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text("R1", color = MarketGreen.copy(alpha = 0.8f), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                                Text("₹${String.format("%,.0f", pred.resistance1)}", color = TextWhitePrimary, fontSize = 10.5.sp)
+                                Text("₹${String.format("%,.0f", pred.resistance1)}", style = TabularNumeralStyle, color = TextWhitePrimary, fontSize = 10.5.sp)
                             }
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text("R2", color = MarketGreen, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                                Text("₹${String.format("%,.0f", pred.resistance2)}", color = TextWhitePrimary, fontSize = 10.5.sp)
+                                Text("₹${String.format("%,.0f", pred.resistance2)}", style = TabularNumeralStyle, color = TextWhitePrimary, fontSize = 10.5.sp)
                             }
                         }
                     }
@@ -665,14 +773,15 @@ fun JashxAiMarketAnalystView(
                 }
             }
         }
+        }
 
         // 2. Multi-Turn Conversational Human-Speaking JASHX AI Assistant
-        Card(
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = TitaniumDarkSurface),
-            border = androidx.compose.foundation.BorderStroke(1.dp, TitaniumBorder),
-            modifier = Modifier.fillMaxWidth().testTag("jashx_chat_card")
-        ) {
+        item(key = "jashx_chat_card", contentType = "chat_card") {
+            LiquidGlassCard(
+                shape = RoundedCornerShape(18.dp),
+                elevated = true,
+                modifier = Modifier.fillMaxWidth().testTag("jashx_chat_card")
+            ) {
             Column(modifier = Modifier.padding(14.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -738,8 +847,12 @@ fun JashxAiMarketAnalystView(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(TitaniumCardBg)
+                        .liquidGlassSurface(
+                            shape = RoundedCornerShape(14.dp),
+                            isDarkMode = LocalIsDarkTheme.current,
+                            elevated = false,
+                            borderWidth = 0.75.dp
+                        )
                         .padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -762,11 +875,11 @@ fun JashxAiMarketAnalystView(
                             }
 
                             Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (msg.isFromUser) GoldPrimary else TitaniumCardSurface,
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (msg.isFromUser) GoldPrimary else Color.White.copy(alpha = 0.08f),
                                 border = androidx.compose.foundation.BorderStroke(
-                                    0.5.dp,
-                                    if (msg.isFromUser) GoldLight else TitaniumBorder
+                                    0.7.dp,
+                                    if (msg.isFromUser) GoldLight.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.16f)
                                 ),
                                 modifier = Modifier.widthIn(max = 285.dp)
                             ) {
@@ -825,6 +938,48 @@ fun JashxAiMarketAnalystView(
                             Text("JASHX AI is responding...", color = GoldLight, fontSize = 10.sp)
                         }
                     }
+
+                    if (!errorMessage.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color(0xFFFF5252).copy(alpha = 0.12f),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFF5252).copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("jashx_ai_error_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = errorMessage,
+                                    color = Color(0xFFFF8A80),
+                                    fontSize = 10.5.sp,
+                                    lineHeight = 14.sp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                val lastUserQuestion = chatMessages.lastOrNull { it.isFromUser }?.text
+                                if (!lastUserQuestion.isNullOrBlank()) {
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    TextButton(
+                                        onClick = { onAskQuestion(lastUserQuestion) },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = "Retry",
+                                            color = GoldPrimary,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
@@ -834,21 +989,21 @@ fun JashxAiMarketAnalystView(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    items(promptSuggestions) { suggestion ->
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = TitaniumCardSurface,
-                            border = androidx.compose.foundation.BorderStroke(1.dp, TitaniumBorder),
-                            modifier = Modifier.clickable {
-                                onAskQuestion(suggestion)
-                            }
+                    items(
+                        items = promptSuggestions,
+                        key = { it }
+                    ) { suggestion ->
+                        LiquidGlassPill(
+                            selected = false,
+                            onClick = { onAskQuestion(suggestion) },
+                            shape = RoundedCornerShape(18.dp)
                         ) {
                             Text(
                                 text = suggestion,
                                 color = GoldLight,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Medium,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                             )
                         }
                     }
@@ -860,9 +1015,13 @@ fun JashxAiMarketAnalystView(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(TitaniumCardSurface)
-                        .border(1.dp, TitaniumBorder, RoundedCornerShape(10.dp))
+                        .liquidGlassSurface(
+                            shape = RoundedCornerShape(14.dp),
+                            isDarkMode = LocalIsDarkTheme.current,
+                            accentTint = GoldPrimary,
+                            elevated = false,
+                            borderWidth = 1.dp
+                        )
                         .padding(horizontal = 8.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -942,20 +1101,20 @@ fun JashxAiMarketAnalystView(
                 }
             }
         }
+        }
 
         // 3. Full Commentary & Insights Card
-        AnimatedVisibility(visible = aiAnalysisText.isNotBlank() || errorMessage != null) {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = TitaniumDarkSurface),
-                border = androidx.compose.foundation.BorderStroke(
-                    1.dp,
-                    if (errorMessage != null) Color(0xFFFF5252).copy(alpha = 0.5f) else GoldPrimary.copy(alpha = 0.3f)
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("jashx_response_card")
-            ) {
+        item(key = "jashx_response_card", contentType = "response_card") {
+            AnimatedVisibility(visible = aiAnalysisText.isNotBlank() || errorMessage != null) {
+                LiquidGlassCard(
+                    shape = RoundedCornerShape(18.dp),
+                    accentTint = if (errorMessage != null) MarketRed else GoldPrimary,
+                    elevated = true,
+                    borderWidth = 1.1.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("jashx_response_card")
+                ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -982,7 +1141,7 @@ fun JashxAiMarketAnalystView(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 IconButton(
                                     onClick = { speakTextLikeHuman(aiAnalysisText) },
-                                    modifier = Modifier.size(28.dp)
+                                    modifier = Modifier.size(48.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.VolumeUp,
@@ -997,7 +1156,7 @@ fun JashxAiMarketAnalystView(
                                         clipboard.setPrimaryClip(ClipData.newPlainText("JASHX AI Analysis", aiAnalysisText))
                                         Toast.makeText(context, "Copied analysis to clipboard", Toast.LENGTH_SHORT).show()
                                     },
-                                    modifier = Modifier.size(28.dp)
+                                    modifier = Modifier.size(48.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.ContentCopy,
@@ -1029,6 +1188,7 @@ fun JashxAiMarketAnalystView(
                     }
                 }
             }
+            }
         }
     }
 }
@@ -1049,16 +1209,20 @@ private fun JashxLiveVoiceConsoleCard(
         liveVoiceState.status == LiveVoiceStatus.THINKING ||
         liveVoiceState.status == LiveVoiceStatus.SPEAKING
 
-    val pulseTransition = rememberInfiniteTransition(label = "jashx_voice_pulse")
-    val pulseScale by pulseTransition.animateFloat(
-        initialValue = 1.0f,
-        targetValue = if (liveVoiceState.status == LiveVoiceStatus.SPEAKING) 1.24f else if (isActive) 1.15f else 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 750, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse_scale"
-    )
+    val pulseScaleState = if (isActive) {
+        val pulseTransition = rememberInfiniteTransition(label = "jashx_voice_pulse")
+        pulseTransition.animateFloat(
+            initialValue = 1.0f,
+            targetValue = if (liveVoiceState.status == LiveVoiceStatus.SPEAKING) 1.24f else 1.15f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 750, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "pulse_scale"
+        )
+    } else {
+        null
+    }
 
     val statusColor = when (liveVoiceState.status) {
         LiveVoiceStatus.IDLE -> GoldPrimary
@@ -1078,13 +1242,11 @@ private fun JashxLiveVoiceConsoleCard(
         LiveVoiceStatus.ERROR -> "ATTENTION"
     }
 
-    Card(
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = TitaniumDarkSurface),
-        border = androidx.compose.foundation.BorderStroke(
-            width = if (isActive) 1.6.dp else 1.1.dp,
-            color = if (isActive) statusColor else GoldPrimary.copy(alpha = 0.65f)
-        ),
+    LiquidGlassCard(
+        shape = RoundedCornerShape(20.dp),
+        accentTint = if (isActive) statusColor else GoldPrimary,
+        elevated = true,
+        borderWidth = if (isActive) 1.6.dp else 1.2.dp,
         modifier = Modifier
             .fillMaxWidth()
             .testTag("jashx_live_voice_console")
@@ -1110,7 +1272,11 @@ private fun JashxLiveVoiceConsoleCard(
                         Box(
                             modifier = Modifier
                                 .size(44.dp)
-                                .scale(if (isActive) pulseScale else 1f)
+                                .graphicsLayer {
+                                    val s = pulseScaleState?.value ?: 1f
+                                    scaleX = s
+                                    scaleY = s
+                                }
                                 .clip(CircleShape)
                                 .background(statusColor.copy(alpha = if (isActive) 0.28f else 0.14f))
                         )
@@ -1176,11 +1342,16 @@ private fun JashxLiveVoiceConsoleCard(
             }
 
             // Live 1s Bullion Telemetry Attachment Strip
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = TitaniumCardBg,
-                border = androidx.compose.foundation.BorderStroke(0.6.dp, TitaniumBorder),
-                modifier = Modifier.fillMaxWidth()
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .liquidGlassSurface(
+                        shape = RoundedCornerShape(12.dp),
+                        isDarkMode = LocalIsDarkTheme.current,
+                        accentTint = GoldPrimary,
+                        elevated = false,
+                        borderWidth = 0.75.dp
+                    )
             ) {
                 Row(
                     modifier = Modifier
@@ -1201,6 +1372,7 @@ private fun JashxLiveVoiceConsoleCard(
                         val silverRateText = silver1kg?.ltp?.let { "₹${String.format("%,.0f", it)}" } ?: "Syncing"
                         Text(
                             text = "1s Feed Linked • Gold $goldRateText • Silver $silverRateText",
+                            style = TabularNumeralStyle,
                             color = TextWhitePrimary,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -1226,11 +1398,16 @@ private fun JashxLiveVoiceConsoleCard(
                     liveVoiceState.liveAiTranscript.isNotBlank() ||
                     !liveVoiceState.activeToolCallLabel.isNullOrBlank()
             ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = TitaniumCardBg,
-                    border = androidx.compose.foundation.BorderStroke(0.8.dp, statusColor.copy(alpha = 0.5f)),
-                    modifier = Modifier.fillMaxWidth()
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .liquidGlassSurface(
+                            shape = RoundedCornerShape(14.dp),
+                            isDarkMode = LocalIsDarkTheme.current,
+                            accentTint = statusColor,
+                            elevated = false,
+                            borderWidth = 0.85.dp
+                        )
                 ) {
                     Column(
                         modifier = Modifier.padding(10.dp),

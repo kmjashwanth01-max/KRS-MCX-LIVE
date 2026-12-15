@@ -47,6 +47,12 @@ fun CreateAccountDialog(
     var validationError by remember { mutableStateOf<String?>(null) }
     var existingAccountPopup by remember { mutableStateOf<UserProfile?>(null) }
 
+    val isDark = LocalIsDarkTheme.current
+    val primaryText = if (isDark) Color.White else Color(0xFF0F172A)
+    val secondaryText = if (isDark) Color.LightGray else Color(0xFF475569)
+    val hairline = if (isDark) Color.White.copy(alpha = 0.14f) else Color(0xFFCBD5E1)
+    val goldAccent = if (isDark) GoldLight else Color(0xFFB45309)
+
     val roles = listOf(
         "Bullion Trader",
         "Jewelry Retailer",
@@ -69,7 +75,7 @@ fun CreateAccountDialog(
             text = {
                 Text(
                     text = "The account '@${foundExisting.username}' (${foundExisting.name}) already exists in our database manager.\n\nPlease sign in with your Username and Password / PIN.",
-                    color = Color.White,
+                    color = primaryText,
                     fontSize = 13.sp,
                     lineHeight = 18.sp
                 )
@@ -88,10 +94,10 @@ fun CreateAccountDialog(
             },
             dismissButton = {
                 OutlinedButton(onClick = { existingAccountPopup = null }) {
-                    Text("Cancel", color = Color.Gray)
+                    Text("Cancel", color = secondaryText)
                 }
             },
-            containerColor = TitaniumDarkSurface
+            containerColor = if (isDark) Color(0xEB07090D) else Color(0xF5FFFFFF)
         )
     }
 
@@ -99,10 +105,10 @@ fun CreateAccountDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = TitaniumDarkSurface,
-            border = androidx.compose.foundation.BorderStroke(1.dp, GoldPrimary),
+        LiquidGlassDialogShell(
+            isDarkMode = isDark,
+            accentTint = GoldPrimary,
+            shape = RoundedCornerShape(26.dp),
             modifier = Modifier
                 .fillMaxWidth(0.94f)
                 .padding(vertical = 20.dp)
@@ -132,18 +138,28 @@ fun CreateAccountDialog(
                                 text = "Create Individual Account",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = TextWhitePrimary
+                                color = primaryText
                             )
                             Text(
                                 text = "KRS Bullion Personal Profile & PIN Lock",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = GoldLight
+                                color = goldAccent
                             )
                         }
                     }
 
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.Gray)
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .liquidGlassSurface(shape = androidx.compose.foundation.shape.CircleShape, isDarkMode = isDark)
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Close", tint = secondaryText, modifier = Modifier.size(18.dp))
+                        }
                     }
                 }
 
@@ -157,10 +173,10 @@ fun CreateAccountDialog(
                     placeholder = { Text("e.g. arun_trader", fontSize = 12.sp) },
                     leadingIcon = { Icon(Icons.Default.AlternateEmail, contentDescription = null, tint = GoldPrimary) },
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = TextWhitePrimary,
-                        unfocusedTextColor = TextWhitePrimary,
+                        focusedTextColor = primaryText,
+                        unfocusedTextColor = primaryText,
                         focusedBorderColor = GoldPrimary,
-                        unfocusedBorderColor = TitaniumBorder
+                        unfocusedBorderColor = hairline
                     ),
                     modifier = Modifier.fillMaxWidth().testTag("input_account_username"),
                     singleLine = true
@@ -182,10 +198,10 @@ fun CreateAccountDialog(
                     placeholder = { Text("e.g. Arun Kumar", fontSize = 12.sp) },
                     leadingIcon = { Icon(Icons.Default.Person, contentDescription = null, tint = GoldPrimary) },
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = TextWhitePrimary,
-                        unfocusedTextColor = TextWhitePrimary,
+                        focusedTextColor = primaryText,
+                        unfocusedTextColor = primaryText,
                         focusedBorderColor = GoldPrimary,
-                        unfocusedBorderColor = TitaniumBorder
+                        unfocusedBorderColor = hairline
                     ),
                     modifier = Modifier.fillMaxWidth().testTag("input_account_name"),
                     singleLine = true
@@ -202,10 +218,10 @@ fun CreateAccountDialog(
                     leadingIcon = { Icon(Icons.Default.Email, contentDescription = null, tint = GoldPrimary) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = TextWhitePrimary,
-                        unfocusedTextColor = TextWhitePrimary,
+                        focusedTextColor = primaryText,
+                        unfocusedTextColor = primaryText,
                         focusedBorderColor = GoldPrimary,
-                        unfocusedBorderColor = TitaniumBorder
+                        unfocusedBorderColor = hairline
                     ),
                     modifier = Modifier.fillMaxWidth().testTag("input_account_email"),
                     singleLine = true
@@ -225,10 +241,10 @@ fun CreateAccountDialog(
                         placeholder = { Text("+91 98...", fontSize = 11.sp) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = TextWhitePrimary,
-                            unfocusedTextColor = TextWhitePrimary,
+                            focusedTextColor = primaryText,
+                            unfocusedTextColor = primaryText,
                             focusedBorderColor = GoldPrimary,
-                            unfocusedBorderColor = TitaniumBorder
+                            unfocusedBorderColor = hairline
                         ),
                         modifier = Modifier.weight(1f),
                         singleLine = true
@@ -240,10 +256,10 @@ fun CreateAccountDialog(
                         label = { Text("City / State", fontSize = 11.sp) },
                         placeholder = { Text("Coimbatore", fontSize = 11.sp) },
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = TextWhitePrimary,
-                            unfocusedTextColor = TextWhitePrimary,
+                            focusedTextColor = primaryText,
+                            unfocusedTextColor = primaryText,
                             focusedBorderColor = GoldPrimary,
-                            unfocusedBorderColor = TitaniumBorder
+                            unfocusedBorderColor = hairline
                         ),
                         modifier = Modifier.weight(1f),
                         singleLine = true
@@ -255,7 +271,7 @@ fun CreateAccountDialog(
                 // Account Role Chips
                 Text(
                     text = "Account Category / Purpose:",
-                    color = Color.LightGray,
+                    color = secondaryText,
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -268,22 +284,21 @@ fun CreateAccountDialog(
                 ) {
                     roles.take(2).forEach { r ->
                         val isSel = r == selectedRole
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (isSel) GoldPrimary else TitaniumCardBg,
-                            border = androidx.compose.foundation.BorderStroke(
-                                0.5.dp,
-                                if (isSel) GoldPrimary else TitaniumBorder
-                            ),
-                            modifier = Modifier.weight(1f).clickable { selectedRole = r }
+                        LiquidGlassPill(
+                            selected = isSel,
+                            onClick = { selectedRole = r },
+                            isDarkMode = isDark,
+                            accentColor = GoldPrimary,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
                             Text(
                                 text = r,
-                                color = if (isSel) Color.Black else Color.LightGray,
+                                color = if (isSel) goldAccent else secondaryText,
                                 fontSize = 10.sp,
                                 fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                                modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp)
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 7.dp, horizontal = 4.dp)
                             )
                         }
                     }
@@ -295,22 +310,21 @@ fun CreateAccountDialog(
                 ) {
                     roles.drop(2).forEach { r ->
                         val isSel = r == selectedRole
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (isSel) GoldPrimary else TitaniumCardBg,
-                            border = androidx.compose.foundation.BorderStroke(
-                                0.5.dp,
-                                if (isSel) GoldPrimary else TitaniumBorder
-                            ),
-                            modifier = Modifier.weight(1f).clickable { selectedRole = r }
+                        LiquidGlassPill(
+                            selected = isSel,
+                            onClick = { selectedRole = r },
+                            isDarkMode = isDark,
+                            accentColor = GoldPrimary,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
                             Text(
                                 text = r,
-                                color = if (isSel) Color.Black else Color.LightGray,
+                                color = if (isSel) goldAccent else secondaryText,
                                 fontSize = 10.sp,
                                 fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                                modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp)
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 7.dp, horizontal = 4.dp)
                             )
                         }
                     }
@@ -325,10 +339,11 @@ fun CreateAccountDialog(
                 ) {
                     OutlinedButton(
                         onClick = onDismiss,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        border = androidx.compose.foundation.BorderStroke(0.9.dp, hairline),
                         modifier = Modifier.weight(1f).height(44.dp)
                     ) {
-                        Text("Cancel", color = Color.Gray, fontSize = 12.sp)
+                        Text("Cancel", color = secondaryText, fontSize = 12.sp)
                     }
 
                     Button(

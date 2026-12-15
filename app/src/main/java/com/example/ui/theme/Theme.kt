@@ -16,22 +16,30 @@ private val DarkColorScheme = darkColorScheme(
     secondary = GoldLight,
     onSecondary = TitaniumBlack,
     tertiary = SilverPrimary,
+    onTertiary = TitaniumBlack,
     background = TitaniumBlack,
     surface = TitaniumDarkSurface,
+    surfaceVariant = TitaniumCardElevated,
     onBackground = TextWhitePrimary,
-    onSurface = TextWhitePrimary
+    onSurface = TextWhitePrimary,
+    onSurfaceVariant = TextMutedSecondary,
+    outline = TitaniumBorder
 )
 
 private val LightColorScheme = lightColorScheme(
-    primary = GoldDark,
+    primary = GoldLightMode,
     onPrimary = TextWhitePrimary,
-    secondary = GoldPrimary,
-    onSecondary = TitaniumBlack,
-    tertiary = SilverDark,
+    secondary = GoldDark,
+    onSecondary = TitaniumLightTextPrimary,
+    tertiary = SilverLightMode,
+    onTertiary = TextWhitePrimary,
     background = TitaniumLightBackground,
     surface = TitaniumLightSurface,
+    surfaceVariant = TitaniumLightCard,
     onBackground = TitaniumLightTextPrimary,
-    onSurface = TitaniumLightTextPrimary
+    onSurface = TitaniumLightTextPrimary,
+    onSurfaceVariant = TitaniumLightTextSecondary,
+    outline = TitaniumLightBorder
 )
 
 @Composable
@@ -57,4 +65,3 @@ fun KrsBullionTheme(
 ) {
     MyApplicationTheme(darkTheme = darkTheme, content = content)
 }
-

@@ -31,12 +31,15 @@ fun HistoricalChartSection(
     onSelectRange: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isDark = LocalIsDarkTheme.current
     val ranges = listOf("1D", "1W", "1M", "1Y", "5Y")
 
-    Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = TitaniumDarkSurface),
-        border = androidx.compose.foundation.BorderStroke(1.dp, TitaniumBorder),
+    LiquidGlassCard(
+        shape = RoundedCornerShape(20.dp),
+        isDarkMode = isDark,
+        accentTint = GoldPrimary,
+        elevated = true,
+        borderWidth = 0.9.dp,
         modifier = modifier
             .fillMaxWidth()
             .testTag("historical_chart_card")
@@ -50,25 +53,36 @@ fun HistoricalChartSection(
                 Column {
                     Text(
                         text = "Historical Price Trends",
-                        color = TextWhitePrimary,
+                        color = if (isDark) TextWhitePrimary else TitaniumLightTextPrimary,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
                         text = "Period High: ₹${String.format("%,.0f", periodSummary?.highPrice ?: 146109.0)} | Low: ₹${String.format("%,.0f", periodSummary?.lowPrice ?: 141444.0)}",
-                        color = GoldLight,
+                        color = if (isDark) GoldLight else GoldLightMode,
+                        style = TabularNumeralStyle,
                         fontSize = 10.5.sp
                     )
                 }
 
                 if (periodSummary != null) {
-                    val isPos = periodSummary.change >= 0
-                    Text(
-                        text = "${if (isPos) "+" else ""}${String.format("%.2f", periodSummary.changePercent)}%",
-                        color = if (isPos) MarketGreen else MarketRed,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    val subColor = if (isDark) TextMutedSecondary else TitaniumLightTextSecondary
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = "Open: ₹${String.format(java.util.Locale.US, "%,.0f", periodSummary.startPrice)}",
+                            color = subColor,
+                            style = TabularNumeralStyle,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Close: ₹${String.format(java.util.Locale.US, "%,.0f", periodSummary.endPrice)}",
+                            color = subColor,
+                            style = TabularNumeralStyle,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
             }
 
@@ -79,16 +93,17 @@ fun HistoricalChartSection(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(160.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color(0xFF0C0E14))
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (isDark) Color(0xB8040507) else Color(0xE6F7FAFF))
+                    .border(0.75.dp, liquidGlassBorderBrush(isDarkMode = isDark), RoundedCornerShape(14.dp))
                     .padding(8.dp)
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val w = size.width
                     val h = size.height
 
-                    drawLine(Color(0xFF1E222D), Offset(0f, h * 0.33f), Offset(w, h * 0.33f), strokeWidth = 1f)
-                    drawLine(Color(0xFF1E222D), Offset(0f, h * 0.66f), Offset(w, h * 0.66f), strokeWidth = 1f)
+                    drawLine(if (isDark) Color(0x28FFFFFF) else Color(0x280F172A), Offset(0f, h * 0.33f), Offset(w, h * 0.33f), strokeWidth = 1f)
+                    drawLine(if (isDark) Color(0x28FFFFFF) else Color(0x280F172A), Offset(0f, h * 0.66f), Offset(w, h * 0.66f), strokeWidth = 1f)
 
                     val path = Path()
                     path.moveTo(0f, h * 0.7f)
@@ -112,19 +127,18 @@ fun HistoricalChartSection(
             ) {
                 ranges.forEach { range ->
                     val isSel = selectedRange == range
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (isSel) GoldGlow else Color.Transparent)
-                            .border(1.dp, if (isSel) GoldPrimary else Color.Transparent, RoundedCornerShape(8.dp))
-                            .clickable { onSelectRange(range) }
-                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                    LiquidGlassPill(
+                        selected = isSel,
+                        onClick = { onSelectRange(range) },
+                        isDarkMode = isDark,
+                        shape = RoundedCornerShape(12.dp)
                     ) {
                         Text(
                             text = range,
-                            color = if (isSel) GoldLight else TextDimTertiary,
+                            color = if (isSel) (if (isDark) GoldLight else Color(0xFF1E1B18)) else (if (isDark) TextDimTertiary else TitaniumLightTextSecondary),
                             fontSize = 11.sp,
-                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium
+                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                         )
                     }
                 }

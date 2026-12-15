@@ -169,6 +169,49 @@ service cloud.firestore {
              data.downloadedAt is timestamp;
     }
 
+    function isValidDeletedUser(data) {
+      return data.accountId is string && data.accountId.size() >= 1 && data.accountId.size() <= 128 &&
+             data.username is string && data.username.size() >= 1 && data.username.size() <= 60 &&
+             data.deletedBy is string && data.deletedBy.size() >= 1 && data.deletedBy.size() <= 128 &&
+             (!('reason' in data) || (data.reason is string && data.reason.size() <= 300)) &&
+             data.deletedAt is timestamp;
+    }
+
+    function isDeletedUser(accountId) {
+      return exists(/databases/$(database)/documents/deleted_users/$(accountId));
+    }
+
+    function isBoundedRate(val, maxVal) {
+      return (val is int || val is float) && val >= 0 && val <= maxVal;
+    }
+
+    function isValidLiveRate(data) {
+      return isBoundedRate(data.goldBarRate10g, 5000000) &&
+             isBoundedRate(data.silverBarRate1kg, 10000000) &&
+             isBoundedRate(data.mcxGoldBid, 5000000) &&
+             isBoundedRate(data.mcxGoldAsk, 5000000) &&
+             isBoundedRate(data.mcxGoldLtp, 5000000) &&
+             isBoundedRate(data.mcxGoldHigh, 5000000) &&
+             isBoundedRate(data.mcxGoldLow, 5000000) &&
+             isBoundedRate(data.mcxSilverBid, 10000000) &&
+             isBoundedRate(data.mcxSilverAsk, 10000000) &&
+             isBoundedRate(data.mcxSilverLtp, 10000000) &&
+             isBoundedRate(data.mcxSilverHigh, 10000000) &&
+             isBoundedRate(data.mcxSilverLow, 10000000) &&
+             isBoundedRate(data.spotGoldBid, 200000) &&
+             isBoundedRate(data.spotGoldAsk, 200000) &&
+             isBoundedRate(data.spotSilverBid, 25000) &&
+             isBoundedRate(data.spotSilverAsk, 25000) &&
+             isBoundedRate(data.spotInrBid, 1000) &&
+             isBoundedRate(data.spotInrAsk, 1000) &&
+             data.priceSource is string && data.priceSource.size() >= 1 && data.priceSource.size() <= 100 &&
+             data.statusMode is string && data.statusMode.size() >= 1 && data.statusMode.size() <= 40 &&
+             data.serverTime is string && data.serverTime.size() <= 40 &&
+             data.isBroadcastOpen is bool &&
+             data.isOfflineFeedActive is bool &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     // 0. Trusted Admins Registry Collection (strictly kmjashwanth01@gmail.com, krsmcxofficial@gmail.com, or ks95025@gmail.com)
     match /admins/{adminId} {
       allow get: if isSignedIn() && isValidId(adminId) && (request.auth.uid == adminId || isAdmin());
@@ -192,6 +235,7 @@ service cloud.firestore {
       allow list: if isAdmin();
 
       allow create, update: if isValidId(accountId) &&
+                               (!isDeletedUser(accountId) || isAdmin()) &&
                                incoming().keys().hasAll(['userId', 'fileName', 'userTextFile', 'username', 'name', 'email', 'phone', 'city', 'role', 'pin4Digit', 'isDarkMode', 'isAppLockEnabled', 'isBiometricEnabled', 'createdAt', 'updatedAt']) &&
                                incoming().keys().hasOnly(['userId', 'fileName', 'userTextFile', 'username', 'name', 'email', 'phone', 'city', 'role', 'pin4Digit', 'isDarkMode', 'isAppLockEnabled', 'isBiometricEnabled', 'createdAt', 'updatedAt']) &&
                                isValidUserAccount(incoming());
@@ -208,6 +252,7 @@ service cloud.firestore {
       allow list: if isAdmin();
 
       allow create, update: if isValidId(accountId) &&
+                               (!isDeletedUser(accountId) || isAdmin()) &&
                                incoming().keys().hasAll(['fileName', 'userInfoText', 'fileContentText', 'username', 'name', 'pin4Digit', 'city', 'role', 'email', 'phone', 'themeMode', 'createdAt', 'updatedAt']) &&
                                incoming().keys().hasOnly(['fileName', 'userInfoText', 'fileContentText', 'username', 'name', 'pin4Digit', 'city', 'role', 'email', 'phone', 'themeMode', 'createdAt', 'updatedAt']) &&
                                isValidUserFile(incoming());
@@ -225,7 +270,10 @@ service cloud.firestore {
       allow create: if isValidId(eventId) &&
                        incoming().keys().hasAll(['userId', 'username', 'name', 'eventType', 'savedTheme', 'totalAccountsCount', 'createdAt']) &&
                        incoming().keys().hasOnly(['userId', 'username', 'name', 'eventType', 'savedTheme', 'totalAccountsCount', 'createdAt']) &&
-                       isValidLoginEvent(incoming());
+                       isValidLoginEvent(incoming()) &&
+                       (isAdmin() ||
+                         ((!incoming().userId.matches('^[a-zA-Z0-9_\\-\\.]+$') || !isDeletedUser(incoming().userId.lower())) &&
+                          (!incoming().username.matches('^[a-zA-Z0-9_\\-\\.]+$') || !isDeletedUser(incoming().username.lower()))));
 
       allow update: if false;
       allow delete: if isAdmin() && isValidId(eventId);
@@ -312,6 +360,7 @@ service cloud.firestore {
       allow list: if isAdmin();
 
       allow create, update: if isValidId(installId) &&
+                               (!isDeletedUser(installId) || isAdmin()) &&
                                incoming().keys().hasAll(['username', 'versionCode', 'versionName', 'deviceModel', 'updatedAt']) &&
                                incoming().keys().hasOnly(['username', 'versionCode', 'versionName', 'deviceModel', 'name', 'email', 'isAdmin', 'role', 'updatedAt']) &&
                                isValidAppInstallation(incoming());
@@ -369,6 +418,57 @@ service cloud.firestore {
                                isValidUpdateDownload(incoming());
 
       allow delete: if isAdmin() && isValidId(downloadId);
+    }
+
+    // 9. Public Live Bullion Rate Mirror (/live_rates/current):
+    // - Allows signed-in Android clients to mirror live Vijay/Ravindran rates over HTTPS
+    //   so the standalone iPhone & iPad Safari Liquid Glass Web App can read live rates over HTTPS
+    //   when browser Mixed Content / CORS restricts direct HTTP feed endpoints.
+    match /live_rates/{rateId} {
+      allow get: if rateId == 'current';
+      allow list: if false;
+
+      allow create, update: if isSignedIn() &&
+                               rateId == 'current' &&
+                               incoming().keys().hasAll([
+                                 'goldBarRate10g', 'silverBarRate1kg',
+                                 'mcxGoldBid', 'mcxGoldAsk', 'mcxGoldLtp', 'mcxGoldHigh', 'mcxGoldLow',
+                                 'mcxSilverBid', 'mcxSilverAsk', 'mcxSilverLtp', 'mcxSilverHigh', 'mcxSilverLow',
+                                 'spotGoldBid', 'spotGoldAsk', 'spotSilverBid', 'spotSilverAsk',
+                                 'spotInrBid', 'spotInrAsk',
+                                 'priceSource', 'statusMode', 'serverTime',
+                                 'isBroadcastOpen', 'isOfflineFeedActive', 'updatedAt'
+                               ]) &&
+                               incoming().keys().hasOnly([
+                                 'goldBarRate10g', 'silverBarRate1kg',
+                                 'mcxGoldBid', 'mcxGoldAsk', 'mcxGoldLtp', 'mcxGoldHigh', 'mcxGoldLow',
+                                 'mcxSilverBid', 'mcxSilverAsk', 'mcxSilverLtp', 'mcxSilverHigh', 'mcxSilverLow',
+                                 'spotGoldBid', 'spotGoldAsk', 'spotSilverBid', 'spotSilverAsk',
+                                 'spotInrBid', 'spotInrAsk',
+                                 'priceSource', 'statusMode', 'serverTime',
+                                 'isBroadcastOpen', 'isOfflineFeedActive', 'updatedAt'
+                               ]) &&
+                               isValidLiveRate(incoming());
+
+      allow delete: if isAdmin() && rateId == 'current';
+    }
+
+    // 10. Deleted User Tombstones (/deleted_users/{accountId}):
+    // - Written exclusively by Admin when deleting a user account so deleted devices
+    //   sign out cleanly and cannot recreate user_accounts/user_files/app_installations.
+    // - Individual get is readable by accountId so client devices can check revocation on startup/login.
+    match /deleted_users/{accountId} {
+      allow get: if isValidId(accountId);
+      allow list: if isAdmin();
+
+      allow create, update: if isAdmin() &&
+                               isValidId(accountId) &&
+                               !(accountId.lower() in ['kmjashwanth01', 'krsmcxofficial', 'ks95025']) &&
+                               incoming().keys().hasAll(['accountId', 'username', 'deletedBy', 'deletedAt']) &&
+                               incoming().keys().hasOnly(['accountId', 'username', 'deletedBy', 'reason', 'deletedAt']) &&
+                               isValidDeletedUser(incoming());
+
+      allow delete: if isAdmin() && isValidId(accountId);
     }
   }
 }

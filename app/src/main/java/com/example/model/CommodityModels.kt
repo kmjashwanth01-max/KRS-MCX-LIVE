@@ -50,6 +50,50 @@ enum class MarketRateMode(val title: String, val subtitle: String) {
     HISTORIC_2024("Historic MCX (~75k-90k)", "Pre-2024 Gold 78k • Silver 92k")
 }
 
+enum class MarketStatusMode(val label: String) {
+    LIVE_MARKET("LIVE MARKET"),
+    MARKET_CLOSED("MARKET CLOSED"),
+    DATA_DELAYED("DATA DELAYED")
+}
+
+data class IndicativeInrRates(
+    val xauUsd: Double = 0.0,
+    val xagUsd: Double = 0.0,
+    val usdInr: Double = 0.0,
+    val indicativeGold10gInr: Double = 0.0,
+    val indicativeSilver1kgInr: Double = 0.0,
+    val fetchedAtMillis: Long = 0L,
+    val sourceLabel: String = "",
+    val xauAsk: Double = 0.0,
+    val xagAsk: Double = 0.0,
+    val usdInrAsk: Double = 0.0,
+    val xauPrevClose: Double = 0.0,
+    val xagPrevClose: Double = 0.0,
+    val usdInrPrevClose: Double = 0.0,
+    val xauOpen: Double = 0.0,
+    val xagOpen: Double = 0.0,
+    val usdInrOpen: Double = 0.0,
+    val xauHigh: Double = 0.0,
+    val xauLow: Double = 0.0,
+    val xagHigh: Double = 0.0,
+    val xagLow: Double = 0.0,
+    val spotConsensusCount: Int = 0,
+    val mcxGoldLast: Double = 0.0,
+    val mcxGoldPrevClose: Double = 0.0,
+    val mcxGoldOpen: Double = 0.0,
+    val mcxGoldHigh: Double = 0.0,
+    val mcxGoldLow: Double = 0.0,
+    val mcxSilverLast: Double = 0.0,
+    val mcxSilverPrevClose: Double = 0.0,
+    val mcxSilverOpen: Double = 0.0,
+    val mcxSilverHigh: Double = 0.0,
+    val mcxSilverLow: Double = 0.0
+) {
+    val hasValidGoldRef: Boolean get() = xauUsd > 0.0 && usdInr > 0.0 && indicativeGold10gInr > 0.0
+    val hasValidSilverRef: Boolean get() = xagUsd > 0.0 && usdInr > 0.0 && indicativeSilver1kgInr > 0.0
+    val hasAnyValidRef: Boolean get() = hasValidGoldRef || hasValidSilverRef
+}
+
 enum class AlertCondition(val symbol: String, val label: String) {
     ABOVE("≥", "Crosses Above"),
     BELOW("≤", "Drops Below")
@@ -144,7 +188,7 @@ data class CommodityContract(
         else -> ltp
     }
     val spread: Double get() = (askPrice - bidPrice).coerceAtLeast(0.0)
-    val isPositive: Boolean get() = change >= 0.0
+    val isPositive: Boolean get() = change > 0.0001
 }
 
 enum class MarketTrendBias(val label: String, val signalColorHex: Long) {

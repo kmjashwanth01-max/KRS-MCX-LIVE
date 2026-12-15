@@ -116,11 +116,14 @@ fun AdvancedTechnicalChartView(
     }
 
     val activeCandle = scrubIndex?.let { candles.getOrNull(it) } ?: candles.lastOrNull()
+    val isDark = LocalIsDarkTheme.current
 
-    Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = TitaniumDarkSurface),
-        border = androidx.compose.foundation.BorderStroke(1.dp, GoldPrimary.copy(alpha = 0.5f)),
+    LiquidGlassCard(
+        shape = RoundedCornerShape(20.dp),
+        isDarkMode = isDark,
+        accentTint = GoldPrimary,
+        elevated = true,
+        borderWidth = 0.9.dp,
         modifier = modifier
             .fillMaxWidth()
             .testTag("advanced_technical_chart_card")
@@ -137,14 +140,14 @@ fun AdvancedTechnicalChartView(
                         modifier = Modifier
                             .size(32.dp)
                             .clip(CircleShape)
-                            .background(GoldPrimary.copy(alpha = 0.2f))
-                            .border(1.dp, GoldPrimary, CircleShape),
+                            .background(GoldPrimary.copy(alpha = 0.16f))
+                            .border(0.85.dp, GoldPrimary, CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.CandlestickChart,
                             contentDescription = "Chart",
-                            tint = GoldPrimary,
+                            tint = if (isDark) GoldPrimary else GoldLightMode,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -152,13 +155,13 @@ fun AdvancedTechnicalChartView(
                     Column {
                         Text(
                             text = "Advanced Technical Chart",
-                            color = TextWhitePrimary,
+                            color = if (isDark) TextWhitePrimary else TitaniumLightTextPrimary,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
                             text = "RSI (14) • Bollinger Bands • MACD • Real Candlesticks",
-                            color = GoldLight,
+                            color = if (isDark) GoldLight else GoldLightMode,
                             fontSize = 10.sp
                         )
                     }
@@ -318,9 +321,9 @@ fun AdvancedTechnicalChartView(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(180.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xFF0C0F15))
-                    .border(0.5.dp, TitaniumBorder, RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (isDark) Color(0xB8040507) else Color(0xE6F7FAFF))
+                    .border(0.75.dp, liquidGlassBorderBrush(isDarkMode = isDark), RoundedCornerShape(14.dp))
                     .pointerInput(candles) {
                         detectDragGestures(
                             onDragEnd = { scrubIndex = null },
@@ -535,9 +538,9 @@ fun AdvancedTechnicalChartView(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(50.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xFF0C0F15))
-                        .border(0.5.dp, TitaniumBorder, RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isDark) Color(0xB8040507) else Color(0xE6F7FAFF))
+                        .border(0.75.dp, liquidGlassBorderBrush(isDarkMode = isDark), RoundedCornerShape(10.dp))
                 ) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val w = size.width
@@ -569,38 +572,40 @@ fun AdvancedTechnicalChartView(
             Spacer(modifier = Modifier.height(10.dp))
 
             // Technical Verdict Summary Pill
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = TitaniumCardBg,
-                border = androidx.compose.foundation.BorderStroke(0.5.dp, TitaniumBorder),
-                modifier = Modifier.fillMaxWidth()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .liquidGlassSurface(
+                        shape = RoundedCornerShape(12.dp),
+                        isDarkMode = isDark,
+                        accentTint = MarketGreen,
+                        elevated = false,
+                        borderWidth = 0.8.dp
+                    )
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(MarketGreen)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Technical Verdict: Bullish Momentum",
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(MarketGreen)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Price > 20 SMA",
-                        color = GoldLight,
-                        fontSize = 10.sp
+                        text = "Technical Verdict: Bullish Momentum",
+                        color = if (isDark) TextWhitePrimary else TitaniumLightTextPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
                     )
                 }
+                Text(
+                    text = "Price > 20 SMA",
+                    color = if (isDark) GoldLight else GoldLightMode,
+                    fontSize = 10.sp
+                )
             }
         }
     }

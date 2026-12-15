@@ -42,9 +42,14 @@ fun PriceAlertsDialog(
     onSetAlert: (contractId: String, targetPrice: Double, isAbove: Boolean) -> Unit,
     onRemoveAlert: ((String) -> Unit)? = null
 ) {
+    val isDark = LocalIsDarkTheme.current
+    val primaryText = if (isDark) Color.White else Color(0xFF0F172A)
+    val secondaryText = if (isDark) TextMutedSecondary else Color(0xFF475569)
+    val dimText = if (isDark) TextDimTertiary else Color(0xFF64748B)
+    val goldAccent = if (isDark) GoldLight else Color(0xFFB45309)
+    val hairline = if (isDark) Color.White.copy(alpha = 0.14f) else Color(0xFFCBD5E1)
     val rupeeFormat = remember { DecimalFormat("##,##,##0.00") }
-    
-    // Choose primary contracts (Gold 999 10g, Silver 1kg, MCX Gold, MCX Silver)
+
     val eligibleContracts = remember(contracts) {
         if (contracts.isNotEmpty()) contracts else emptyList()
     }
@@ -53,23 +58,21 @@ fun PriceAlertsDialog(
         mutableStateOf(selectedContractId ?: eligibleContracts.firstOrNull()?.id ?: "gold_999")
     }
 
-    val currentContract = eligibleContracts.firstOrNull { it.id == chosenContractId } 
+    val currentContract = eligibleContracts.firstOrNull { it.id == chosenContractId }
         ?: eligibleContracts.firstOrNull()
 
     var isBuyTarget by remember { mutableStateOf(false) } // False = Sell (Rises above), True = Buy (Drops below)
-    var targetPriceInput by remember(chosenContractId, currentContract?.ltp) {
-        mutableStateOf(String.format("%.0f", currentContract?.ltp ?: 146040.0))
-    }
+    var targetPriceInput by remember { mutableStateOf("") }
     var statusMessage by remember { mutableStateOf<String?>(null) }
 
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = TitaniumDarkSurface,
-            border = androidx.compose.foundation.BorderStroke(1.2.dp, GoldPrimary),
+        LiquidGlassDialogShell(
+            isDarkMode = isDark,
+            accentTint = GoldPrimary,
+            shape = RoundedCornerShape(26.dp),
             modifier = Modifier
                 .fillMaxWidth(0.95f)
                 .fillMaxHeight(0.88f)
@@ -91,10 +94,10 @@ fun PriceAlertsDialog(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = Modifier
-                                .size(36.dp)
+                                .size(38.dp)
                                 .clip(CircleShape)
-                                .background(GoldPrimary.copy(alpha = 0.2f))
-                                .border(1.dp, GoldPrimary, CircleShape),
+                                .background(GoldPrimary.copy(alpha = 0.16f))
+                                .border(0.9.dp, GoldPrimary.copy(alpha = 0.7f), CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
@@ -110,13 +113,13 @@ fun PriceAlertsDialog(
                                 text = "Gold & Silver Price Alerts",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = TextWhitePrimary,
+                                color = primaryText,
                                 fontSize = 16.sp
                             )
                             Text(
                                 text = "Real-time Push Notifications • 1s Live Stream",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = GoldLight,
+                                color = goldAccent,
                                 fontSize = 10.sp
                             )
                         }
@@ -124,13 +127,23 @@ fun PriceAlertsDialog(
 
                     IconButton(
                         onClick = onDismiss,
-                        modifier = Modifier.size(32.dp).testTag("close_alert_dialog_btn")
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("close_alert_dialog_btn")
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Close",
-                            tint = Color.LightGray
-                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .liquidGlassSurface(shape = CircleShape, isDarkMode = isDark)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Close",
+                                tint = secondaryText,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
 
@@ -139,7 +152,7 @@ fun PriceAlertsDialog(
                 // 1. Commodity Selector Chips
                 Text(
                     text = "SELECT COMMODITY CONTRACT:",
-                    color = TextDimTertiary,
+                    color = dimText,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.8.sp
@@ -152,20 +165,17 @@ fun PriceAlertsDialog(
                 ) {
                     items(eligibleContracts) { c ->
                         val isSelected = c.id == chosenContractId
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (isSelected) GoldPrimary else TitaniumCardBg,
-                            border = androidx.compose.foundation.BorderStroke(
-                                1.dp,
-                                if (isSelected) GoldLight else TitaniumBorder
-                            ),
-                            modifier = Modifier
-                                .clickable {
-                                    chosenContractId = c.id
-                                    targetPriceInput = String.format("%.0f", c.ltp)
-                                    statusMessage = null
-                                }
-                                .testTag("select_contract_${c.id}")
+                        LiquidGlassPill(
+                            selected = isSelected,
+                            onClick = {
+                                chosenContractId = c.id
+                                targetPriceInput = ""
+                                statusMessage = null
+                            },
+                            isDarkMode = isDark,
+                            accentColor = GoldPrimary,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.testTag("select_contract_${c.id}")
                         ) {
                             Column(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -173,13 +183,14 @@ fun PriceAlertsDialog(
                             ) {
                                 Text(
                                     text = c.symbol,
-                                    color = if (isSelected) Color.Black else TextWhitePrimary,
+                                    color = if (isSelected) goldAccent else primaryText,
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
                                     text = "₹${rupeeFormat.format(c.ltp)}",
-                                    color = if (isSelected) Color.Black else GoldLight,
+                                    style = TabularNumeralStyle,
+                                    color = if (isSelected) goldAccent else secondaryText,
                                     fontSize = 10.5.sp
                                 )
                             }
@@ -191,47 +202,57 @@ fun PriceAlertsDialog(
 
                 // Current Contract Status Banner
                 if (currentContract != null) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = TitaniumCardSurface,
-                        border = androidx.compose.foundation.BorderStroke(0.5.dp, TitaniumBorder),
-                        modifier = Modifier.fillMaxWidth()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .liquidGlassSurface(
+                                shape = RoundedCornerShape(14.dp),
+                                isDarkMode = isDark,
+                                accentTint = GoldPrimary,
+                                elevated = false,
+                                borderWidth = 0.8.dp
+                            )
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(10.dp),
+                                .padding(12.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column {
                                 Text(
                                     text = currentContract.name,
-                                    color = TextWhitePrimary,
+                                    color = primaryText,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
                                     text = "Current LTP: ₹${rupeeFormat.format(currentContract.ltp)}",
-                                    color = GoldPrimary,
+                                    style = TabularNumeralStyle,
+                                    color = if (isDark) GoldPrimary else goldAccent,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
                             }
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = if (currentContract.change >= 0) MarketGreen.copy(alpha = 0.2f) else MarketRed.copy(alpha = 0.2f),
-                                border = androidx.compose.foundation.BorderStroke(
-                                    0.5.dp,
-                                    if (currentContract.change >= 0) MarketGreen else MarketRed
-                                )
-                            ) {
+                            val openVal = currentContract.open.takeIf { it > 0.0 }
+                                ?: currentContract.previousClose.takeIf { it > 0.0 }
+                                ?: currentContract.ltp
+                            val closeVal = currentContract.previousClose.takeIf { it > 0.0 } ?: openVal
+                            Column(horizontalAlignment = Alignment.End) {
                                 Text(
-                                    text = "${if (currentContract.change >= 0) "+" else ""}${currentContract.changePercent}%",
-                                    color = if (currentContract.change >= 0) MarketGreen else MarketRed,
+                                    text = "Open: ₹${rupeeFormat.format(openVal)}",
+                                    style = TabularNumeralStyle,
+                                    color = secondaryText,
                                     fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Close: ₹${rupeeFormat.format(closeVal)}",
+                                    style = TabularNumeralStyle,
+                                    color = dimText,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             }
                         }
@@ -243,7 +264,7 @@ fun PriceAlertsDialog(
                 // 2. Buy vs Sell Target Mode
                 Text(
                     text = "TARGET TYPE & CONDITION:",
-                    color = TextDimTertiary,
+                    color = dimText,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.8.sp
@@ -255,62 +276,62 @@ fun PriceAlertsDialog(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     // BUY TARGET (Dip buying: drops below)
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (isBuyTarget) MarketGreen.copy(alpha = 0.2f) else TitaniumCardBg,
-                        border = androidx.compose.foundation.BorderStroke(
-                            1.dp,
-                            if (isBuyTarget) MarketGreen else TitaniumBorder
-                        ),
+                    LiquidGlassPill(
+                        selected = isBuyTarget,
+                        onClick = { isBuyTarget = true },
+                        isDarkMode = isDark,
+                        accentColor = MarketGreen,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .clickable { isBuyTarget = true }
                             .testTag("alert_target_buy")
                     ) {
                         Column(
-                            modifier = Modifier.padding(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text(
                                 text = "🛒 BUY TARGET",
-                                color = if (isBuyTarget) MarketGreen else Color.LightGray,
+                                color = if (isBuyTarget) MarketGreen else secondaryText,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
                                 text = "Drops Below (≤ Target)",
-                                color = TextDimTertiary,
+                                color = dimText,
                                 fontSize = 9.5.sp
                             )
                         }
                     }
 
                     // SELL TARGET (Profit booking: rises above)
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (!isBuyTarget) GoldPrimary.copy(alpha = 0.2f) else TitaniumCardBg,
-                        border = androidx.compose.foundation.BorderStroke(
-                            1.dp,
-                            if (!isBuyTarget) GoldPrimary else TitaniumBorder
-                        ),
+                    LiquidGlassPill(
+                        selected = !isBuyTarget,
+                        onClick = { isBuyTarget = false },
+                        isDarkMode = isDark,
+                        accentColor = GoldPrimary,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .clickable { isBuyTarget = false }
                             .testTag("alert_target_sell")
                     ) {
                         Column(
-                            modifier = Modifier.padding(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text(
                                 text = "📈 SELL TARGET",
-                                color = if (!isBuyTarget) GoldPrimary else Color.LightGray,
+                                color = if (!isBuyTarget) goldAccent else secondaryText,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
                                 text = "Rises Above (≥ Target)",
-                                color = TextDimTertiary,
+                                color = dimText,
                                 fontSize = 9.5.sp
                             )
                         }
@@ -332,25 +353,24 @@ fun PriceAlertsDialog(
                     }
                     presets.forEach { pct ->
                         val calcPrice = basePrice * (1.0 + pct / 100.0)
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = TitaniumCardSurface,
-                            border = androidx.compose.foundation.BorderStroke(0.5.dp, GoldLight.copy(alpha = 0.5f)),
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable {
-                                    targetPriceInput = String.format("%.0f", calcPrice)
-                                }
+                        LiquidGlassPill(
+                            selected = false,
+                            onClick = { targetPriceInput = String.format("%.0f", calcPrice) },
+                            isDarkMode = isDark,
+                            accentColor = if (pct > 0) GoldPrimary else MarketGreen,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
                             Text(
                                 text = "${if (pct > 0) "+" else ""}$pct%",
-                                color = if (pct > 0) GoldLight else MarketGreen,
+                                style = TabularNumeralStyle,
+                                color = if (pct > 0) goldAccent else MarketGreen,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 6.dp)
+                                    .padding(vertical = 7.dp)
                             )
                         }
                     }
@@ -358,11 +378,34 @@ fun PriceAlertsDialog(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // 4. Target Trigger Price TextField
+                // 4. Target Trigger Price TextField (starts empty — never auto-filled)
+                val parsedTarget = targetPriceInput.trim().toDoubleOrNull()
+                val hasUserEnteredTarget = targetPriceInput.isNotBlank() && parsedTarget != null && parsedTarget > 0.0
+
                 OutlinedTextField(
                     value = targetPriceInput,
-                    onValueChange = { targetPriceInput = it },
+                    onValueChange = { raw ->
+                        val sanitized = buildString {
+                            var dotSeen = false
+                            for (ch in raw) {
+                                if (ch.isDigit()) {
+                                    append(ch)
+                                } else if (ch == '.' && !dotSeen) {
+                                    dotSeen = true
+                                    append(ch)
+                                }
+                            }
+                        }
+                        targetPriceInput = sanitized
+                    },
                     label = { Text("Target Trigger Price (₹)") },
+                    placeholder = {
+                        Text(
+                            text = "Enter target price",
+                            color = dimText
+                        )
+                    },
+                    singleLine = true,
                     leadingIcon = {
                         Text(
                             text = "₹",
@@ -371,12 +414,12 @@ fun PriceAlertsDialog(
                             fontSize = 16.sp
                         )
                     },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
+                        focusedTextColor = primaryText,
+                        unfocusedTextColor = primaryText,
                         focusedBorderColor = GoldPrimary,
-                        unfocusedBorderColor = TitaniumBorder
+                        unfocusedBorderColor = hairline
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -385,26 +428,30 @@ fun PriceAlertsDialog(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // Activate Button
+                // Activate Button — only enabled once the user enters a valid target price
                 Button(
                     onClick = {
-                        val target = targetPriceInput.toDoubleOrNull()
-                        if (target != null && target > 0) {
+                        val target = targetPriceInput.trim().toDoubleOrNull()
+                        if (target != null && target > 0.0) {
                             val isAbove = !isBuyTarget
                             onSetAlert(chosenContractId, target, isAbove)
+                            targetPriceInput = ""
                             statusMessage = "Alert activated for ${currentContract?.symbol ?: chosenContractId} at ₹${rupeeFormat.format(target)}!"
                         } else {
                             statusMessage = "Please enter a valid numeric target price."
                         }
                     },
+                    enabled = hasUserEnteredTarget,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = GoldPrimary,
-                        contentColor = Color.Black
+                        contentColor = Color.Black,
+                        disabledContainerColor = if (isDark) Color.White.copy(alpha = 0.08f) else Color(0xFFE2E8F0),
+                        disabledContentColor = dimText
                     ),
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(46.dp)
+                        .height(48.dp)
                         .testTag("save_alert_button")
                 ) {
                     Icon(Icons.Default.AddAlert, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -419,7 +466,7 @@ fun PriceAlertsDialog(
                 AnimatedVisibility(visible = statusMessage != null) {
                     Text(
                         text = statusMessage ?: "",
-                        color = GoldLight,
+                        color = goldAccent,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(top = 8.dp)
@@ -436,7 +483,7 @@ fun PriceAlertsDialog(
                 ) {
                     Text(
                         text = "ACTIVE & TRIGGERED ALERTS (${activeAlerts.size})",
-                        color = TextDimTertiary,
+                        color = dimText,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 0.8.sp
@@ -446,15 +493,19 @@ fun PriceAlertsDialog(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 if (activeAlerts.isEmpty()) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = TitaniumCardBg,
-                        border = androidx.compose.foundation.BorderStroke(0.5.dp, TitaniumBorder),
-                        modifier = Modifier.fillMaxWidth()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .liquidGlassSurface(
+                                shape = RoundedCornerShape(14.dp),
+                                isDarkMode = isDark,
+                                elevated = false,
+                                borderWidth = 0.75.dp
+                            )
                     ) {
                         Text(
                             text = "No price alerts currently set. Create a target threshold above to receive instant push notifications.",
-                            color = Color.Gray,
+                            color = dimText,
                             fontSize = 11.sp,
                             modifier = Modifier.padding(14.dp)
                         )
@@ -462,19 +513,22 @@ fun PriceAlertsDialog(
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         activeAlerts.forEach { alert ->
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = TitaniumCardSurface,
-                                border = androidx.compose.foundation.BorderStroke(
-                                    1.dp,
-                                    if (alert.isTriggered) MarketRed.copy(alpha = 0.5f) else GoldPrimary.copy(alpha = 0.4f)
-                                ),
-                                modifier = Modifier.fillMaxWidth().testTag("alert_item_${alert.id}")
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .liquidGlassSurface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        isDarkMode = isDark,
+                                        accentTint = if (alert.isTriggered) MarketRed else GoldPrimary,
+                                        elevated = false,
+                                        borderWidth = 0.85.dp
+                                    )
+                                    .testTag("alert_item_${alert.id}")
                             ) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(10.dp),
+                                        .padding(12.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -482,28 +536,29 @@ fun PriceAlertsDialog(
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text(
                                                 text = if (alert.contractSymbol.isNotBlank()) alert.contractSymbol else alert.contractId.uppercase(),
-                                                color = TextWhitePrimary,
+                                                color = primaryText,
                                                 fontSize = 12.5.sp,
                                                 fontWeight = FontWeight.Bold
                                             )
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Surface(
-                                                shape = RoundedCornerShape(4.dp),
+                                                shape = RoundedCornerShape(6.dp),
                                                 color = if (alert.isBuyTarget) MarketGreen.copy(alpha = 0.2f) else GoldPrimary.copy(alpha = 0.2f)
                                             ) {
                                                 Text(
                                                     text = if (alert.isBuyTarget) "BUY ≤" else "SELL ≥",
-                                                    color = if (alert.isBuyTarget) MarketGreen else GoldLight,
+                                                    color = if (alert.isBuyTarget) MarketGreen else goldAccent,
                                                     fontSize = 9.sp,
                                                     fontWeight = FontWeight.Bold,
-                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                                                 )
                                             }
                                         }
                                         Spacer(modifier = Modifier.height(2.dp))
                                         Text(
                                             text = "Target Price: ₹${rupeeFormat.format(alert.targetPrice)}",
-                                            color = GoldPrimary,
+                                            style = TabularNumeralStyle,
+                                            color = if (isDark) GoldPrimary else goldAccent,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold
                                         )
@@ -518,12 +573,12 @@ fun PriceAlertsDialog(
                                     if (onRemoveAlert != null) {
                                         IconButton(
                                             onClick = { onRemoveAlert(alert.id) },
-                                            modifier = Modifier.size(32.dp).testTag("delete_alert_${alert.id}")
+                                            modifier = Modifier.size(48.dp).testTag("delete_alert_${alert.id}")
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.DeleteOutline,
                                                 contentDescription = "Remove Alert",
-                                                tint = Color.LightGray,
+                                                tint = secondaryText,
                                                 modifier = Modifier.size(18.dp)
                                             )
                                         }

@@ -158,6 +158,59 @@
         "downloadedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of download" }
       },
       "required": ["username", "name", "email", "versionCode", "versionName", "releaseKey", "deviceModel", "downloadMethod", "downloadedAt"]
+    },
+    "LiveRateSnapshot": {
+      "title": "Live Bullion Rate HTTPS Mirror Snapshot",
+      "description": "Mirrored 1-second Vijay Bullion and Ravindran Jewellers live rates for the standalone iPhone and iPad Safari Web App.",
+      "type": "object",
+      "properties": {
+        "goldBarRate10g": { "type": "number", "description": "Physical Gold 999 10g rate in INR" },
+        "silverBarRate1kg": { "type": "number", "description": "Physical Silver 999 1kg rate in INR" },
+        "mcxGoldBid": { "type": "number", "description": "MCX Gold futures bid rate" },
+        "mcxGoldAsk": { "type": "number", "description": "MCX Gold futures ask rate" },
+        "mcxGoldLtp": { "type": "number", "description": "MCX Gold futures LTP" },
+        "mcxGoldHigh": { "type": "number", "description": "MCX Gold intraday high" },
+        "mcxGoldLow": { "type": "number", "description": "MCX Gold intraday low" },
+        "mcxSilverBid": { "type": "number", "description": "MCX Silver futures bid rate" },
+        "mcxSilverAsk": { "type": "number", "description": "MCX Silver futures ask rate" },
+        "mcxSilverLtp": { "type": "number", "description": "MCX Silver futures LTP" },
+        "mcxSilverHigh": { "type": "number", "description": "MCX Silver intraday high" },
+        "mcxSilverLow": { "type": "number", "description": "MCX Silver intraday low" },
+        "spotGoldBid": { "type": "number", "description": "International Spot Gold USD/oz bid" },
+        "spotGoldAsk": { "type": "number", "description": "International Spot Gold USD/oz ask" },
+        "spotSilverBid": { "type": "number", "description": "International Spot Silver USD/oz bid" },
+        "spotSilverAsk": { "type": "number", "description": "International Spot Silver USD/oz ask" },
+        "spotInrBid": { "type": "number", "description": "USD/INR bid rate" },
+        "spotInrAsk": { "type": "number", "description": "USD/INR ask rate" },
+        "priceSource": { "type": "string", "description": "Active feed source name" },
+        "statusMode": { "type": "string", "description": "Market status enum name" },
+        "serverTime": { "type": "string", "description": "Feed server time label" },
+        "isBroadcastOpen": { "type": "boolean", "description": "Whether feed broadcast is active" },
+        "isOfflineFeedActive": { "type": "boolean", "description": "Legacy mirror compatibility flag (always false)" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of latest snapshot" }
+      },
+      "required": [
+        "goldBarRate10g", "silverBarRate1kg",
+        "mcxGoldBid", "mcxGoldAsk", "mcxGoldLtp", "mcxGoldHigh", "mcxGoldLow",
+        "mcxSilverBid", "mcxSilverAsk", "mcxSilverLtp", "mcxSilverHigh", "mcxSilverLow",
+        "spotGoldBid", "spotGoldAsk", "spotSilverBid", "spotSilverAsk",
+        "spotInrBid", "spotInrAsk",
+        "priceSource", "statusMode", "serverTime",
+        "isBroadcastOpen", "isOfflineFeedActive", "updatedAt"
+      ]
+    },
+    "DeletedUser": {
+      "title": "Deleted User Tombstone",
+      "description": "Tombstone record written when an Admin permanently deletes a user account, blocking recreation and signing out active sessions.",
+      "type": "object",
+      "properties": {
+        "accountId": { "type": "string", "description": "Normalized deleted account ID" },
+        "username": { "type": "string", "description": "Normalized deleted username" },
+        "deletedBy": { "type": "string", "description": "Admin UID or email who deleted the account" },
+        "reason": { "type": "string", "description": "Reason for account deletion" },
+        "deletedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of deletion" }
+      },
+      "required": ["accountId", "username", "deletedBy", "deletedAt"]
     }
   },
   "firestore": {
@@ -196,6 +249,14 @@
     "/update_downloads/{downloadId}": {
       "schema": { "$ref": "#/entities/UpdateDownload" },
       "description": "Audit log of users who downloaded an OTA update. Readable/listable/deletable ONLY by the Admin."
+    },
+    "/live_rates/{rateId}": {
+      "schema": { "$ref": "#/entities/LiveRateSnapshot" },
+      "description": "Publicly readable singleton document (/live_rates/current) mirroring live bullion rates over HTTPS for the standalone iPhone/iPad Safari Web App."
+    },
+    "/deleted_users/{accountId}": {
+      "schema": { "$ref": "#/entities/DeletedUser" },
+      "description": "Tombstone records written by Admins when deleting user accounts so deleted users cannot recreate records or reappear."
     }
   }
 }

@@ -28,7 +28,8 @@ data class UserProfile(
     val isAppLockEnabled: Boolean = false,
     val isBiometricEnabled: Boolean = false,
     val isDarkMode: Boolean = true,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val lastOpenedAt: Long = System.currentTimeMillis()
 ) {
     val initials: String
         get() {
@@ -91,6 +92,7 @@ object UserAccountManager {
     private const val KEY_ONBOARDING_DONE = "onboarding_done_flag"
     private const val KEY_MY_CHAT_JSON = "my_isolated_chat_json"
     private const val KEY_EXPLICIT_LOGOUT = "krs_explicit_logged_out"
+    private const val KEY_DELETED_USERNAMES_SET = "deleted_usernames_blocklist"
 
     private var prefs: SharedPreferences? = null
     private var dbPrefs: SharedPreferences? = null
@@ -115,12 +117,178 @@ object UserAccountManager {
     private val _requiresOnboarding = MutableStateFlow(false)
     val requiresOnboarding: StateFlow<Boolean> = _requiresOnboarding.asStateFlow()
 
+    private val _revokedAccountMessage = MutableStateFlow<String?>(null)
+    val revokedAccountMessage: StateFlow<String?> = _revokedAccountMessage.asStateFlow()
+
+    private val inMemoryDeletedHandles = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val _deletedUserHandles = MutableStateFlow<Set<String>>(emptySet())
+    val deletedUserHandles: StateFlow<Set<String>> = _deletedUserHandles.asStateFlow()
+
+    fun clearRevokedAccountMessage() {
+        _revokedAccountMessage.value = null
+    }
+
+    private fun normalizeHandle(raw: String?): String =
+        raw.orEmpty().trim().removePrefix("@").lowercase()
+            .replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+            .trim('_')
+
+    fun getLocallyDeletedHandles(): Set<String> {
+        val fromPrefs = prefs?.getStringSet(KEY_DELETED_USERNAMES_SET, emptySet()).orEmpty()
+        val fromDbPrefs = dbPrefs?.getStringSet(KEY_DELETED_USERNAMES_SET, emptySet()).orEmpty()
+        return (inMemoryDeletedHandles + fromPrefs + fromDbPrefs)
+            .map { normalizeHandle(it) }
+            .filter { it.isNotBlank() }
+            .toSet()
+    }
+
+    fun isProtectedAdminAccount(username: String = "", email: String = ""): Boolean {
+        return AdminCloudDatabaseRepository.isAuthorizedAdminUsernameOrEmail(username, email)
+    }
+
+    fun clearDeletedBlocklistForAdmin(username: String = "", email: String = "") {
+        val toClear = buildSet {
+            addAll(AdminCloudDatabaseRepository.ADMIN_USERNAMES.map { normalizeHandle(it) })
+            if (AdminCloudDatabaseRepository.isAuthorizedAdminEmail(email) ||
+                normalizeHandle(username) in AdminCloudDatabaseRepository.ADMIN_USERNAMES
+            ) {
+                add("jashwanth")
+                add("kmjashwanth01_gmail_com")
+                val normU = normalizeHandle(username)
+                if (normU.isNotBlank()) add(normU)
+            }
+            val cleanEmail = email.trim().lowercase()
+            if (cleanEmail.contains("@") && AdminCloudDatabaseRepository.isAuthorizedAdminEmail(cleanEmail)) {
+                val p = normalizeHandle(cleanEmail.substringBefore("@"))
+                if (p.isNotBlank()) add(p)
+            }
+        }
+        if (toClear.isEmpty()) return
+        inMemoryDeletedHandles.removeAll(toClear)
+        val updated = (getLocallyDeletedHandles() - toClear).toSet()
+        prefs?.edit()?.putStringSet(KEY_DELETED_USERNAMES_SET, updated)?.apply()
+        dbPrefs?.edit()?.putStringSet(KEY_DELETED_USERNAMES_SET, updated)?.apply()
+        _deletedUserHandles.value = updated
+        if (!_revokedAccountMessage.value.isNullOrBlank()) {
+            val msgLower = _revokedAccountMessage.value.orEmpty().lowercase()
+            if (toClear.any { msgLower.contains(it) } || msgLower.contains("kmjashwanth01")) {
+                _revokedAccountMessage.value = null
+            }
+        }
+    }
+
+    fun markUserLocallyDeleted(username: String, email: String = "") {
+        if (isProtectedAdminAccount(username, email)) return
+        val additions = buildList {
+            val u = normalizeHandle(username)
+            if (u.isNotBlank()) add(u)
+            val cleanEmail = email.trim().lowercase()
+            if (cleanEmail.contains("@")) {
+                val p = normalizeHandle(cleanEmail.substringBefore("@"))
+                if (p.isNotBlank()) add(p)
+            }
+        }
+        if (additions.isEmpty()) return
+        inMemoryDeletedHandles.addAll(additions)
+        val merged = (getLocallyDeletedHandles() + additions).toSet()
+        prefs?.edit()?.putStringSet(KEY_DELETED_USERNAMES_SET, merged)?.apply()
+        dbPrefs?.edit()?.putStringSet(KEY_DELETED_USERNAMES_SET, merged)?.apply()
+        _deletedUserHandles.value = merged
+    }
+
+    fun isUserLocallyBlockedAsDeleted(username: String, email: String = ""): Boolean {
+        if (isProtectedAdminAccount(username, email)) return false
+        val blocked = getLocallyDeletedHandles()
+        if (blocked.isEmpty()) return false
+        val u = normalizeHandle(username)
+        if (u.isNotBlank() && u in blocked) return true
+        val cleanEmail = email.trim().lowercase()
+        if (cleanEmail.contains("@")) {
+            val p = normalizeHandle(cleanEmail.substringBefore("@"))
+            if (p.isNotBlank() && p in blocked) return true
+        }
+        return false
+    }
+
+    fun enforceDeletedUserRevocation(
+        username: String,
+        email: String = "",
+        reason: String? = null
+    ) {
+        if (isProtectedAdminAccount(username, email)) {
+            clearDeletedBlocklistForAdmin(username, email)
+            return
+        }
+        val cleanDisplay = username.trim().removePrefix("@").ifBlank {
+            email.trim().substringBefore("@").ifBlank { "user" }
+        }
+        markUserLocallyDeleted(cleanDisplay, email)
+        val cleanNorm = normalizeHandle(cleanDisplay)
+        val ctx = appContext
+        if (ctx != null && cleanNorm.isNotBlank()) {
+            try {
+                val dir = File(ctx.filesDir, USER_TEXT_FILES_DIR)
+                File(dir, "$cleanNorm.txt").takeIf { it.exists() }?.delete()
+                File(dir, "${cleanDisplay.lowercase()}.txt").takeIf { it.exists() }?.delete()
+            } catch (_: Exception) {}
+        }
+        val active = _currentUser.value
+        val activeMatches = active != null && (
+            normalizeHandle(active.username) == cleanNorm ||
+                (email.isNotBlank() && active.email.equals(email.trim(), ignoreCase = true)) ||
+                isUserLocallyBlockedAsDeleted(active.username, active.email)
+            )
+        val remaining = _allAccounts.value.filterNot {
+            normalizeHandle(it.username) == cleanNorm ||
+                isUserLocallyBlockedAsDeleted(it.username, it.email)
+        }
+        _allAccounts.value = remaining
+        saveAllAccountsRegistryToDisk()
+
+        if (active != null && activeMatches) {
+            prefs?.edit()?.remove("${KEY_MY_CHAT_JSON}_${active.id}")?.apply()
+            signOut()
+        }
+        _revokedAccountMessage.value = reason
+            ?: "Account '@$cleanDisplay' was permanently deleted by the administrator and signed out."
+    }
+
+    suspend fun checkAccountDeletedInCloud(
+        context: Context? = appContext,
+        username: String,
+        email: String = ""
+    ): Boolean {
+        if (isProtectedAdminAccount(username, email)) {
+            clearDeletedBlocklistForAdmin(username, email)
+            val ctx = context ?: appContext
+            if (ctx != null && AdminCloudDatabaseRepository.isAuthorizedAdminEmail(email)) {
+                runCatching {
+                    AdminCloudDatabaseRepository(ctx).purgeMistakenAdminTombstones(email, username)
+                }
+            }
+            return false
+        }
+        if (isUserLocallyBlockedAsDeleted(username, email)) {
+            enforceDeletedUserRevocation(username, email)
+            return true
+        }
+        val ctx = context ?: appContext ?: return false
+        val isDeleted = runCatching {
+            AdminCloudDatabaseRepository(ctx).isUserDeletedInCloud(username, email)
+        }.getOrDefault(false)
+        if (isDeleted) {
+            enforceDeletedUserRevocation(username, email)
+            return true
+        }
+        return false
+    }
+
     init {
         // Fallback default for JVM unit tests
         val testUser = UserProfile(
             id = "user_device_owner",
             username = "jashwanth",
-            name = "K.M. Jashwanth",
+            name = "Jashwanth",
             email = "kmjashwanth01@gmail.com",
             phone = "+91 98422 12345",
             city = "Coimbatore, Tamil Nadu",
@@ -136,25 +304,77 @@ object UserAccountManager {
         _isDarkMode.value = true
     }
 
+    private val diskWriteLock = Any()
+
+    @Volatile
+    private var lastAppOpenRecordedMs: Long = 0L
+
+    @Volatile
+    private var userSessionMutatedSinceInit: Boolean = false
+
     fun init(context: Context) {
+        userSessionMutatedSinceInit = false
         val appCtx = context.applicationContext
         appContext = appCtx
-        prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val p = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs = p
         dbPrefs = appCtx.getSharedPreferences(DB_PREFS_NAME, Context.MODE_PRIVATE)
-        loadAccountsAndPreferences()
+        clearDeletedBlocklistForAdmin()
+        _deletedUserHandles.value = getLocallyDeletedHandles()
 
-        val p = prefs
-        if (p != null) {
-            val onboardingDone = p.getBoolean(KEY_ONBOARDING_DONE, false)
-            _requiresOnboarding.value = !onboardingDone || (_currentUser.value == null)
+        // Fast minimal startup read (<1ms, zero File I/O) so first Compose frame never stalls
+        val savedDarkPref = p.getBoolean(KEY_DARK_MODE_PREF, true)
+        _isDarkMode.value = savedDarkPref
+
+        val activeJsonStr = p.getString(KEY_MY_PROFILE_JSON, null)
+        var activeUser: UserProfile? = null
+        if (!activeJsonStr.isNullOrBlank()) {
+            try {
+                activeUser = parseUserJson(JSONObject(activeJsonStr), savedDarkPref)
+            } catch (_: Exception) {}
         }
+        if (activeUser != null && AdminCloudDatabaseRepository.isAuthorizedAdminEmail(activeUser.email)) {
+            clearDeletedBlocklistForAdmin(activeUser.username, activeUser.email)
+        }
+        if (activeUser != null && isUserLocallyBlockedAsDeleted(activeUser.username, activeUser.email)) {
+            activeUser = null
+            p.edit()
+                .remove(KEY_MY_PROFILE_JSON)
+                .putBoolean(KEY_ONBOARDING_DONE, false)
+                .apply()
+        }
+        if (activeUser != null) {
+            _currentUser.value = activeUser
+            _isDarkMode.value = activeUser.isDarkMode
+            _allAccounts.value = _allAccounts.value
+                .filterNot { it.id == "user_device_owner" && !activeUser.id.equals("user_device_owner", ignoreCase = true) }
+                .let { list ->
+                    if (list.none { it.username.equals(activeUser.username, ignoreCase = true) }) {
+                        list + activeUser
+                    } else {
+                        list
+                    }
+                }
+        } else {
+            _currentUser.value = null
+            if (!userSessionMutatedSinceInit) {
+                _allAccounts.value = emptyList()
+            }
+        }
+
+        val onboardingDone = p.getBoolean(KEY_ONBOARDING_DONE, false)
+        _requiresOnboarding.value = !onboardingDone || (_currentUser.value == null)
 
         val user = _currentUser.value
         if (user != null && user.isAppLockEnabled) {
             _isAppLocked.value = true
         }
 
-        syncAllAccountsToCloudNow()
+        // Hydrate full multi-account registry, .txt files, and Cloud Firestore off the Main Thread
+        dbScope.launch {
+            loadAccountsAndPreferences()
+            syncAllAccountsToCloudNow(force = true)
+        }
     }
 
     @Volatile
@@ -181,59 +401,114 @@ object UserAccountManager {
                 val repo = AdminCloudDatabaseRepository(appCtx)
                 repo.bootstrapInitialAnnouncementIfNeeded()
 
-                val accountsToSync = _allAccounts.value.ifEmpty {
-                    listOf(
-                        UserProfile(
-                            id = "jashwanth",
-                            username = "jashwanth",
-                            name = "K.M. Jashwanth",
-                            email = "kmjashwanth01@gmail.com",
-                            phone = "+91 98422 12345",
-                            city = "Coimbatore",
-                            role = "Bullion Administrator",
-                            pin4Digit = "1234",
-                            isAppLockEnabled = false,
-                            isBiometricEnabled = false,
-                            isDarkMode = _isDarkMode.value
-                        )
-                    )
+                val activeUser = _currentUser.value
+                if (activeUser != null) {
+                    val deletedActive = isUserLocallyBlockedAsDeleted(activeUser.username, activeUser.email) ||
+                        runCatching { repo.isUserDeletedInCloud(activeUser.username, activeUser.email) }.getOrDefault(false)
+                    if (deletedActive) {
+                        enforceDeletedUserRevocation(activeUser.username, activeUser.email)
+                    }
                 }
+
+                val candidateAccounts = _allAccounts.value.filterNot {
+                    isUserLocallyBlockedAsDeleted(it.username, it.email)
+                }
+                val accountsToSync = mutableListOf<UserProfile>()
+                for (acc in candidateAccounts) {
+                    val deletedInCloud = runCatching {
+                        repo.isUserDeletedInCloud(acc.username, acc.email)
+                    }.getOrDefault(false)
+                    if (deletedInCloud) {
+                        enforceDeletedUserRevocation(acc.username, acc.email)
+                    } else {
+                        accountsToSync.add(acc)
+                    }
+                }
+                if (accountsToSync.isEmpty()) return@launch
 
                 writeIndividualUserTextFiles(accountsToSync)
 
+                val latestActive = _currentUser.value ?: return@launch
+                val activeNorm = latestActive.username.trim().removePrefix("@").lowercase()
+                var activeAccountSyncBlocked = false
                 for (acc in accountsToSync) {
-                    repo.saveUserAccount(
-                        username = acc.username,
-                        name = acc.name,
-                        city = acc.city,
-                        role = acc.role,
-                        isDarkMode = acc.isDarkMode,
-                        isAppLockEnabled = acc.isAppLockEnabled,
-                        isBiometricEnabled = acc.isBiometricEnabled,
-                        email = acc.email,
-                        phone = acc.phone,
-                        pin4Digit = acc.pin4Digit
-                    )
+                    val accNorm = acc.username.trim().removePrefix("@").lowercase()
+                    val isActiveAcc = accNorm == activeNorm
+                    val missingInCloud = if (isActiveAcc) {
+                        true
+                    } else {
+                        runCatching { repo.getUserAccount(acc.username).getOrNull() == null }.getOrDefault(false)
+                    }
+                    var accSaveFailed = false
+                    if (isActiveAcc || missingInCloud) {
+                        val saveRes = repo.saveUserAccount(
+                            username = acc.username,
+                            name = acc.name,
+                            city = acc.city,
+                            role = acc.role,
+                            isDarkMode = acc.isDarkMode,
+                            isAppLockEnabled = acc.isAppLockEnabled,
+                            isBiometricEnabled = acc.isBiometricEnabled,
+                            email = acc.email,
+                            phone = acc.phone,
+                            pin4Digit = acc.pin4Digit
+                        )
+                        if (saveRes.isFailure) {
+                            accSaveFailed = true
+                            val err = saveRes.exceptionOrNull()
+                            val deletedNow = err is IllegalStateException ||
+                                runCatching { repo.isUserDeletedInCloud(acc.username, acc.email) }.getOrDefault(false)
+                            if (deletedNow) {
+                                enforceDeletedUserRevocation(acc.username, acc.email)
+                            }
+                            if (isActiveAcc) {
+                                activeAccountSyncBlocked = true
+                            }
+                        }
+                    }
+                    if (!accSaveFailed && isActiveAcc) {
+                        val isAccAdmin = AdminCloudDatabaseRepository.isAuthorizedAdminEmail(acc.email) ||
+                            acc.role.contains("Admin", ignoreCase = true)
+                        val model = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim().ifBlank { "Android Device" }
+                        runCatching {
+                            repo.reportAppInstallation(
+                                username = acc.username,
+                                versionCode = com.example.BuildConfig.VERSION_CODE.toLong(),
+                                versionName = com.example.BuildConfig.VERSION_NAME,
+                                deviceModel = model,
+                                name = acc.name,
+                                email = acc.email,
+                                isAdmin = isAccAdmin,
+                                role = if (isAccAdmin) "Admin" else acc.role
+                            )
+                        }
+                    }
                 }
 
-                val activeUser = _currentUser.value
-                if (activeUser != null && !hasLoggedStartupSyncEvent) {
+                if (!activeAccountSyncBlocked &&
+                    !hasLoggedStartupSyncEvent &&
+                    !isUserLocallyBlockedAsDeleted(latestActive.username, latestActive.email)
+                ) {
                     hasLoggedStartupSyncEvent = true
                     val body = AppDiagnosticsManager.generateAccountEventEmailBody(
                         eventType = "DATABASE INITIALIZED & USER TEXT FILES SYNCED",
-                        user = activeUser,
+                        user = latestActive,
                         totalAccountsCount = maxOf(1, _totalAccountsCreatedCount.value),
                         allAccounts = accountsToSync
                     )
-                    repo.recordLoginAndMailToAdminDatabase(
-                        username = activeUser.username,
-                        name = activeUser.name,
+                    val loginRes = repo.recordLoginAndMailToAdminDatabase(
+                        username = latestActive.username,
+                        name = latestActive.name,
                         eventType = "DATABASE INITIALIZED & USER TEXT FILES SYNCED",
-                        savedTheme = if (activeUser.isDarkMode) "Dark Titanium Mode" else "Light Platinum Mode",
+                        savedTheme = if (latestActive.isDarkMode) "Dark Titanium Mode" else "Light Platinum Mode",
                         totalAccountsCount = maxOf(1, _totalAccountsCreatedCount.value),
                         subject = "[KRS Bullion] Cloud Database & User Files Synced • Total Accounts: ${maxOf(1, _totalAccountsCreatedCount.value)}",
-                        body = body
+                        body = body,
+                        email = latestActive.email
                     )
+                    if (loginRes.isFailure && loginRes.exceptionOrNull() is IllegalStateException) {
+                        enforceDeletedUserRevocation(latestActive.username, latestActive.email)
+                    }
                 }
             } catch (_: Throwable) {}
         }
@@ -271,6 +546,9 @@ object UserAccountManager {
         val appLock = map["APP_LOCK_ENABLED"]?.toBooleanStrictOrNull() ?: false
         val biometric = map["BIOMETRIC_ENABLED"]?.toBooleanStrictOrNull() ?: false
 
+        val parsedCreatedAt = map["CREATED_AT_MS"]?.toLongOrNull() ?: 0L
+        val parsedLastOpenedAt = map["LAST_OPENED_AT_MS"]?.toLongOrNull() ?: parsedCreatedAt
+
         return UserProfile(
             id = rawId,
             username = rawUsername,
@@ -282,7 +560,9 @@ object UserAccountManager {
             pin4Digit = rawPin,
             isAppLockEnabled = appLock,
             isBiometricEnabled = biometric,
-            isDarkMode = isDark
+            isDarkMode = isDark,
+            createdAt = parsedCreatedAt,
+            lastOpenedAt = parsedLastOpenedAt
         )
     }
 
@@ -332,10 +612,23 @@ object UserAccountManager {
      * and if found in Cloud Firestore, imports it into the local Synced Database & writes `<username>.txt`.
      */
     suspend fun fetchAndSyncAccountFromCloudIfPresent(username: String): UserProfile? {
+        if (isUserLocallyBlockedAsDeleted(username)) return null
+
+        val ctx = appContext
+        if (ctx != null) {
+            val deletedInCloud = runCatching {
+                AdminCloudDatabaseRepository(ctx).isUserDeletedInCloud(username)
+            }.getOrDefault(false)
+            if (deletedInCloud) {
+                enforceDeletedUserRevocation(username)
+                return null
+            }
+        }
+
         val localMatch = findExistingAccount(username = username)
         if (localMatch != null) return localMatch
 
-        val ctx = appContext ?: return null
+        if (ctx == null) return null
         return try {
             val repo = AdminCloudDatabaseRepository(ctx)
             val cloudAcc = repo.getUserAccount(username).getOrNull()
@@ -381,6 +674,8 @@ object UserAccountManager {
     }
 
     private fun parseUserJson(obj: JSONObject, fallbackDark: Boolean): UserProfile {
+        val created = obj.optLong("createdAt", System.currentTimeMillis())
+        val lastOpened = obj.optLong("lastOpenedAt", created)
         return UserProfile(
             id = obj.optString("id", UUID.randomUUID().toString()),
             username = obj.optString("username", obj.optString("name", "trader")).trim().removePrefix("@"),
@@ -393,7 +688,8 @@ object UserAccountManager {
             isAppLockEnabled = obj.optBoolean("isAppLockEnabled", false),
             isBiometricEnabled = obj.optBoolean("isBiometricEnabled", false),
             isDarkMode = obj.optBoolean("isDarkMode", fallbackDark),
-            createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+            createdAt = created,
+            lastOpenedAt = lastOpened
         )
     }
 
@@ -413,6 +709,7 @@ object UserAccountManager {
             put("isBiometricEnabled", user.isBiometricEnabled)
             put("isDarkMode", user.isDarkMode)
             put("createdAt", user.createdAt)
+            put("lastOpenedAt", user.lastOpenedAt)
         }
     }
 
@@ -467,6 +764,7 @@ object UserAccountManager {
 
         fun addAllToMerged(source: List<UserProfile>) {
             for (acc in source) {
+                if (isUserLocallyBlockedAsDeleted(acc.username, acc.email)) continue
                 val key = acc.username.trim().removePrefix("@").lowercase()
                 if (key.isNotBlank()) {
                     mergedByUsername[key] = acc
@@ -485,25 +783,35 @@ object UserAccountManager {
         // 4. Read from in-memory _allAccounts
         addAllToMerged(_allAccounts.value)
         // 5. Read from active user if present
-        _currentUser.value?.let { addAllToMerged(listOf(it)) }
+        _currentUser.value?.let { active ->
+            if (!isUserLocallyBlockedAsDeleted(active.username, active.email)) {
+                addAllToMerged(listOf(active))
+            } else {
+                _currentUser.value = null
+            }
+        }
 
         val finalAccounts = mergedByUsername.values.toList()
         _allAccounts.value = finalAccounts
-        if (finalAccounts.isNotEmpty()) {
-            writeSyncedDatabaseFile(finalAccounts)
-        }
+        writeSyncedDatabaseFile(finalAccounts)
     }
 
     private fun mergeAccountIntoMemoryAndDisk(account: UserProfile) {
+        if (isUserLocallyBlockedAsDeleted(account.username, account.email)) return
         val mutableAll = _allAccounts.value.toMutableList()
         val cleanUser = account.username.trim().removePrefix("@")
         val idx = mutableAll.indexOfFirst {
             it.id == account.id || it.username.trim().removePrefix("@").equals(cleanUser, ignoreCase = true)
         }
-        if (idx >= 0) {
-            mutableAll[idx] = account
+        val preserved = if (idx >= 0 && account.createdAt <= 0L) {
+            account.copy(createdAt = mutableAll[idx].createdAt)
         } else {
-            mutableAll.add(account)
+            account
+        }
+        if (idx >= 0) {
+            mutableAll[idx] = preserved
+        } else {
+            mutableAll.add(preserved)
         }
         _allAccounts.value = mutableAll
         saveAllAccountsRegistryToDisk()
@@ -512,11 +820,14 @@ object UserAccountManager {
     private fun loadAccountsAndPreferences() {
         val p = prefs ?: return
         val savedDarkPref = p.getBoolean(KEY_DARK_MODE_PREF, true)
-        _isDarkMode.value = savedDarkPref
+        if (!userSessionMutatedSinceInit) {
+            _isDarkMode.value = savedDarkPref
+        }
 
         val mergedByUsername = linkedMapOf<String, UserProfile>()
         fun addList(list: List<UserProfile>) {
             for (acc in list) {
+                if (isUserLocallyBlockedAsDeleted(acc.username, acc.email)) continue
                 val key = acc.username.trim().removePrefix("@").lowercase()
                 if (key.isNotBlank()) {
                     mergedByUsername[key] = acc
@@ -529,23 +840,35 @@ object UserAccountManager {
         addList(parseAccountListFromJsonString(dbPrefs?.getString(KEY_SYNCED_DATABASE_ACCOUNTS_JSON, null), savedDarkPref))
         addList(parseAccountListFromJsonString(p.getString(KEY_ALL_ACCOUNTS_JSON, null), savedDarkPref))
 
-        val activeJsonStr = p.getString(KEY_MY_PROFILE_JSON, null)
-        var activeUser: UserProfile? = null
-        if (!activeJsonStr.isNullOrBlank()) {
-            try {
-                activeUser = parseUserJson(JSONObject(activeJsonStr), savedDarkPref)
-            } catch (_: Exception) {}
-        }
+        // Preserve any accounts created or updated on main thread since init() started (excluding JVM test stub)
+        addList(_allAccounts.value.filterNot { it.id == "user_device_owner" })
+        _currentUser.value?.let { addList(listOf(it)) }
 
-        if (activeUser != null) {
-            _currentUser.value = activeUser
-            _isDarkMode.value = activeUser.isDarkMode
-            val key = activeUser.username.trim().removePrefix("@").lowercase()
-            if (key.isNotBlank()) {
-                mergedByUsername[key] = activeUser
+        if (!userSessionMutatedSinceInit && _currentUser.value == null) {
+            val activeJsonStr = p.getString(KEY_MY_PROFILE_JSON, null)
+            var activeUser: UserProfile? = null
+            if (!activeJsonStr.isNullOrBlank()) {
+                try {
+                    activeUser = parseUserJson(JSONObject(activeJsonStr), savedDarkPref)
+                } catch (_: Exception) {}
             }
-        } else {
-            _currentUser.value = null
+
+            if (activeUser != null && isUserLocallyBlockedAsDeleted(activeUser.username, activeUser.email)) {
+                activeUser = null
+                p.edit()
+                    .remove(KEY_MY_PROFILE_JSON)
+                    .putBoolean(KEY_ONBOARDING_DONE, false)
+                    .apply()
+            }
+
+            if (activeUser != null) {
+                _currentUser.value = activeUser
+                _isDarkMode.value = activeUser.isDarkMode
+                val key = activeUser.username.trim().removePrefix("@").lowercase()
+                if (key.isNotBlank()) {
+                    mergedByUsername[key] = activeUser
+                }
+            }
         }
 
         val loadedList = mergedByUsername.values.toList()
@@ -560,31 +883,41 @@ object UserAccountManager {
 
     private fun saveAllAccountsRegistryToDisk() {
         if (prefs == null && dbPrefs == null && appContext == null) return
-        try {
-            val arr = JSONArray()
-            for (u in _allAccounts.value) {
-                arr.put(toUserJson(u))
+        val accountsSnapshot = _allAccounts.value.toList()
+        val totalCountSnapshot = _totalAccountsCreatedCount.value
+        dbScope.launch {
+            synchronized(diskWriteLock) {
+                try {
+                    val arr = JSONArray()
+                    for (u in accountsSnapshot) {
+                        arr.put(toUserJson(u))
+                    }
+                    val jsonStr = arr.toString()
+
+                    prefs?.edit()
+                        ?.putString(KEY_ALL_ACCOUNTS_JSON, jsonStr)
+                        ?.putInt(KEY_TOTAL_ACCOUNTS_CREATED_COUNT, totalCountSnapshot)
+                        ?.apply()
+
+                    dbPrefs?.edit()
+                        ?.putString(KEY_SYNCED_DATABASE_ACCOUNTS_JSON, jsonStr)
+                        ?.putInt(KEY_TOTAL_ACCOUNTS_CREATED_COUNT, totalCountSnapshot)
+                        ?.apply()
+
+                    writeSyncedDatabaseFile(accountsSnapshot)
+                } catch (_: Exception) {}
             }
-            val jsonStr = arr.toString()
-
-            prefs?.edit()
-                ?.putString(KEY_ALL_ACCOUNTS_JSON, jsonStr)
-                ?.putInt(KEY_TOTAL_ACCOUNTS_CREATED_COUNT, _totalAccountsCreatedCount.value)
-                ?.apply()
-
-            dbPrefs?.edit()
-                ?.putString(KEY_SYNCED_DATABASE_ACCOUNTS_JSON, jsonStr)
-                ?.putInt(KEY_TOTAL_ACCOUNTS_CREATED_COUNT, _totalAccountsCreatedCount.value)
-                ?.apply()
-
-            writeSyncedDatabaseFile(_allAccounts.value)
-        } catch (_: Exception) {}
+        }
     }
 
     private fun persistStateToDisk(activeUser: UserProfile?) {
+        userSessionMutatedSinceInit = true
         _currentUser.value = activeUser
 
         if (activeUser != null) {
+            AppCrashlyticsManager.setUserId(activeUser.username)
+            AppCrashlyticsManager.setCustomKey("user_role", activeUser.role)
+            AppCrashlyticsManager.setCustomKey("user_city", activeUser.city)
             _isDarkMode.value = activeUser.isDarkMode
             val mutableAll = _allAccounts.value.toMutableList()
             val cleanUser = activeUser.username.trim().removePrefix("@")
@@ -675,6 +1008,9 @@ object UserAccountManager {
     ): Pair<UserProfile?, UserProfile?> {
         val cleanUsername = username.trim().removePrefix("@").ifBlank {
             name.trim().lowercase().replace("\\s+".toRegex(), "_").ifBlank { "trader" }
+        }
+        if (isUserLocallyBlockedAsDeleted(cleanUsername, email)) {
+            return Pair(null, null)
         }
         val existing = findExistingAccount(
             username = cleanUsername,
@@ -784,6 +1120,7 @@ object UserAccountManager {
         }
 
         persistStateToDisk(newUser)
+        clearRevokedAccountMessage()
         _requiresOnboarding.value = false
         _isAppLocked.value = false
 
@@ -846,6 +1183,13 @@ object UserAccountManager {
             return Pair(false, "Access Denied: Please enter your username.")
         }
 
+        if (isUserLocallyBlockedAsDeleted(cleanUsername)) {
+            return Pair(
+                false,
+                "Account Removed: '@$cleanUsername' was deleted by the administrator and cannot be accessed."
+            )
+        }
+
         val candidates = (_allAccounts.value + listOfNotNull(_currentUser.value)).distinctBy {
             it.username.trim().removePrefix("@").lowercase()
         }
@@ -868,6 +1212,14 @@ object UserAccountManager {
             )
         }
 
+        if (isUserLocallyBlockedAsDeleted(matchedAccount.username, matchedAccount.email)) {
+            enforceDeletedUserRevocation(matchedAccount.username, matchedAccount.email)
+            return Pair(
+                false,
+                "Account Removed: '@${matchedAccount.username}' was deleted by the administrator and cannot be accessed."
+            )
+        }
+
         // Only enforce PIN if non-blank PIN was explicitly passed (maintains test compatibility while removing mandatory PIN for users)
         if (cleanPin.isNotBlank() && cleanPin != matchedAccount.pin4Digit) {
             AppDiagnosticsManager.logGeneral(
@@ -883,6 +1235,7 @@ object UserAccountManager {
 
         // Credentials verified against synced database -> Grant Access & restore user's saved theme/settings
         clearExplicitLogout()
+        clearRevokedAccountMessage()
         persistStateToDisk(matchedAccount)
         completeOnboarding()
         unlockApp()
@@ -927,13 +1280,27 @@ object UserAccountManager {
         val cleanUsername = cleanEmail.substringBefore("@")
             .ifBlank { cleanName.lowercase().replace("\\s+".toRegex(), "_") }
 
+        val isAdminEmail = AdminCloudDatabaseRepository.isAuthorizedAdminEmail(cleanEmail)
+        if (isAdminEmail) {
+            clearDeletedBlocklistForAdmin(cleanUsername, cleanEmail)
+            appContext?.let { ctx ->
+                dbScope.launch {
+                    runCatching {
+                        AdminCloudDatabaseRepository(ctx).purgeMistakenAdminTombstones(cleanEmail, cleanUsername)
+                    }
+                }
+            }
+        } else if (isUserLocallyBlockedAsDeleted(cleanUsername, cleanEmail)) {
+            enforceDeletedUserRevocation(cleanUsername, cleanEmail)
+            return
+        }
+
         val existing = _allAccounts.value.firstOrNull {
             it.id == uid ||
                 (cleanEmail.isNotBlank() && it.email.equals(cleanEmail, ignoreCase = true)) ||
                 it.username.equals(cleanUsername, ignoreCase = true)
         }
 
-        val isAdminEmail = AdminCloudDatabaseRepository.isAuthorizedAdminEmail(cleanEmail)
         val resolvedRole = if (isAdminEmail) "Bullion Administrator" else (existing?.role ?: "Bullion Trader")
 
         val updatedUser = if (existing != null) {
@@ -978,6 +1345,7 @@ object UserAccountManager {
             _totalAccountsCreatedCount.value = maxOf(_totalAccountsCreatedCount.value, mutableAll.size)
         }
 
+        clearRevokedAccountMessage()
         persistStateToDisk(updatedUser)
         completeOnboarding()
         unlockApp()
@@ -1086,11 +1454,114 @@ object UserAccountManager {
     }
 
     /**
+     * Records that the active user opened the app at this exact date and time.
+     * Updates locally and pushes lively to Cloud Database so user usage reflects the exact last-opened timestamp.
+     */
+    fun recordAppOpen(context: Context? = null) {
+        val now = System.currentTimeMillis()
+        val current = _currentUser.value ?: return
+        if (isUserLocallyBlockedAsDeleted(current.username, current.email)) {
+            enforceDeletedUserRevocation(current.username, current.email)
+            return
+        }
+        if ((now - lastAppOpenRecordedMs) < 10_000L && current.lastOpenedAt > 0L) {
+            return
+        }
+        lastAppOpenRecordedMs = now
+
+        val updated = current.copy(lastOpenedAt = now)
+        _currentUser.value = updated
+        val updatedList = _allAccounts.value.map {
+            if (it.username.trim().removePrefix("@").equals(updated.username.trim().removePrefix("@"), ignoreCase = true)) {
+                it.copy(lastOpenedAt = now)
+            } else {
+                it
+            }
+        }
+        _allAccounts.value = updatedList
+
+        val ctx = context ?: appContext
+        dbScope.launch {
+            saveAllAccountsRegistryToDisk()
+            if (ctx != null) {
+                try {
+                    val repo = AdminCloudDatabaseRepository(ctx)
+                    if (repo.isUserDeletedInCloud(updated.username, updated.email)) {
+                        enforceDeletedUserRevocation(updated.username, updated.email)
+                        return@launch
+                    }
+                    val isAccAdmin = AdminCloudDatabaseRepository.isAuthorizedAdminEmail(updated.email) ||
+                        updated.role.contains("Admin", ignoreCase = true)
+                    val model = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim().ifBlank { "Android Device" }
+                    repo.reportAppInstallation(
+                        username = updated.username,
+                        versionCode = com.example.BuildConfig.VERSION_CODE.toLong(),
+                        versionName = com.example.BuildConfig.VERSION_NAME,
+                        deviceModel = model,
+                        name = updated.name,
+                        email = updated.email,
+                        isAdmin = isAccAdmin,
+                        role = if (isAccAdmin) "Admin" else updated.role
+                    )
+                } catch (_: Throwable) {}
+            }
+        }
+    }
+
+    /**
      * Unlinks the account from the active device session so the user returns to the Sign In screen,
      * while preserving the account in the synced database so they can sign back in with Username & PIN.
      */
     fun deleteAccount(userId: String): Boolean {
         signOut()
+        return true
+    }
+
+    /**
+     * Permanently deletes a user account from disk (.txt file), Synced Database (_allAccounts registry, JSON & prefs),
+     * and records them in the local deleted-user blocklist so they cannot reappear from stale local storage.
+     * If the deleted user is currently active, signs out of the session.
+     */
+    fun deleteUserAccountPermanently(username: String): Boolean {
+        val clean = username.trim().removePrefix("@").lowercase()
+        if (clean.isBlank()) return false
+        val matched = _allAccounts.value.firstOrNull {
+            it.username.trim().removePrefix("@").equals(clean, ignoreCase = true)
+        }
+        if (isProtectedAdminAccount(clean, matched?.email.orEmpty())) {
+            return false
+        }
+        markUserLocallyDeleted(clean, matched?.email.orEmpty())
+        val ctx = appContext
+        if (ctx != null) {
+            try {
+                val dir = File(ctx.filesDir, USER_TEXT_FILES_DIR)
+                val file = File(dir, "$clean.txt")
+                if (file.exists()) {
+                    file.delete()
+                }
+                val normFile = File(dir, "${normalizeHandle(clean)}.txt")
+                if (normFile.exists()) {
+                    normFile.delete()
+                }
+            } catch (_: Exception) {}
+        }
+        val currentAll = _allAccounts.value.toMutableList()
+        currentAll.removeAll {
+            it.username.trim().removePrefix("@").equals(clean, ignoreCase = true) ||
+                normalizeHandle(it.username) == normalizeHandle(clean)
+        }
+        _allAccounts.value = currentAll
+        saveAllAccountsRegistryToDisk()
+
+        val active = _currentUser.value
+        if (active != null && (
+                active.username.trim().removePrefix("@").equals(clean, ignoreCase = true) ||
+                    normalizeHandle(active.username) == normalizeHandle(clean)
+                )
+        ) {
+            signOut()
+        }
         return true
     }
 

@@ -2,49 +2,49 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Sleek Architectural Grey & Luxury Bullion Palette (Requested Grey App Background)
-val TitaniumBlack = Color(0xFF333942)
-val TitaniumBackground = Color(0xFF333942) // Refined Slate Grey App Background
-val TitaniumDarkSurface = Color(0xFF3E4551) // Elevated Grey Surface
-val TitaniumCardSurface = Color(0xFF464E5C) // Grey Card Surface
+// Apple iOS 26 Deep Black & Neutral Optical Liquid Glass Palette
+val TitaniumBlack = Color(0xFF000000)
+val TitaniumBackground = Color(0xFF030406) // Deep Pure Black App Background
+val TitaniumDarkSurface = Color(0xFF0B0D11) // Deep Obsidian Surface
+val TitaniumCardSurface = Color(0x7814161C) // Neutral Translucent Glass Card Fill
 val TitaniumCardBg = TitaniumCardSurface
-val TitaniumCardElevated = Color(0xFF505968)
-val TitaniumBorder = Color(0xFF647084)
+val TitaniumCardElevated = Color(0x961C1F27) // Elevated Neutral Optical Glass
+val TitaniumBorder = Color(0x38FFFFFF) // Thin Luminous Fresnel Rim
 
-// Bullion Metallic Accents & Yellow Highlights
-val GoldPrimary = Color(0xFFFACC15)
-val GoldLight = Color(0xFFFDE047)
+// KRS Bullion Color Identity: Metallic Gold, Cool Metallic Silver & Preserved Header Yellow
+val GoldPrimary = Color(0xFFE8C15A) // Elegant Metallic Gold
+val GoldLight = Color(0xFFF6DB87) // Champagne Metallic Highlight
 val GoldSecondary = GoldLight
-val GoldDark = Color(0xFFEAB308)
-val GoldGlow = Color(0x40FACC15)
+val GoldDark = Color(0xFFC5992E) // Deep Bullion Gold
+val GoldGlow = Color(0x2AE8C15A) // Subtle Natural Gold Reflection
 
-val BullionYellow = Color(0xFFFACC15)
+val BullionYellow = Color(0xFFFACC15) // Preserved Bullion Yellow for Table Headers
 val BullionYellowHeader = Color(0xFFEAB308)
-val BullionYellowGlow = Color(0x45FACC15)
+val BullionYellowGlow = Color(0x33FACC15)
 
-val SilverPrimary = Color(0xFFE2E8F0)
-val SilverLight = Color(0xFFFFFFFF)
-val SilverDark = Color(0xFFCBD5E1)
-val SilverGlow = Color(0x33E2E8F0)
+val SilverPrimary = Color(0xFFDCE4F0) // Cool Metallic Silver
+val SilverLight = Color(0xFFF8FAFC)
+val SilverDark = Color(0xFF9AA7B8)
+val SilverGlow = Color(0x28DCE4F0)
 
-// Indian Financial Market Tickers
-val MarketGreen = Color(0xFF00E676)
-val MarketGreenGlow = Color(0x3300E676)
-val MarketRed = Color(0xFFFF3358)
-val MarketRedGlow = Color(0x33FF3358)
+// Market Movement & Status Indicators
+val MarketGreen = Color(0xFF22E584)
+val MarketGreenGlow = Color(0x2622E584)
+val MarketRed = Color(0xFFFF455F)
+val MarketRedGlow = Color(0x26FF455F)
 
-// Neutral Text & Icons
+// Neutral Text & Icons (Dark Mode)
 val TextWhitePrimary = Color(0xFFF8FAFC)
-val TextMutedSecondary = Color(0xFFE2E8F0)
-val TextDimTertiary = Color(0xFFCBD5E1)
+val TextMutedSecondary = Color(0xFFD5DCE6)
+val TextDimTertiary = Color(0xFF98A3B3)
 
-// Light Grey Theme equivalents
-val TitaniumLightBackground = Color(0xFFD1D5DB) // Clean Grey Background in Light Mode
-val TitaniumLightSurface = Color(0xFFE5E7EB)
-val TitaniumLightCard = Color(0xFFF3F4F6)
-val TitaniumLightBorder = Color(0xFF9CA3AF)
-val TitaniumLightTextPrimary = Color(0xFF111827)
-val TitaniumLightTextSecondary = Color(0xFF374151)
+// Crystal Frost Light Mode Equivalents
+val TitaniumLightBackground = Color(0xFFF1F4F9) // Crisp Apple Crystal Backdrop
+val TitaniumLightSurface = Color(0xFFFAFCFF)
+val TitaniumLightCard = Color(0xCCFFFFFF)
+val TitaniumLightBorder = Color(0x5294A3B8)
+val TitaniumLightTextPrimary = Color(0xFF0B0F17)
+val TitaniumLightTextSecondary = Color(0xFF3E4756)
 
 // High-readability Bullion Accents for Light Mode
 val GoldLightMode = Color(0xFFB45309)

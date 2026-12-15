@@ -27,6 +27,8 @@ object BrandSanitizer {
         Regex("""(?i)\bgoogle\s+play\b""") to "App Services",
         Regex("""(?i)\bgoogle(?:'s|s)?\b""") to "Cloud",
         Regex("""(?i)\balphabet\s+inc\.?""") to "Major Tech Holdings",
+        Regex("""(?i)\bvijay\s+bullion\b""") to "KRS Live Feed",
+        Regex("""(?i)\bvijaybullion(?:\.com)?\b""") to "KRS Live Feed",
         Regex("""(?i)\bJASHX AI\s*\(\s*JASHX AI\s*\)""") to "JASHX AI",
         Regex("""(?i)\bJASHX AI\s+JASHX AI\b""") to "JASHX AI"
     )

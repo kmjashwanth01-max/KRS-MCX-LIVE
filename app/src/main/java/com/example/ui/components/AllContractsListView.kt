@@ -8,12 +8,15 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.CommodityContract
+import com.example.model.PriceTickDirection
 import com.example.ui.theme.*
+import com.example.widget.WidgetPriceTracker
 
 @Composable
 fun AllContractsListView(
@@ -22,10 +25,12 @@ fun AllContractsListView(
     onSelectContract: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = TitaniumDarkSurface),
-        border = androidx.compose.foundation.BorderStroke(1.dp, TitaniumBorder),
+    val isDark = LocalIsDarkTheme.current
+    LiquidGlassCard(
+        shape = RoundedCornerShape(20.dp),
+        isDarkMode = isDark,
+        elevated = true,
+        borderWidth = 0.9.dp,
         modifier = modifier
             .fillMaxWidth()
             .testTag("all_contracts_list_card")
@@ -33,14 +38,15 @@ fun AllContractsListView(
         Column(modifier = Modifier.padding(14.dp)) {
             Text(
                 text = "All MCX Contracts & Derivatives",
-                color = TextWhitePrimary,
+                color = if (isDark) TextWhitePrimary else TitaniumLightTextPrimary,
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.Bold
             )
             Spacer(modifier = Modifier.height(10.dp))
 
-            contracts.filter { !it.id.startsWith("SPOT_") }.forEach { contract ->
+            contracts.filter { !it.id.startsWith("spot_", ignoreCase = true) }.forEach { contract ->
                 val isSelected = contract.id == selectedContractId
+                val isSilver = contract.id.contains("silver", ignoreCase = true)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -49,36 +55,56 @@ fun AllContractsListView(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    val openVal = if (contract.open > 0.0) contract.open else (if (contract.previousClose > 0.0) contract.previousClose else contract.ltp)
+                    val closeVal = if (contract.previousClose > 0.0) contract.previousClose else openVal
+                    val subColor = if (isDark) TextDimTertiary else TitaniumLightTextSecondary
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = contract.symbol,
-                            color = if (isSelected) GoldPrimary else TextWhitePrimary,
+                            color = when {
+                                isSelected -> if (isDark) GoldPrimary else GoldLightMode
+                                isSilver -> if (isDark) SilverPrimary else SilverLightMode
+                                else -> if (isDark) TextWhitePrimary else TitaniumLightTextPrimary
+                            },
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
                             text = "${contract.name} • ${contract.expiry}",
-                            color = TextDimTertiary,
+                            color = subColor,
                             fontSize = 10.sp
+                        )
+                        Text(
+                            text = "Open: ₹${String.format(java.util.Locale.US, "%,.0f", openVal)} • Close: ₹${String.format(java.util.Locale.US, "%,.0f", closeVal)}",
+                            color = subColor,
+                            style = TabularNumeralStyle,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
 
                     Column(horizontalAlignment = Alignment.End) {
+                        val ltpDir = WidgetPriceTracker.resolveDisplayDirection(
+                            tickDir = contract.lastTickDirection,
+                            currentPrice = contract.ltp,
+                            previousClosePrice = contract.previousClose,
+                            openPrice = contract.open
+                        )
+                        val ltpColor = if (ltpDir == PriceTickDirection.DOWN) {
+                            if (isDark) MarketRed else MarketRedDark
+                        } else {
+                            if (isDark) MarketGreen else MarketGreenDark
+                        }
                         Text(
-                            text = "₹${String.format("%,.0f", contract.ltp)}",
-                            color = TextWhitePrimary,
+                            text = "₹${String.format(java.util.Locale.US, "%,.0f", contract.ltp)}",
+                            color = ltpColor,
+                            style = TabularNumeralStyle,
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Bold
                         )
-                        Text(
-                            text = "${if (contract.isPositive) "+" else ""}${String.format("%.2f", contract.changePercent)}%",
-                            color = if (contract.isPositive) MarketGreen else MarketRed,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
                     }
                 }
-                HorizontalDivider(color = TitaniumBorder.copy(alpha = 0.5f))
+                HorizontalDivider(color = if (isDark) Color(0x22FFFFFF) else TitaniumLightBorder.copy(alpha = 0.4f))
             }
         }
     }

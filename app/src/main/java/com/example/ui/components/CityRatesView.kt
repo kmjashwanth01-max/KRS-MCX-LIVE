@@ -31,8 +31,18 @@ fun CityRatesView(
     marketSessionDetail: String = "",
     modifier: Modifier = Modifier
 ) {
+    val isDark = LocalIsDarkTheme.current
     val rupeeFormat = remember { DecimalFormat("##,##,##0") }
     val reopenNote = marketSessionDetail.ifBlank { "Reopens Today at 09:00 AM IST" }
+    val primaryText = if (isDark) Color.White else Color(0xFF0F172A)
+    val secondaryText = if (isDark) TextMutedSecondary else Color(0xFF475569)
+    val dimText = if (isDark) TextDimTertiary else Color(0xFF64748B)
+    val goldAccent = if (isDark) GoldPrimary else Color(0xFFB45309)
+    val silverAccent = if (isDark) SilverPrimary else Color(0xFF334155)
+    val greenAccent = if (isDark) MarketGreen else MarketGreenDark
+    val redAccent = if (isDark) Color(0xFFFF8A80) else Color(0xFFDC2626)
+    val citiesLiveActive = isMarketOpen
+    val headerStatusColor = if (isMarketOpen) greenAccent else redAccent
 
     Column(
         modifier = modifier
@@ -49,7 +59,7 @@ fun CityRatesView(
             Icon(
                 imageVector = Icons.Default.LocationOn,
                 contentDescription = "Cities",
-                tint = if (isMarketOpen) GoldPrimary else Color(0xFFFF8A80),
+                tint = headerStatusColor,
                 modifier = Modifier.size(20.dp)
             )
             Spacer(modifier = Modifier.width(8.dp))
@@ -58,7 +68,7 @@ fun CityRatesView(
                     text = "INDIA MAJOR BULLION MARKETS",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = if (isMarketOpen) GoldPrimary else Color(0xFFFF8A80),
+                    color = headerStatusColor,
                     fontSize = 14.sp
                 )
                 Text(
@@ -68,7 +78,7 @@ fun CityRatesView(
                         "Closed at 12:00 AM IST • $reopenNote"
                     },
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (isMarketOpen) Color.Gray else Color(0xFFFFC5C5),
+                    color = if (isMarketOpen) dimText else redAccent.copy(alpha = 0.85f),
                     fontSize = 11.sp
                 )
             }
@@ -76,20 +86,21 @@ fun CityRatesView(
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        Card(
-            shape = RoundedCornerShape(12.dp),
-            colors = CardDefaults.cardColors(containerColor = TitaniumDarkSurface),
-            border = androidx.compose.foundation.BorderStroke(
-                1.dp,
-                if (isMarketOpen) TitaniumBorder else Color(0xFF991B1B)
-            ),
+        LiquidGlassCard(
+            shape = RoundedCornerShape(20.dp),
+            isDarkMode = isDark,
+            accentTint = if (isMarketOpen) GoldPrimary else MarketRed,
+            elevated = true,
+            borderWidth = 0.9.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
-            if (!isMarketOpen) {
+            if (!citiesLiveActive) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFF2B1010))
+                        .background(
+                            if (isDark) MarketRed.copy(alpha = 0.14f) else Color(0xFFFEE2E2).copy(alpha = 0.72f)
+                        )
                         .padding(horizontal = 14.dp, vertical = 16.dp)
                         .testTag("city_rates_closed_notice"),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -97,74 +108,75 @@ fun CityRatesView(
                 ) {
                     Text(
                         text = "CITY BULLION DESKS CLOSED",
-                        color = Color(0xFFFF8A80),
+                        color = redAccent,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
                     Text(
                         text = "Closed at 12:00 AM IST • City prices hidden until market opens.",
-                        color = Color(0xFFFCA5A5),
+                        color = if (isDark) Color(0xFFFCA5A5) else Color(0xFF991B1B),
                         fontSize = 11.sp
                     )
                     Text(
                         text = reopenNote,
-                        color = GoldLight,
+                        color = if (isDark) GoldLight else goldAccent,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
             } else {
-                Column(modifier = Modifier.padding(10.dp)) {
-                    // Table header
+                Column(modifier = Modifier.padding(12.dp)) {
+                    // Optical Glass Table Header Strip
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(TitaniumCardBg)
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                            .liquidGlassSurface(
+                                shape = RoundedCornerShape(10.dp),
+                                isDarkMode = isDark,
+                                accentTint = SilverPrimary,
+                                elevated = false,
+                                borderWidth = 0.75.dp
+                            )
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             text = "CITY / HUB",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
-                            color = Color.LightGray,
+                            color = secondaryText,
                             modifier = Modifier.weight(1.3f)
                         )
                         Text(
                             text = "24K (10g)",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
-                            color = GoldPrimary,
+                            color = goldAccent,
                             modifier = Modifier.weight(1.2f)
                         )
                         Text(
                             text = "22K (10g)",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White,
+                            color = primaryText,
                             modifier = Modifier.weight(1.2f)
                         )
                         Text(
                             text = "SILVER (1kg)",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
-                            color = SilverPrimary,
+                            color = silverAccent,
                             modifier = Modifier.weight(1.2f)
                         )
                     }
 
-                    HorizontalDivider(
-                        color = TitaniumBorder,
-                        thickness = 0.5.dp,
-                        modifier = Modifier.padding(vertical = 4.dp)
-                    )
+                    Spacer(modifier = Modifier.height(4.dp))
 
                     cityRates.forEachIndexed { index, cityRate ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 7.dp),
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1.3f)) {
@@ -172,40 +184,40 @@ fun CityRatesView(
                                     text = cityRate.city,
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = Color.White,
+                                    color = primaryText,
                                     fontSize = 13.sp
                                 )
                                 Text(
                                     text = cityRate.state,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color.Gray,
+                                    color = dimText,
                                     fontSize = 10.sp
                                 )
                             }
 
                             Text(
                                 text = "₹${rupeeFormat.format(cityRate.gold24k)}",
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = TabularNumeralStyle,
                                 fontWeight = FontWeight.Bold,
-                                color = GoldPrimary,
+                                color = goldAccent,
                                 fontSize = 12.sp,
                                 modifier = Modifier.weight(1.2f)
                             )
 
                             Text(
                                 text = "₹${rupeeFormat.format(cityRate.gold22k)}",
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = TabularNumeralStyle,
                                 fontWeight = FontWeight.Medium,
-                                color = Color.LightGray,
+                                color = secondaryText,
                                 fontSize = 12.sp,
                                 modifier = Modifier.weight(1.2f)
                             )
 
                             Text(
                                 text = "₹${rupeeFormat.format(cityRate.silver1kg)}",
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = TabularNumeralStyle,
                                 fontWeight = FontWeight.Bold,
-                                color = SilverPrimary,
+                                color = silverAccent,
                                 fontSize = 12.sp,
                                 modifier = Modifier.weight(1.2f)
                             )
@@ -213,8 +225,8 @@ fun CityRatesView(
 
                         if (index < cityRates.size - 1) {
                             HorizontalDivider(
-                                color = TitaniumBorder.copy(alpha = 0.5f),
-                                thickness = 0.5.dp
+                                color = if (isDark) Color.White.copy(alpha = 0.08f) else Color(0xFF0F172A).copy(alpha = 0.08f),
+                                thickness = 0.75.dp
                             )
                         }
                     }

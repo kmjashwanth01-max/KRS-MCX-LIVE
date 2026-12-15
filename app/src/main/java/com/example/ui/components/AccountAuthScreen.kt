@@ -1,6 +1,14 @@
 package com.example.ui.components
 
 import android.widget.Toast
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -12,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -22,6 +31,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -34,6 +44,7 @@ import com.example.ui.theme.*
 import com.example.util.BiometricAuthManager
 import com.example.util.UserAccountManager
 import com.example.util.UserProfile
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.launch
 
 /**
@@ -74,7 +85,7 @@ fun AccountAuthScreen(
 
     // Sign In States
     var signInUsername by remember {
-        mutableStateOf(savedUser?.username ?: allSavedAccounts.lastOrNull()?.username ?: "")
+        mutableStateOf(savedUser?.username ?: "")
     }
     var signInPin by remember { mutableStateOf("") }
     var signInShowPin by remember { mutableStateOf(false) }
@@ -97,6 +108,8 @@ fun AccountAuthScreen(
         try { androidx.credentials.CredentialManager.create(context) } catch (_: Throwable) { null }
     }
 
+    val revokedAccountMessage by UserAccountManager.revokedAccountMessage.collectAsState()
+
     LaunchedEffect(Unit) {
         UserAccountManager.syncAllAccountsToCloudNow()
         if (!UserAccountManager.isExplicitlyLoggedOut() && credentialManager != null) {
@@ -104,12 +117,27 @@ fun AccountAuthScreen(
                 context = context,
                 credentialManager = credentialManager,
                 onAuthSuccess = { firebaseUser ->
-                    UserAccountManager.onGoogleSignIn(
-                        uid = firebaseUser.uid,
-                        email = firebaseUser.email,
-                        displayName = firebaseUser.displayName
-                    )
-                    onAuthSuccess()
+                    coroutineScope.launch {
+                        val email = firebaseUser.email.orEmpty()
+                        val handle = email.substringBefore("@").ifBlank { firebaseUser.uid }
+                        val isAdminEmail = com.example.data.repository.AdminCloudDatabaseRepository.isAuthorizedAdminEmail(email)
+                        if (isAdminEmail) {
+                            UserAccountManager.clearDeletedBlocklistForAdmin(handle, email)
+                            runCatching {
+                                com.example.data.repository.AdminCloudDatabaseRepository(context)
+                                    .purgeMistakenAdminTombstones(email, handle)
+                            }
+                        } else if (UserAccountManager.checkAccountDeletedInCloud(context, handle, email)) {
+                            runCatching { com.google.firebase.Firebase.auth.signOut() }
+                            return@launch
+                        }
+                        UserAccountManager.onGoogleSignIn(
+                            uid = firebaseUser.uid,
+                            email = firebaseUser.email,
+                            displayName = firebaseUser.displayName
+                        )
+                        onAuthSuccess()
+                    }
                 },
                 onUnauthenticated = {},
                 scope = coroutineScope
@@ -172,7 +200,7 @@ fun AccountAuthScreen(
                     ),
                     modifier = Modifier.testTag("popup_account_exists_sign_in_btn")
                 ) {
-                    Icon(Icons.Default.Login, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.AutoMirrored.Filled.Login, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Sign In Now", fontWeight = FontWeight.Bold)
                 }
@@ -185,7 +213,7 @@ fun AccountAuthScreen(
                     Text("Cancel", color = Color.LightGray)
                 }
             },
-            containerColor = TitaniumDarkSurface,
+            containerColor = Color(0xEB07090D),
             modifier = Modifier.testTag("account_exists_popup")
         )
     }
@@ -261,16 +289,14 @@ fun AccountAuthScreen(
                     }
                 }
             },
-            containerColor = TitaniumDarkSurface,
+            containerColor = Color(0xEB07090D),
             modifier = Modifier.testTag("access_denied_popup")
         )
     }
 
-    Surface(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("account_auth_screen"),
-        color = TitaniumBackground
+    LiquidGlassBackdrop(
+        isDarkMode = true,
+        modifier = Modifier.testTag("account_auth_screen")
     ) {
         Column(
             modifier = Modifier
@@ -282,7 +308,19 @@ fun AccountAuthScreen(
                 .padding(horizontal = 20.dp, vertical = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = stringResource(id = R.string.all_rights_reserved_jashx_ai),
+                style = MaterialTheme.typography.labelSmall,
+                color = GoldLight,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 0.5.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp)
+                    .testTag("auth_top_all_rights_reserved_jashx_ai")
+            )
 
             // 1. BRAND HEADER: K.R.S. Gold & Silver Logo & JASHX AI Badge
             Row(
@@ -354,10 +392,12 @@ fun AccountAuthScreen(
 
             // Database Verification Security Notice
             Spacer(modifier = Modifier.height(16.dp))
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = TitaniumDarkSurface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MarketGreen.copy(alpha = 0.5f)),
+            LiquidGlassCard(
+                shape = RoundedCornerShape(16.dp),
+                isDarkMode = true,
+                accentTint = MarketGreen,
+                elevated = false,
+                borderWidth = 1.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -388,17 +428,67 @@ fun AccountAuthScreen(
                 }
             }
 
+            // Revoked / Admin-Deleted Account Warning Banner (shown when signed out after permanent deletion)
+            val activeRevokedMessage = revokedAccountMessage
+            if (!activeRevokedMessage.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(12.dp))
+                LiquidGlassCard(
+                    shape = RoundedCornerShape(16.dp),
+                    isDarkMode = true,
+                    accentTint = Color(0xFFFF5252),
+                    elevated = true,
+                    borderWidth = 1.2.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("revoked_account_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Block,
+                            contentDescription = "Account Deleted",
+                            tint = Color(0xFFFF5252),
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Text(
+                            text = activeRevokedMessage,
+                            color = Color(0xFFFF8A80),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            lineHeight = 16.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = { UserAccountManager.clearRevokedAccountMessage() },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Dismiss Revocation Notice",
+                                tint = Color.LightGray,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(18.dp))
 
             // 2. TAB SWITCHER: Create Account vs Sign In
             TabRow(
                 selectedTabIndex = if (isSignInTab) 1 else 0,
-                containerColor = TitaniumDarkSurface,
+                containerColor = Color.Transparent,
                 contentColor = GoldPrimary,
+                divider = {},
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .border(1.dp, TitaniumBorder, RoundedCornerShape(12.dp))
+                    .liquidGlassSurface(shape = RoundedCornerShape(16.dp), isDarkMode = true, borderWidth = 0.9.dp)
             ) {
                 Tab(
                     selected = !isSignInTab,
@@ -422,7 +512,7 @@ fun AccountAuthScreen(
                         isSignInTab = true
                         signInError = null
                         if (signInUsername.isBlank()) {
-                            signInUsername = savedUser?.username ?: allSavedAccounts.lastOrNull()?.username ?: ""
+                            signInUsername = savedUser?.username ?: ""
                         }
                     },
                     text = {
@@ -439,8 +529,28 @@ fun AccountAuthScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // 3. TAB CONTENT
-            if (!isSignInTab) {
+            // 3. TAB CONTENT WITH SMOOTH LIQUID TRANSITION
+            AnimatedContent(
+                targetState = isSignInTab,
+                transitionSpec = {
+                    val forward = targetState && !initialState
+                    (fadeIn(tween(240)) + slideInHorizontally(tween(260)) { fullW -> if (forward) fullW / 6 else -fullW / 6 })
+                        .togetherWith(
+                            fadeOut(tween(170)) + slideOutHorizontally(tween(200)) { fullW -> if (forward) -fullW / 6 else fullW / 6 }
+                        ) using SizeTransform(clip = false)
+                },
+                label = "authTabTransition"
+            ) { showSignIn ->
+            LiquidGlassCard(
+                shape = RoundedCornerShape(20.dp),
+                isDarkMode = true,
+                accentTint = GoldPrimary,
+                elevated = true,
+                borderWidth = 1.1.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+            if (!showSignIn) {
                 // ==================== CREATE ACCOUNT FLOW ====================
                 Column(
                     modifier = Modifier.fillMaxWidth(),
@@ -481,7 +591,7 @@ fun AccountAuthScreen(
                             }
                         },
                         label = { Text("Full Name *") },
-                        placeholder = { Text("e.g. K.M. Jashwanth") },
+                        placeholder = { Text("e.g. Jashwanth") },
                         leadingIcon = { Icon(Icons.Default.Person, contentDescription = null, tint = GoldPrimary) },
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
@@ -630,6 +740,12 @@ fun AccountAuthScreen(
                             }
 
                             coroutineScope.launch {
+                                // 0. Block deleted users from recreating records in app or cloud
+                                if (UserAccountManager.checkAccountDeletedInCloud(context, cleanUser, regEmail)) {
+                                    regValidationError = "Account '@$cleanUser' was permanently deleted by the administrator and cannot recreate an account."
+                                    return@launch
+                                }
+
                                 // Sync account from Cloud Firestore first if present
                                 UserAccountManager.fetchAndSyncAccountFromCloudIfPresent(cleanUser)
 
@@ -657,6 +773,7 @@ fun AccountAuthScreen(
                                     enableLockImmediately = false,
                                     enableBiometric = false
                                 )
+                                UserAccountManager.clearRevokedAccountMessage()
                                 UserAccountManager.completeOnboarding()
                                 UserAccountManager.unlockApp()
                                 Toast.makeText(
@@ -685,17 +802,34 @@ fun AccountAuthScreen(
 
                     com.example.util.GoogleSignInButton(
                         onAuthSuccess = { firebaseUser ->
-                            UserAccountManager.onGoogleSignIn(
-                                uid = firebaseUser.uid,
-                                email = firebaseUser.email,
-                                displayName = firebaseUser.displayName
-                            )
-                            Toast.makeText(
-                                context,
-                                "Welcome, ${firebaseUser.displayName ?: firebaseUser.email ?: "Trader"}!",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                            onAuthSuccess()
+                            coroutineScope.launch {
+                                val email = firebaseUser.email.orEmpty()
+                                val handle = email.substringBefore("@").ifBlank { firebaseUser.uid }
+                                val isAdminEmail = com.example.data.repository.AdminCloudDatabaseRepository.isAuthorizedAdminEmail(email)
+                                if (isAdminEmail) {
+                                    UserAccountManager.clearDeletedBlocklistForAdmin(handle, email)
+                                    runCatching {
+                                        com.example.data.repository.AdminCloudDatabaseRepository(context)
+                                            .purgeMistakenAdminTombstones(email, handle)
+                                    }
+                                } else if (UserAccountManager.checkAccountDeletedInCloud(context, handle, email)) {
+                                    runCatching { com.google.firebase.Firebase.auth.signOut() }
+                                    regValidationError = "This account was permanently deleted by the administrator and cannot recreate an account."
+                                    return@launch
+                                }
+                                UserAccountManager.clearRevokedAccountMessage()
+                                UserAccountManager.onGoogleSignIn(
+                                    uid = firebaseUser.uid,
+                                    email = firebaseUser.email,
+                                    displayName = firebaseUser.displayName
+                                )
+                                Toast.makeText(
+                                    context,
+                                    "Welcome, ${firebaseUser.displayName ?: firebaseUser.email ?: "Trader"}!",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                onAuthSuccess()
+                            }
                         },
                         onAuthError = { err ->
                             regValidationError = err
@@ -745,62 +879,6 @@ fun AccountAuthScreen(
                         fontSize = 12.sp,
                         textAlign = TextAlign.Center
                     )
-
-                    // Saved Account Hint Banner if an account is already registered in the database on this phone
-                    val displayAccount = savedUser ?: allSavedAccounts.lastOrNull()
-                    if (displayAccount != null) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = TitaniumDarkSurface,
-                            border = androidx.compose.foundation.BorderStroke(1.dp, GoldPrimary.copy(alpha = 0.5f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    signInUsername = displayAccount.username
-                                    signInError = null
-                                }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(32.dp)
-                                        .clip(CircleShape)
-                                        .background(GoldPrimary),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = displayAccount.initials,
-                                        color = Color.Black,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Registered Account in App Database:",
-                                        color = GoldLight,
-                                        fontSize = 10.5.sp
-                                    )
-                                    Text(
-                                        text = "@${displayAccount.username} (${displayAccount.name})",
-                                        color = Color.White,
-                                        fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                                Text(
-                                    text = "Auto-fill",
-                                    color = MarketGreen,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
 
                     // 1. Sign In Username Field
                     OutlinedTextField(
@@ -855,11 +933,21 @@ fun AccountAuthScreen(
                             }
 
                             coroutineScope.launch {
+                                // Block deleted users before syncing or signing in
+                                if (UserAccountManager.checkAccountDeletedInCloud(context, cleanUser)) {
+                                    val msg = "Account '@$cleanUser' was permanently deleted by the administrator and cannot sign in."
+                                    signInError = msg
+                                    accessDeniedAccountMissing = false
+                                    accessDeniedPopupMessage = msg
+                                    return@launch
+                                }
+
                                 // Sync account from Cloud Firestore first if present
                                 UserAccountManager.fetchAndSyncAccountFromCloudIfPresent(cleanUser)
 
                                 val (success, err) = UserAccountManager.signIn(cleanUser)
                                 if (success) {
+                                    UserAccountManager.clearRevokedAccountMessage()
                                     Toast.makeText(
                                         context,
                                         "Welcome back, @${UserAccountManager.currentUser.value?.username ?: cleanUser}!",
@@ -888,17 +976,37 @@ fun AccountAuthScreen(
 
                     com.example.util.GoogleSignInButton(
                         onAuthSuccess = { firebaseUser ->
-                            UserAccountManager.onGoogleSignIn(
-                                uid = firebaseUser.uid,
-                                email = firebaseUser.email,
-                                displayName = firebaseUser.displayName
-                            )
-                            Toast.makeText(
-                                context,
-                                "Welcome back, ${firebaseUser.displayName ?: firebaseUser.email ?: "Trader"}!",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                            onAuthSuccess()
+                            coroutineScope.launch {
+                                val email = firebaseUser.email.orEmpty()
+                                val handle = email.substringBefore("@").ifBlank { firebaseUser.uid }
+                                val isAdminEmail = com.example.data.repository.AdminCloudDatabaseRepository.isAuthorizedAdminEmail(email)
+                                if (isAdminEmail) {
+                                    UserAccountManager.clearDeletedBlocklistForAdmin(handle, email)
+                                    runCatching {
+                                        com.example.data.repository.AdminCloudDatabaseRepository(context)
+                                            .purgeMistakenAdminTombstones(email, handle)
+                                    }
+                                } else if (UserAccountManager.checkAccountDeletedInCloud(context, handle, email)) {
+                                    runCatching { com.google.firebase.Firebase.auth.signOut() }
+                                    val msg = "This account was permanently deleted by the administrator."
+                                    signInError = msg
+                                    accessDeniedAccountMissing = false
+                                    accessDeniedPopupMessage = msg
+                                    return@launch
+                                }
+                                UserAccountManager.clearRevokedAccountMessage()
+                                UserAccountManager.onGoogleSignIn(
+                                    uid = firebaseUser.uid,
+                                    email = firebaseUser.email,
+                                    displayName = firebaseUser.displayName
+                                )
+                                Toast.makeText(
+                                    context,
+                                    "Welcome back, ${firebaseUser.displayName ?: firebaseUser.email ?: "Trader"}!",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                onAuthSuccess()
+                            }
                         },
                         onAuthError = { err ->
                             signInError = err
@@ -930,12 +1038,15 @@ fun AccountAuthScreen(
                     }
                 }
             }
+            }
+            }
+            }
 
             Spacer(modifier = Modifier.height(24.dp))
 
             // Footer Attribution
             Text(
-                text = "This app was build by K.M. Jashwanth",
+                text = "This app was developed by Jashwanth",
                 style = MaterialTheme.typography.labelSmall,
                 color = Color.Gray,
                 textAlign = TextAlign.Center,

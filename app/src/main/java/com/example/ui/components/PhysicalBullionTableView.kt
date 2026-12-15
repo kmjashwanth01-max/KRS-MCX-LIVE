@@ -10,6 +10,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -22,6 +23,8 @@ import androidx.compose.ui.unit.sp
 import com.example.model.CommodityContract
 import com.example.model.PriceTickDirection
 import com.example.ui.theme.*
+import com.example.widget.WidgetPriceTracker
+import androidx.compose.ui.text.style.TextOverflow
 
 /**
  * Separate Table 1: Physical Bullion Spot Rates
@@ -40,28 +43,23 @@ fun PhysicalBullionTableView(
 ) {
     val isDark = LocalIsDarkTheme.current
     val tableBorderColor = if (isDark) {
-        BullionYellow.copy(alpha = 0.65f)
+        BullionYellow.copy(alpha = 0.28f)
     } else {
-        Color(0xFFD97706)
+        Color(0xFFD97706).copy(alpha = 0.35f)
     }
-    val headerBgColor = if (isDark) {
-        BullionYellow
-    } else {
-        Color(0xFFFACC15)
-    }
-    val headerTextColor = Color(0xFF111827)
-    val bodyBgColor = if (isDark) {
-        TitaniumDarkSurface
-    } else {
-        Color(0xFFE5E7EB)
-    }
+    val headerBgColor = BullionYellow
+    val headerTextColor = Color(0xFF0B0F17)
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .border(1.5.dp, tableBorderColor, RoundedCornerShape(8.dp))
-            .background(bodyBgColor)
+            .liquidGlassSurface(
+                shape = RoundedCornerShape(20.dp),
+                isDarkMode = isDark,
+                accentTint = BullionYellow,
+                elevated = true,
+                borderWidth = 0.9.dp
+            )
             .testTag("physical_bullion_table_view")
     ) {
         // Table Header Row (Always Yellow with BUY | SELL | H|L)
@@ -77,7 +75,7 @@ fun PhysicalBullionTableView(
                 color = headerTextColor,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.ExtraBold,
-                letterSpacing = 0.5.sp,
+                letterSpacing = 0.4.sp,
                 modifier = Modifier.weight(1.3f)
             )
             Text(
@@ -109,7 +107,7 @@ fun PhysicalBullionTableView(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(1.dp)
+                .height(0.75.dp)
                 .background(tableBorderColor)
         )
 
@@ -119,13 +117,13 @@ fun PhysicalBullionTableView(
             unitLabel = "10g RTGS",
             contract = physicalGold,
             isLiveSession = isPhysicalBullionOpen,
-            nameColor = if (isDark) BullionYellow else Color(0xFFB45309)
+            nameColor = if (isDark) GoldPrimary else GoldLightMode
         )
 
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(1.dp)
+                .height(0.75.dp)
                 .background(tableBorderColor)
         )
 
@@ -135,7 +133,7 @@ fun PhysicalBullionTableView(
             unitLabel = "1kg Bar",
             contract = physicalSilver,
             isLiveSession = isPhysicalBullionOpen,
-            nameColor = if (isDark) BullionYellow else Color(0xFF1E293B)
+            nameColor = if (isDark) SilverPrimary else SilverLightMode
         )
     }
 }
@@ -154,47 +152,57 @@ private fun PhysicalBullionRowItem(
     val highPrice = contract?.high ?: buyPrice
     val lowPrice = contract?.low ?: buyPrice
 
-    val infiniteTransition = rememberInfiniteTransition(label = "physRowPulse")
-    val animatedAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(500, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulseAlpha"
+    val dotAlpha = if (isLiveSession) 0.95f else 0.78f
+
+    val primaryTextColor = if (isDark) TextWhitePrimary else TitaniumLightTextPrimary
+    val subTextColor = if (isDark) TextDimTertiary else TitaniumLightTextSecondary
+
+    val effectiveBuyDir = WidgetPriceTracker.resolveDisplayDirection(
+        tickDir = contract?.bidTickDirection?.takeIf { it != PriceTickDirection.UNCHANGED }
+            ?: contract?.lastTickDirection,
+        currentPrice = buyPrice,
+        previousClosePrice = contract?.previousClose ?: 0.0,
+        openPrice = contract?.open ?: 0.0
     )
-    val dotAlpha = if (isLiveSession) animatedAlpha else 0.9f
+    val effectiveSellDir = WidgetPriceTracker.resolveDisplayDirection(
+        tickDir = contract?.askTickDirection?.takeIf { it != PriceTickDirection.UNCHANGED }
+            ?: contract?.lastTickDirection,
+        currentPrice = sellPrice,
+        previousClosePrice = contract?.previousClose ?: 0.0,
+        openPrice = contract?.open ?: 0.0
+    )
 
-    // Dynamic Green & Red according to live/last price tick direction
-    val buyIsUp = (contract?.bidTickDirection ?: PriceTickDirection.UP) != PriceTickDirection.DOWN
-    val buyLightColor = if (buyIsUp) (if (isDark) MarketGreen else MarketGreenDark) else (if (isDark) MarketRed else MarketRedDark)
+    val buyLightColor = if (effectiveBuyDir == PriceTickDirection.DOWN) {
+        if (isDark) MarketRed else MarketRedDark
+    } else {
+        if (isDark) MarketGreen else MarketGreenDark
+    }
 
-    val sellIsUp = (contract?.askTickDirection ?: PriceTickDirection.UP) != PriceTickDirection.DOWN
-    val sellLightColor = if (sellIsUp) (if (isDark) MarketGreen else MarketGreenDark) else (if (isDark) MarketRed else MarketRedDark)
+    val sellLightColor = if (effectiveSellDir == PriceTickDirection.DOWN) {
+        if (isDark) MarketRed else MarketRedDark
+    } else {
+        if (isDark) MarketGreen else MarketGreenDark
+    }
 
     val buyBgColor by animateColorAsState(
-        targetValue = when (contract?.bidTickDirection) {
-            PriceTickDirection.UP -> if (isDark) MarketGreen.copy(alpha = 0.35f) else Color(0xFFDCFCE7)
-            PriceTickDirection.DOWN -> if (isDark) MarketRed.copy(alpha = 0.35f) else Color(0xFFFEE2E2)
-            else -> if (isDark) MarketGreen.copy(alpha = 0.25f) else Color(0xFFDCFCE7)
+        targetValue = if (effectiveBuyDir == PriceTickDirection.DOWN) {
+            if (isDark) MarketRed.copy(alpha = 0.22f) else Color(0xFFFEE2E2)
+        } else {
+            if (isDark) MarketGreen.copy(alpha = 0.22f) else Color(0xFFDCFCE7)
         },
         animationSpec = tween(400),
         label = "buyFlash"
     )
 
     val sellBgColor by animateColorAsState(
-        targetValue = when (contract?.askTickDirection) {
-            PriceTickDirection.UP -> if (isDark) MarketGreen.copy(alpha = 0.35f) else Color(0xFFDCFCE7)
-            PriceTickDirection.DOWN -> if (isDark) MarketRed.copy(alpha = 0.35f) else Color(0xFFFEE2E2)
-            else -> if (isDark) MarketGreen.copy(alpha = 0.25f) else Color(0xFFDCFCE7)
+        targetValue = if (effectiveSellDir == PriceTickDirection.DOWN) {
+            if (isDark) MarketRed.copy(alpha = 0.22f) else Color(0xFFFEE2E2)
+        } else {
+            if (isDark) MarketGreen.copy(alpha = 0.22f) else Color(0xFFDCFCE7)
         },
         animationSpec = tween(400),
         label = "sellFlash"
     )
-
-    val primaryTextColor = if (isDark) Color.White else Color(0xFF0F172A)
-    val subTextColor = if (isDark) TextDimTertiary else Color(0xFF4B5563)
 
     Row(
         modifier = Modifier
@@ -208,7 +216,7 @@ private fun PhysicalBullionRowItem(
                 color = nameColor,
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.ExtraBold,
-                letterSpacing = 0.3.sp
+                letterSpacing = 0.2.sp
             )
             Text(
                 text = unitLabel,
@@ -216,20 +224,62 @@ private fun PhysicalBullionRowItem(
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Medium
             )
+            val openVal = contract?.open?.takeIf { it > 0.0 } ?: contract?.previousClose?.takeIf { it > 0.0 } ?: buyPrice
+            val prevCloseVal = contract?.previousClose?.takeIf { it > 0.0 } ?: openVal
+            val metrics = WidgetPriceTracker.computePriceChange(buyPrice, prevCloseVal)
+            val moveColor = when {
+                metrics.isPositive -> if (isDark) MarketGreen else MarketGreenDark
+                metrics.isNegative -> if (isDark) MarketRed else MarketRedDark
+                else -> subTextColor
+            }
+            Text(
+                text = WidgetPriceTracker.formatMovementLine(metrics, twoDecimals = false, currencySymbol = "₹"),
+                color = moveColor,
+                style = TabularNumeralStyle,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "Open: ₹${String.format(java.util.Locale.US, "%,.0f", openVal)}",
+                color = subTextColor,
+                style = TabularNumeralStyle,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "Close: ₹${String.format(java.util.Locale.US, "%,.0f", prevCloseVal)}",
+                color = subTextColor,
+                style = TabularNumeralStyle,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
 
-        // BUY box with dynamic Green/Red price tick color
+        val buyBorderBrush = remember(isDark, buyLightColor) {
+            liquidGlassBorderBrush(isDarkMode = isDark, accentTint = buyLightColor)
+        }
+        val sellBorderBrush = remember(isDark, sellLightColor) {
+            liquidGlassBorderBrush(isDarkMode = isDark, accentTint = sellLightColor)
+        }
+
+        // BUY Glass Pill with dynamic Green/Red price tick color
         Box(
             modifier = Modifier
                 .weight(1.1f)
-                .clip(RoundedCornerShape(6.dp))
+                .clip(RoundedCornerShape(12.dp))
                 .background(buyBgColor)
                 .border(
-                    1.dp,
-                    buyLightColor.copy(alpha = 0.6f),
-                    RoundedCornerShape(6.dp)
+                    0.85.dp,
+                    buyBorderBrush,
+                    RoundedCornerShape(12.dp)
                 )
-                .padding(vertical = 4.dp, horizontal = 2.dp),
+                .padding(vertical = 6.dp, horizontal = 3.dp),
             contentAlignment = Alignment.Center
         ) {
             Row(
@@ -246,6 +296,7 @@ private fun PhysicalBullionRowItem(
                 Text(
                     text = String.format("%,.0f", buyPrice),
                     color = buyLightColor,
+                    style = TabularNumeralStyle,
                     fontSize = 15.5.sp,
                     fontWeight = FontWeight.ExtraBold,
                     textAlign = TextAlign.Center
@@ -255,18 +306,18 @@ private fun PhysicalBullionRowItem(
 
         Spacer(modifier = Modifier.width(6.dp))
 
-        // SELL box with dynamic Green/Red price tick color
+        // SELL Glass Pill with dynamic Green/Red price tick color
         Box(
             modifier = Modifier
                 .weight(1.1f)
-                .clip(RoundedCornerShape(6.dp))
+                .clip(RoundedCornerShape(12.dp))
                 .background(sellBgColor)
                 .border(
-                    1.dp,
-                    sellLightColor.copy(alpha = 0.6f),
-                    RoundedCornerShape(6.dp)
+                    0.85.dp,
+                    sellBorderBrush,
+                    RoundedCornerShape(12.dp)
                 )
-                .padding(vertical = 4.dp, horizontal = 2.dp),
+                .padding(vertical = 6.dp, horizontal = 3.dp),
             contentAlignment = Alignment.Center
         ) {
             Row(
@@ -283,6 +334,7 @@ private fun PhysicalBullionRowItem(
                 Text(
                     text = String.format("%,.0f", sellPrice),
                     color = sellLightColor,
+                    style = TabularNumeralStyle,
                     fontSize = 15.5.sp,
                     fontWeight = FontWeight.ExtraBold,
                     textAlign = TextAlign.Center
@@ -297,6 +349,7 @@ private fun PhysicalBullionRowItem(
             Text(
                 text = "H : ${String.format("%,.0f", highPrice)}",
                 color = primaryTextColor,
+                style = TabularNumeralStyle,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold
             )
@@ -304,6 +357,7 @@ private fun PhysicalBullionRowItem(
             Text(
                 text = "L : ${String.format("%,.0f", lowPrice)}",
                 color = primaryTextColor,
+                style = TabularNumeralStyle,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold
             )

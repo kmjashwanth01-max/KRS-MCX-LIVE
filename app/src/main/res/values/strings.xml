@@ -4,4 +4,11 @@
     <string name="widget_description">Live 1s MCX Gold 999, Silver 1kg, Gold Cent ($) and Silver Cent ($) rates directly on your Home Screen</string>
     <string name="silver_widget_name">KRS Silver Live (MCX, 1kg &amp; Cent $)</string>
     <string name="silver_widget_description">Live 1s Silver MCX Futures, Physical 1kg Silver and Silver Cent ($) rates directly on your Home Screen</string>
+    <string name="gold_graph_widget_name">KRS Gold 999 1s Live Graph</string>
+    <string name="gold_graph_widget_description">Live 1-second Gold 999 (10g) interactive trend graph directly on your Home Screen</string>
+    <string name="silver_graph_widget_name">KRS Silver 1kg 1s Live Graph</string>
+    <string name="silver_graph_widget_description">Live 1-second Silver 1kg interactive trend graph directly on your Home Screen</string>
+    <string name="all_rights_reserved_jashx_ai">All Rights Reserved By JASHX AI</string>
+    <string name="market_depth_title">MCX Market Depth</string>
+    <string name="close_market_depth">Close Market Depth</string>
 </resources>

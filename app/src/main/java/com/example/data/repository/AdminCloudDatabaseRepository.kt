@@ -1,19 +1,25 @@
 package com.example.data.repository
 
 import android.content.Context
+import android.os.Build
 import android.util.Log
 import com.example.R
+import com.example.data.VijayBullionFeed
+import com.example.util.AppCrashlyticsManager
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.PropertyName
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.QuerySnapshot
 import com.google.firebase.firestore.ServerTimestamp
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
@@ -163,6 +169,16 @@ data class CloudAnnouncement(
 )
 
 @IgnoreExtraProperties
+data class CloudDeletedUser(
+    @DocumentId val id: String = "",
+    val accountId: String = "",
+    val username: String = "",
+    val deletedBy: String = "",
+    val reason: String = "",
+    @ServerTimestamp val deletedAt: Timestamp? = null
+)
+
+@IgnoreExtraProperties
 data class CloudAppUpdateConfig(
     @DocumentId val id: String = "",
     val latestVersionCode: Long = 1L,
@@ -289,6 +305,14 @@ class AdminCloudDatabaseRepository(
     companion object {
         private const val CLOUD_PROJECT_ID = "gen-lang-client-0250894533"
 
+        const val CURRENT_RELEASE_VERSION_CODE = 6L
+        const val CURRENT_RELEASE_VERSION_NAME = "6.0"
+        const val V6_RELEASE_NOTES =
+            "• 1-Second Live Feeds & Spot Cent Sync: Continuous 1-second live price updates during active market sessions across all bullion tables and Spot Cent ($), powered by KRS Live Feed and Ravindran.\n" +
+            "• Apple Liquid Glass UI & Smooth Transitions: Frosted translucent glass surfaces, pinned top header & market status banner, floating glass navigation dock, and spring-physics animations across every screen.\n" +
+            "• Smart One-Time Announcements: Historical notices stay silent on launch; only newly released Admin announcements pop up once."
+        const val V4_RELEASE_NOTES = V6_RELEASE_NOTES
+
         val ADMIN_EMAILS = setOf(
             "kmjashwanth01@gmail.com",
             "krsmcxofficial@gmail.com",
@@ -395,9 +419,24 @@ class AdminCloudDatabaseRepository(
         }
     }
 
+    private val isoUtcMillisFormatTL = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat =
+            SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }
+    }
+
+    private val isoUtcSecondsFormatTL = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat =
+            SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }
+    }
+
     private fun isoUtcNow(): String {
-        val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
-        sdf.timeZone = TimeZone.getTimeZone("UTC")
+        val sdf = isoUtcMillisFormatTL.get() ?: SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
         return sdf.format(Date())
     }
 
@@ -413,6 +452,14 @@ class AdminCloudDatabaseRepository(
                 is Boolean -> valObj.put("booleanValue", v)
                 is Int -> valObj.put("integerValue", v.toString())
                 is Long -> valObj.put("integerValue", v.toString())
+                is Double -> valObj.put("doubleValue", if (v.isFinite()) v else 0.0)
+                is Float -> valObj.put("doubleValue", if (v.isFinite()) v.toDouble() else 0.0)
+                is Timestamp -> {
+                    val sdf = isoUtcMillisFormatTL.get() ?: SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+                        timeZone = TimeZone.getTimeZone("UTC")
+                    }
+                    valObj.put("timestampValue", sdf.format(v.toDate()))
+                }
                 is String -> {
                     if (v == "__SERVER_TIMESTAMP__") {
                         valObj.put("timestampValue", nowIso)
@@ -420,11 +467,46 @@ class AdminCloudDatabaseRepository(
                         valObj.put("stringValue", v)
                     }
                 }
+                is FieldValue -> valObj.put("timestampValue", nowIso)
                 else -> valObj.put("stringValue", v.toString())
             }
             fieldsObj.put(k, valObj)
         }
         return JSONObject().put("fields", fieldsObj).toString()
+    }
+
+    private fun isRunningUnderRobolectric(): Boolean {
+        return Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
+    }
+
+    private suspend fun Request.Builder.withFirebaseAuthHeader(): Request.Builder {
+        val idToken = try {
+            auth.currentUser?.getIdToken(false)?.await()?.token
+        } catch (_: Throwable) {
+            null
+        }
+        if (!idToken.isNullOrBlank()) {
+            header("Authorization", "Bearer $idToken")
+        }
+        return this
+    }
+
+    private suspend fun DocumentReference.getServerFirstOrCache(): DocumentSnapshot {
+        return try {
+            get(Source.SERVER).await()
+        } catch (serverErr: Exception) {
+            if (serverErr is CancellationException || isPermissionDeniedError(serverErr)) throw serverErr
+            get().await()
+        }
+    }
+
+    private suspend fun Query.getServerFirstOrCache(): QuerySnapshot {
+        return try {
+            get(Source.SERVER).await()
+        } catch (serverErr: Exception) {
+            if (serverErr is CancellationException || isPermissionDeniedError(serverErr)) throw serverErr
+            get().await()
+        }
     }
 
     /**
@@ -436,6 +518,7 @@ class AdminCloudDatabaseRepository(
         documentId: String?,
         fieldsMap: Map<String, Any>
     ): Boolean {
+        if (isRunningUnderRobolectric()) return false
         val dbId = resolveDatabaseId() ?: return false
         return withContext(Dispatchers.IO) {
             try {
@@ -444,6 +527,7 @@ class AdminCloudDatabaseRepository(
                 val mediaType = "application/json; charset=utf-8".toMediaType()
                 val reqBuilder = Request.Builder()
                     .header("Accept", "application/json")
+                    .withFirebaseAuthHeader()
                 if (!documentId.isNullOrBlank()) {
                     reqBuilder.url("$baseUrl/$documentId")
                         .patch(jsonBody.toRequestBody(mediaType))
@@ -468,6 +552,7 @@ class AdminCloudDatabaseRepository(
         collection: String,
         documentId: String
     ): JSONObject? {
+        if (isRunningUnderRobolectric()) return null
         val dbId = resolveDatabaseId() ?: return null
         if (documentId.isBlank()) return null
         return withContext(Dispatchers.IO) {
@@ -477,6 +562,7 @@ class AdminCloudDatabaseRepository(
                     .url(url)
                     .get()
                     .header("Accept", "application/json")
+                    .withFirebaseAuthHeader()
                     .build()
                 restHttpClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@withContext null
@@ -486,6 +572,60 @@ class AdminCloudDatabaseRepository(
                 }
             } catch (_: Throwable) {
                 null
+            }
+        }
+    }
+
+    private suspend fun deleteDocumentViaFirestoreRestApi(
+        collection: String,
+        documentId: String
+    ): Boolean {
+        if (isRunningUnderRobolectric()) return false
+        val dbId = resolveDatabaseId() ?: return false
+        if (documentId.isBlank()) return false
+        return withContext(Dispatchers.IO) {
+            try {
+                val url = "https://firestore.googleapis.com/v1/projects/$CLOUD_PROJECT_ID/databases/$dbId/documents/$collection/$documentId"
+                val req = Request.Builder()
+                    .url(url)
+                    .delete()
+                    .header("Accept", "application/json")
+                    .withFirebaseAuthHeader()
+                    .build()
+                restHttpClient.newCall(req).execute().use { resp ->
+                    resp.isSuccessful || resp.code == 404
+                }
+            } catch (_: Throwable) {
+                false
+            }
+        }
+    }
+
+    private suspend fun patchDocumentFieldsViaFirestoreRestApi(
+        collection: String,
+        documentId: String,
+        fieldsMap: Map<String, Any>,
+        updateMaskKeys: List<String>
+    ): Boolean {
+        if (isRunningUnderRobolectric()) return false
+        val dbId = resolveDatabaseId() ?: return false
+        if (documentId.isBlank() || updateMaskKeys.isEmpty()) return false
+        return withContext(Dispatchers.IO) {
+            try {
+                val maskParams = updateMaskKeys.joinToString("&") { "updateMask.fieldPaths=$it" }
+                val url = "https://firestore.googleapis.com/v1/projects/$CLOUD_PROJECT_ID/databases/$dbId/documents/$collection/$documentId?$maskParams"
+                val jsonBody = toFirestoreRestFieldsJson(fieldsMap)
+                val req = Request.Builder()
+                    .url(url)
+                    .patch(jsonBody.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .header("Accept", "application/json")
+                    .withFirebaseAuthHeader()
+                    .build()
+                restHttpClient.newCall(req).execute().use { resp ->
+                    resp.isSuccessful
+                }
+            } catch (_: Throwable) {
+                false
             }
         }
     }
@@ -509,6 +649,86 @@ class AdminCloudDatabaseRepository(
     }
 
     /**
+     * Checks `/deleted_users/{accountId}` in Cloud Firestore (server-first + REST fallback)
+     * to determine whether this account has been permanently deleted by an Admin.
+     */
+    suspend fun isUserDeletedInCloud(username: String, email: String = ""): Boolean {
+        if (isRunningUnderRobolectric()) return false
+        if (isAuthorizedAdminUsernameOrEmail(username, email)) return false
+        val validDocIdRegex = Regex("^[a-zA-Z0-9_\\-\\.]+$")
+        val candidates = buildList {
+            val cleanUser = username.trim().removePrefix("@")
+            if (cleanUser.isNotBlank() && !cleanUser.equals("guest", ignoreCase = true)) {
+                add(normalizeAccountId(cleanUser))
+                val lowerRaw = cleanUser.lowercase()
+                if (lowerRaw.matches(validDocIdRegex) && lowerRaw !in this) {
+                    add(lowerRaw)
+                }
+            }
+            val cleanEmail = email.trim().lowercase()
+            if (cleanEmail.contains("@")) {
+                val rawPrefix = cleanEmail.substringBefore("@")
+                val normPrefix = normalizeAccountId(rawPrefix)
+                if (normPrefix.isNotBlank() && normPrefix != "trader" && normPrefix !in this) {
+                    add(normPrefix)
+                }
+                if (rawPrefix.isNotBlank() && rawPrefix != "trader" && rawPrefix.matches(validDocIdRegex) && rawPrefix !in this) {
+                    add(rawPrefix)
+                }
+            }
+        }
+        if (candidates.isEmpty()) return false
+
+        for (docId in candidates) {
+            val docRef = db.collection("deleted_users").document(docId)
+            val sdkExists = runCatching {
+                val snap = if (isRunningUnderRobolectric()) {
+                    docRef.get().await()
+                } else {
+                    docRef.get(Source.SERVER).await()
+                }
+                snap.exists()
+            }.getOrNull()
+            if (sdkExists == true) return true
+            if (sdkExists == null && !isRunningUnderRobolectric()) {
+                val restFields = fetchDocumentFieldsViaFirestoreRestApi("deleted_users", docId)
+                if (restFields != null) return true
+                val cachedExists = runCatching {
+                    docRef.get(Source.CACHE).await().exists()
+                }.getOrDefault(false)
+                if (cachedExists) return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Lists all deleted account tombstone IDs in `/deleted_users` (Admin-only).
+     */
+    suspend fun listDeletedAccountIdsForAdmin(): Set<String> {
+        if (!hasVerifiedCloudAdminAuth()) return emptySet()
+        ensureAdminDocIfEligible()
+        val ids = linkedSetOf<String>()
+        runCatching {
+            val snap = db.collection("deleted_users").get(Source.SERVER).await()
+            for (doc in snap.documents) {
+                ids.add(normalizeAccountId(doc.id))
+                doc.getString("username")?.takeIf { it.isNotBlank() }?.let { ids.add(normalizeAccountId(it)) }
+            }
+        }
+        if (!isRunningUnderRobolectric()) {
+            val restDocs = runCollectionQueryViaRestApi("deleted_users", limit = 400)
+            for (d in restDocs) {
+                ids.add(normalizeAccountId(d.docId))
+                extractRestFieldString(d.fields, "username")?.takeIf { it.isNotBlank() }?.let {
+                    ids.add(normalizeAccountId(it))
+                }
+            }
+        }
+        return ids
+    }
+
+    /**
      * Creates or updates the user's dedicated text file document in `/user_files/{accountId}` (`<username>.txt`)
      * AND their account document in `/user_accounts/{accountId}`.
      * Uses direct atomic `.set()` without a prior `.get()` so cached local snapshots can never block writes.
@@ -526,6 +746,9 @@ class AdminCloudDatabaseRepository(
         pin4Digit: String = "1234",
         explicitAccountId: String? = null
     ): Result<Unit> = runCatching {
+        if (isUserDeletedInCloud(username, email)) {
+            throw IllegalStateException("Account '@${username.trim().removePrefix("@")}' was deleted by the administrator.")
+        }
         val docId = explicitAccountId?.let { normalizeAccountId(it) } ?: resolveAccountId(username)
         val cleanUsername = username.trim().removePrefix("@").ifBlank { docId }.take(60)
         val cleanName = name.trim().ifBlank { cleanUsername }.take(100)
@@ -567,6 +790,21 @@ class AdminCloudDatabaseRepository(
         val fileRef = db.collection("user_files").document(docId)
         val docRef = db.collection("user_accounts").document(docId)
 
+        val existingCreatedAt: Timestamp? = runCatching {
+            val accSnap = runCatching { docRef.getServerFirstOrCache() }.getOrNull()
+            if (accSnap != null && accSnap.exists()) {
+                accSnap.getTimestamp("createdAt")
+            } else if (accSnap == null) {
+                fetchDocumentFieldsViaFirestoreRestApi("user_accounts", docId)?.let { fields ->
+                    parseRestTimestampField(fields, "createdAt")
+                }
+            } else {
+                null
+            }
+        }.getOrNull()
+        val createdAtSdkValue: Any = existingCreatedAt ?: FieldValue.serverTimestamp()
+        val createdAtRestValue: Any = existingCreatedAt ?: "__SERVER_TIMESTAMP__"
+
         // 1. Write dedicated per-user text file document in `/user_files/{docId}` via Firestore SDK
         try {
             val filePayload = mapOf(
@@ -581,13 +819,16 @@ class AdminCloudDatabaseRepository(
                 "email" to cleanEmail,
                 "phone" to cleanPhone,
                 "themeMode" to themeLabel,
-                "createdAt" to FieldValue.serverTimestamp(),
+                "createdAt" to createdAtSdkValue,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             fileRef.set(filePayload).await()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (isPermissionDeniedError(e) && runCatching { isUserDeletedInCloud(cleanUsername, cleanEmail) }.getOrDefault(false)) {
+                throw IllegalStateException("Account '@$cleanUsername' was deleted by the administrator.")
+            }
             val restOk = !isPermissionDeniedError(e) && syncViaFirestoreRestApi(
                 collection = "user_files",
                 documentId = docId,
@@ -603,7 +844,7 @@ class AdminCloudDatabaseRepository(
                     "email" to cleanEmail,
                     "phone" to cleanPhone,
                     "themeMode" to themeLabel,
-                    "createdAt" to "__SERVER_TIMESTAMP__",
+                    "createdAt" to createdAtRestValue,
                     "updatedAt" to "__SERVER_TIMESTAMP__"
                 )
             )
@@ -629,7 +870,7 @@ class AdminCloudDatabaseRepository(
                 "isDarkMode" to isDarkMode,
                 "isAppLockEnabled" to isAppLockEnabled,
                 "isBiometricEnabled" to isBiometricEnabled,
-                "createdAt" to FieldValue.serverTimestamp(),
+                "createdAt" to createdAtSdkValue,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             docRef.set(accountPayload).await()
@@ -653,7 +894,7 @@ class AdminCloudDatabaseRepository(
                     "isDarkMode" to isDarkMode,
                     "isAppLockEnabled" to isAppLockEnabled,
                     "isBiometricEnabled" to isBiometricEnabled,
-                    "createdAt" to "__SERVER_TIMESTAMP__",
+                    "createdAt" to createdAtRestValue,
                     "updatedAt" to "__SERVER_TIMESTAMP__"
                 )
             )
@@ -672,12 +913,17 @@ class AdminCloudDatabaseRepository(
         val docId = normalizeAccountId(rawId)
         val docRef = db.collection("user_accounts").document(docId)
         try {
-            val snap = docRef.get().await()
+            val snap = try {
+                docRef.get(Source.SERVER).await()
+            } catch (serverErr: Exception) {
+                if (serverErr is CancellationException || isPermissionDeniedError(serverErr)) throw serverErr
+                docRef.get().await()
+            }
             if (!snap.exists()) {
-                null
+                return@runCatching null
             } else {
                 val base = snap.toObject(CloudUserAccount::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                base?.copy(
+                return@runCatching base?.copy(
                     fileName = snap.getString("fileName") ?: base.fileName,
                     userTextFile = snap.getString("userTextFile") ?: base.userTextFile,
                     pin4Digit = snap.getString("pin4Digit") ?: base.pin4Digit,
@@ -691,6 +937,29 @@ class AdminCloudDatabaseRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (!isPermissionDeniedError(e)) {
+                val fields = fetchDocumentFieldsViaFirestoreRestApi("user_accounts", docId)
+                if (fields != null) {
+                    return@runCatching CloudUserAccount(
+                        id = docId,
+                        userId = fields.optJSONObject("userId")?.optString("stringValue").orEmpty().ifBlank { docId },
+                        fileName = fields.optJSONObject("fileName")?.optString("stringValue").orEmpty(),
+                        userTextFile = fields.optJSONObject("userTextFile")?.optString("stringValue").orEmpty(),
+                        username = fields.optJSONObject("username")?.optString("stringValue").orEmpty().ifBlank { docId },
+                        name = fields.optJSONObject("name")?.optString("stringValue").orEmpty(),
+                        email = fields.optJSONObject("email")?.optString("stringValue").orEmpty(),
+                        phone = fields.optJSONObject("phone")?.optString("stringValue").orEmpty(),
+                        city = fields.optJSONObject("city")?.optString("stringValue").orEmpty().ifBlank { "Coimbatore" },
+                        role = fields.optJSONObject("role")?.optString("stringValue").orEmpty().ifBlank { "Bullion Trader" },
+                        pin4Digit = fields.optJSONObject("pin4Digit")?.optString("stringValue").orEmpty().ifBlank { "1234" },
+                        isDarkMode = fields.optJSONObject("isDarkMode")?.optBoolean("booleanValue", true) ?: true,
+                        isAppLockEnabled = fields.optJSONObject("isAppLockEnabled")?.optBoolean("booleanValue", false) ?: false,
+                        isBiometricEnabled = fields.optJSONObject("isBiometricEnabled")?.optBoolean("booleanValue", false) ?: false,
+                        createdAt = parseRestTimestampField(fields, "createdAt"),
+                        updatedAt = parseRestTimestampField(fields, "updatedAt")
+                    )
+                }
+            }
             handleFirestoreError(e, OperationType.GET, docRef.path)
             throw e
         }
@@ -703,7 +972,7 @@ class AdminCloudDatabaseRepository(
         val docId = normalizeAccountId(targetUsernameOrId)
         val docRef = db.collection("user_files").document(docId)
         try {
-            val snap = docRef.get().await()
+            val snap = docRef.getServerFirstOrCache()
             if (!snap.exists()) {
                 null
             } else {
@@ -728,8 +997,12 @@ class AdminCloudDatabaseRepository(
         savedTheme: String,
         totalAccountsCount: Int,
         subject: String,
-        body: String
+        body: String,
+        email: String = ""
     ): Result<String> = runCatching {
+        if (isUserDeletedInCloud(username, email)) {
+            throw IllegalStateException("Account '@${username.trim().removePrefix("@")}' was deleted by the administrator.")
+        }
         val safeUserId = (auth.currentUser?.uid ?: resolveAccountId(username))
             .trim()
             .ifBlank { "trader" }
@@ -770,6 +1043,12 @@ class AdminCloudDatabaseRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (isPermissionDeniedError(e) && runCatching {
+                    isUserDeletedInCloud(cleanUser, email) || isUserDeletedInCloud(safeUserId, email)
+                }.getOrDefault(false)
+            ) {
+                throw IllegalStateException("Account '@$cleanUser' was deleted by the administrator.")
+            }
             val restOk = !isPermissionDeniedError(e) && syncViaFirestoreRestApi(
                 collection = "login_events",
                 documentId = loginRef.id,
@@ -822,12 +1101,12 @@ class AdminCloudDatabaseRepository(
      */
     suspend fun bootstrapInitialAnnouncementIfNeeded(): Result<Unit> = runCatching {
         val docRef = db.collection("announcements").document("welcome_krs_bullion")
-        val snap = runCatching { docRef.get().await() }.getOrNull()
+        val snap = runCatching { docRef.getServerFirstOrCache() }.getOrNull()
         if (snap == null || !snap.exists()) {
             val payload = mapOf(
                 "authorId" to "admin_km_jashwanth",
                 "title" to "KRS Gold & Silver Official Live Desk",
-                "message" to "Live 1-second MCX Bullion broadcast active. Official announcements are controlled by K.M. Jashwanth.",
+                "message" to "Live 1-second MCX Bullion broadcast active. Official announcements are controlled by Jashwanth.",
                 "priority" to "high",
                 "isActive" to true,
                 "createdAt" to FieldValue.serverTimestamp(),
@@ -843,7 +1122,7 @@ class AdminCloudDatabaseRepository(
                         fieldsMap = mapOf(
                             "authorId" to "admin_km_jashwanth",
                             "title" to "KRS Gold & Silver Official Live Desk",
-                            "message" to "Live 1-second MCX Bullion broadcast active. Official announcements are controlled by K.M. Jashwanth.",
+                            "message" to "Live 1-second MCX Bullion broadcast active. Official announcements are controlled by Jashwanth.",
                             "priority" to "high",
                             "isActive" to true,
                             "createdAt" to "__SERVER_TIMESTAMP__",
@@ -897,8 +1176,7 @@ class AdminCloudDatabaseRepository(
         try {
             val snap = db.collection(path)
                 .whereEqualTo("isActive", true)
-                .get()
-                .await()
+                .getServerFirstOrCache()
             snap.toObjects(
                 CloudAnnouncement::class.java,
                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
@@ -1039,7 +1317,12 @@ class AdminCloudDatabaseRepository(
         }
     }
 
-    private fun parseRestUpdateFields(docId: String, fields: JSONObject): CloudAppUpdateRecord {
+    private fun parseRestUpdateFields(
+        docId: String,
+        fields: JSONObject,
+        docUpdateTimeIso: String? = null,
+        docCreateTimeIso: String? = null
+    ): CloudAppUpdateRecord {
         val versionCode = extractRestFieldLong(fields, "versionCode")
             ?: extractRestFieldLong(fields, "latestVersionCode")
             ?: 1L
@@ -1058,6 +1341,10 @@ class AdminCloudDatabaseRepository(
             ?: (versionCode > 1L && url.isNotBlank())
         val updatedBy = extractRestFieldString(fields, "updatedBy")?.trim() ?: ""
         val targetUser = extractRestFieldString(fields, "targetUsername")?.trim() ?: ""
+        val createdAt = parseRestTimestampField(fields, "createdAt")
+            ?: docCreateTimeIso?.let { parseIsoTimestampString(it) }
+        val updatedAt = parseRestTimestampField(fields, "updatedAt")
+            ?: docUpdateTimeIso?.let { parseIsoTimestampString(it) }
 
         return CloudAppUpdateRecord(
             id = docId,
@@ -1068,7 +1355,9 @@ class AdminCloudDatabaseRepository(
             isForceUpdate = force,
             isUpdateEnabled = enabled,
             targetUsername = targetUser,
-            updatedBy = updatedBy
+            updatedBy = updatedBy,
+            createdAt = createdAt,
+            updatedAt = updatedAt
         )
     }
 
@@ -1085,6 +1374,7 @@ class AdminCloudDatabaseRepository(
                     .url(url)
                     .get()
                     .header("Accept", "application/json")
+                    .withFirebaseAuthHeader()
                     .build()
                 restHttpClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@withContext null
@@ -1092,6 +1382,8 @@ class AdminCloudDatabaseRepository(
                     if (bodyStr.isBlank()) return@withContext null
                     val root = JSONObject(bodyStr)
                     val fields = root.optJSONObject("fields") ?: return@withContext null
+                    val updatedAt = parseRestTimestampField(fields, "updatedAt")
+                        ?: parseIsoTimestampString(root.optString("updateTime", ""))
 
                     CloudAppUpdateConfig(
                         id = "app_update",
@@ -1111,7 +1403,8 @@ class AdminCloudDatabaseRepository(
                         isForceUpdate = extractRestFieldBool(fields, "isForceUpdate") ?: false,
                         isUpdateEnabled = extractRestFieldBool(fields, "isUpdateEnabled") ?: false,
                         updatedBy = extractRestFieldString(fields, "updatedBy")?.trim() ?: "",
-                        targetUsername = extractRestFieldString(fields, "targetUsername")?.trim() ?: ""
+                        targetUsername = extractRestFieldString(fields, "targetUsername")?.trim() ?: "",
+                        updatedAt = updatedAt
                     )
                 }
             } catch (_: Throwable) {
@@ -1128,25 +1421,36 @@ class AdminCloudDatabaseRepository(
         val dbId = resolveDatabaseId() ?: return emptyList()
         return withContext(Dispatchers.IO) {
             try {
-                val url = "https://firestore.googleapis.com/v1/projects/$CLOUD_PROJECT_ID/databases/$dbId/documents/updates?pageSize=50"
+                val url = "https://firestore.googleapis.com/v1/projects/$CLOUD_PROJECT_ID/databases/$dbId/documents:runQuery"
+                val queryJson = JSONObject().apply {
+                    put("structuredQuery", JSONObject().apply {
+                        put("from", JSONArray().apply {
+                            put(JSONObject().apply { put("collectionId", "updates") })
+                        })
+                        put("limit", 50)
+                    })
+                }.toString()
                 val req = Request.Builder()
                     .url(url)
-                    .get()
+                    .post(queryJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
                     .header("Accept", "application/json")
+                    .withFirebaseAuthHeader()
                     .build()
                 restHttpClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@withContext emptyList()
                     val bodyStr = resp.body?.string().orEmpty()
                     if (bodyStr.isBlank()) return@withContext emptyList()
-                    val root = JSONObject(bodyStr)
-                    val docs = root.optJSONArray("documents") ?: return@withContext emptyList()
+                    val results = JSONArray(bodyStr)
                     val list = mutableListOf<CloudAppUpdateRecord>()
-                    for (i in 0 until docs.length()) {
-                        val docObj = docs.optJSONObject(i) ?: continue
+                    for (i in 0 until results.length()) {
+                        val rowObj = results.optJSONObject(i) ?: continue
+                        val docObj = rowObj.optJSONObject("document") ?: continue
                         val fullName = docObj.optString("name", "")
                         val docId = fullName.substringAfterLast('/').ifBlank { "update_$i" }
                         val fields = docObj.optJSONObject("fields") ?: continue
-                        list.add(parseRestUpdateFields(docId, fields))
+                        val updateTimeIso = docObj.optString("updateTime", "").takeIf { it.isNotBlank() }
+                        val createTimeIso = docObj.optString("createTime", "").takeIf { it.isNotBlank() }
+                        list.add(parseRestUpdateFields(docId, fields, updateTimeIso, createTimeIso))
                     }
                     list.sortedWith(
                         compareByDescending<CloudAppUpdateRecord> { it.versionCode }
@@ -1177,7 +1481,7 @@ class AdminCloudDatabaseRepository(
      */
     suspend fun bootstrapInitialAppUpdateConfigIfNeeded(): Result<Unit> = runCatching {
         val docRef = db.collection("app_config").document("app_update")
-        val snap = runCatching { docRef.get().await() }.getOrNull()
+        val snap = runCatching { docRef.getServerFirstOrCache() }.getOrNull()
         if (snap == null || !snap.exists()) {
             val defaultNotes = "KRS Gold & Silver Live MCX v1.0 is up to date. Add new releases here or via Admin settings to push OTA updates to all users."
             val payload = mapOf(
@@ -1213,7 +1517,7 @@ class AdminCloudDatabaseRepository(
         }
 
         val initialUpdateRef = db.collection("updates").document("v1_0_initial")
-        val initialUpdateSnap = runCatching { initialUpdateRef.get().await() }.getOrNull()
+        val initialUpdateSnap = runCatching { initialUpdateRef.getServerFirstOrCache() }.getOrNull()
         if (initialUpdateSnap == null || !initialUpdateSnap.exists()) {
             val initialNotes = "Initial KRS Gold & Silver Live MCX v1.0 release baseline in the /updates database collection."
             val entryPayload = mapOf(
@@ -1261,7 +1565,7 @@ class AdminCloudDatabaseRepository(
         var lastError: Exception? = null
         var sdkSucceeded = false
         val sdkList = try {
-            val snap = db.collection(path).get().await()
+            val snap = db.collection(path).getServerFirstOrCache()
             sdkSucceeded = true
             snap.documents.mapNotNull { parseUpdateRecordSnapshot(it) }
                 .sortedWith(
@@ -1345,7 +1649,7 @@ class AdminCloudDatabaseRepository(
         var lastError: Exception? = null
         var legacyReadOk = false
         val sdkLegacy = try {
-            val snap = docRef.get().await()
+            val snap = docRef.getServerFirstOrCache()
             legacyReadOk = true
             parseAppUpdateSnapshot(snap)
         } catch (e: CancellationException) {
@@ -1357,7 +1661,7 @@ class AdminCloudDatabaseRepository(
 
         var updatesReadOk = false
         val sdkUpdates = try {
-            val snap = db.collection("updates").get().await()
+            val snap = db.collection("updates").getServerFirstOrCache()
             updatesReadOk = true
             snap.documents.mapNotNull { parseUpdateRecordSnapshot(it)?.toConfig() }
         } catch (e: CancellationException) {
@@ -1452,6 +1756,9 @@ class AdminCloudDatabaseRepository(
         isAdmin: Boolean = false,
         role: String = if (isAdmin) "Admin" else "User"
     ): Result<Unit> = runCatching {
+        if (isUserDeletedInCloud(username, email)) {
+            throw IllegalStateException("Account '@${username.trim().removePrefix("@")}' was deleted by the administrator.")
+        }
         val docId = resolveAccountId(username)
         val cleanUser = username.trim().removePrefix("@").ifBlank { docId }.take(60)
         val cleanName = name.trim().ifBlank { cleanUser }.take(100)
@@ -1515,7 +1822,10 @@ class AdminCloudDatabaseRepository(
                 docRef.get().await()
             }
             if (snap.exists()) {
-                return@runCatching snap.toObject(CloudAppInstallation::class.java)
+                return@runCatching snap.toObject(
+                    CloudAppInstallation::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )
             }
         } catch (e: CancellationException) {
             throw e
@@ -1538,19 +1848,13 @@ class AdminCloudDatabaseRepository(
         )
     }
 
-    private fun parseRestTimestampField(fields: JSONObject, key: String): Timestamp? {
-        val raw = fields.optJSONObject(key)?.optString("timestampValue").orEmpty().trim()
+    private fun parseIsoTimestampString(rawValue: String): Timestamp? {
+        val raw = rawValue.trim()
         if (raw.isBlank()) return null
-        val patterns = listOf(
-            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
-            "yyyy-MM-dd'T'HH:mm:ss'Z'"
-        )
         val normalized = raw.replace(Regex("(\\.\\d{3})\\d+Z$"), "$1Z")
-        for (p in patterns) {
+        val formatters = listOfNotNull(isoUtcMillisFormatTL.get(), isoUtcSecondsFormatTL.get())
+        for (sdf in formatters) {
             try {
-                val sdf = SimpleDateFormat(p, Locale.US).apply {
-                    timeZone = TimeZone.getTimeZone("UTC")
-                }
                 val parsed = sdf.parse(normalized)
                 if (parsed != null) return Timestamp(parsed)
             } catch (_: Throwable) {}
@@ -1558,7 +1862,32 @@ class AdminCloudDatabaseRepository(
         return null
     }
 
+    private fun parseRestTimestampField(fields: JSONObject, key: String): Timestamp? {
+        val raw = fields.optJSONObject(key)?.optString("timestampValue").orEmpty().trim()
+        return parseIsoTimestampString(raw)
+    }
+
     // ==================== ADMIN-ONLY DATABASE OPERATIONS ====================
+
+    fun hasVerifiedCloudAdminAuth(): Boolean {
+        val user = try { auth.currentUser } catch (_: Throwable) { null } ?: return false
+        return isAuthorizedAdminEmail(user.email)
+    }
+
+    suspend fun fetchKnownAccountsViaGet(usernames: List<String>): Result<List<CloudUserAccount>> = runCatching {
+        val candidates = (usernames + ADMIN_USERNAMES)
+            .map { normalizeAccountId(it) }
+            .filter { it.isNotBlank() }
+            .distinct()
+        val fetched = mutableListOf<CloudUserAccount>()
+        for (handle in candidates) {
+            val acc = runCatching { getUserAccount(handle).getOrNull() }.getOrNull()
+            if (acc != null && acc.username.isNotBlank()) {
+                fetched.add(acc)
+            }
+        }
+        fetched.sortedByDescending { it.updatedAt?.toDate()?.time ?: it.createdAt?.toDate()?.time ?: 0L }
+    }
 
     private suspend fun ensureAdminDocIfEligible() {
         val user = auth.currentUser ?: return
@@ -1566,7 +1895,7 @@ class AdminCloudDatabaseRepository(
         if (email !in ADMIN_EMAILS) return
         try {
             val adminRef = db.collection("admins").document(user.uid)
-            val snap = adminRef.get().await()
+            val snap = adminRef.getServerFirstOrCache()
             if (!snap.exists()) {
                 adminRef.set(
                     mapOf(
@@ -1607,8 +1936,64 @@ class AdminCloudDatabaseRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docRef.path)
+            val restOk = !isPermissionDeniedError(e) &&
+                syncViaFirestoreRestApi("announcements", docRef.id, payload)
+            if (restOk) {
+                docRef.id
+            } else {
+                handleFirestoreError(e, OperationType.CREATE, docRef.path)
+                throw e
+            }
+        }
+    }
+
+    /**
+     * Updates an existing official announcement in `/announcements/{announcementId}`
+     * updating strictly the 5 keys allowed by firestore.rules: `title`, `message`, `priority`, `isActive`, `updatedAt`.
+     */
+    suspend fun updateAnnouncementAsAdmin(
+        announcementId: String,
+        title: String,
+        message: String,
+        priority: String,
+        isActive: Boolean
+    ): Result<Unit> = runCatching {
+        val adminUid = auth.currentUser?.uid
+            ?: throw IllegalStateException("Admin must sign in with an authorized Admin email first.")
+        if (adminUid.isBlank()) {
+            throw IllegalStateException("Admin authentication required.")
+        }
+        ensureAdminDocIfEligible()
+        val cleanId = announcementId.trim()
+        require(cleanId.isNotBlank()) { "Announcement ID cannot be blank." }
+        val cleanTitle = title.trim().take(160)
+        val cleanMessage = message.trim().take(2000)
+        require(cleanTitle.isNotBlank()) { "Announcement title cannot be blank." }
+        require(cleanMessage.isNotBlank()) { "Announcement message cannot be blank." }
+        val validPriority = if (priority in listOf("normal", "high", "urgent")) priority else "high"
+        val docRef = db.collection("announcements").document(cleanId)
+        val updates = mapOf(
+            "title" to cleanTitle,
+            "message" to cleanMessage,
+            "priority" to validPriority,
+            "isActive" to isActive,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        try {
+            docRef.update(updates).await()
+        } catch (e: CancellationException) {
             throw e
+        } catch (e: Exception) {
+            val restOk = !isPermissionDeniedError(e) && patchDocumentFieldsViaFirestoreRestApi(
+                collection = "announcements",
+                documentId = cleanId,
+                fieldsMap = updates,
+                updateMaskKeys = listOf("title", "message", "priority", "isActive", "updatedAt")
+            )
+            if (!restOk) {
+                handleFirestoreError(e, OperationType.UPDATE, docRef.path)
+                throw e
+            }
         }
     }
 
@@ -1673,6 +2058,157 @@ class AdminCloudDatabaseRepository(
             handleFirestoreError(e, OperationType.WRITE, updatesDocRef.path)
             throw e
         }
+    }
+
+    data class BroadcastUpdateResult(
+        val totalUsers: Int,
+        val targetVersionName: String,
+        val targetVersionCode: Long,
+        val noticeSynced: Boolean = true
+    )
+
+    /**
+     * Reads all registered users and all authorized Admins from Cloud Database and broadcasts the
+     * v4.0 release (or active release) to ALL users including Admins with optional update (isForceUpdate = false
+     * by default so users get a Later button), targetUsername = "", detailed v4.0 changelog, and an announcement.
+     * When bypassOldCacheLocks is true and Cloud DB is still below the current app build, advances targetVerCode
+     * to break old v1.0/v2.0/v3.0 cache locks while keeping live v4.0 Build 4 at Build 4 once already >= 4.
+     */
+    suspend fun broadcastCurrentUpdateToAllUsers(
+        preferredVersionCode: Long? = null,
+        bypassOldCacheLocks: Boolean = true,
+        preferredVersionName: String? = null,
+        preferredReleaseNotes: String? = null,
+        preferredApkUrl: String? = null,
+        isForceUpdate: Boolean = false
+    ): Result<BroadcastUpdateResult> = runCatching {
+        val adminUid = auth.currentUser?.uid
+            ?: throw IllegalStateException("Admin must be signed in with an authorized Admin email before broadcasting updates.")
+        ensureAdminDocIfEligible()
+
+        // 1. Fetch current active release from /app_config/app_update or /updates
+        val currentCfg = getAppUpdateConfig().getOrNull()
+        val appVerCode = com.example.BuildConfig.VERSION_CODE.toLong().coerceAtLeast(CURRENT_RELEASE_VERSION_CODE)
+        val appVerName = com.example.BuildConfig.VERSION_NAME.ifBlank { CURRENT_RELEASE_VERSION_NAME }
+        val existingVerName = currentCfg?.latestVersionName.orEmpty().trim()
+        val isUpgradingToCurrentRelease = existingVerName.isBlank() ||
+            com.example.ui.components.compareSemanticVersions(appVerName, existingVerName) > 0
+
+        val targetVerName = preferredVersionName?.takeIf { it.isNotBlank() }
+            ?: if (isUpgradingToCurrentRelease) appVerName else existingVerName
+        val existingCode = currentCfg?.latestVersionCode ?: 3L
+        val targetVerCode = preferredVersionCode ?: when {
+            isUpgradingToCurrentRelease -> maxOf(existingCode + 1L, appVerCode)
+            bypassOldCacheLocks && existingCode < appVerCode -> maxOf(existingCode + 1L, appVerCode)
+            else -> maxOf(existingCode, appVerCode)
+        }
+        val targetUrl = preferredApkUrl?.trim()?.takeIf { it.isNotBlank() }
+            ?: currentCfg?.apkDownloadUrl?.ifBlank {
+                "https://drive.google.com/file/d/1_mUOUpnr9esxs9QD-M1YAROpnmZTch9b/view?usp=drivesdk"
+            }
+            ?: "https://drive.google.com/file/d/1_mUOUpnr9esxs9QD-M1YAROpnmZTch9b/view?usp=drivesdk"
+        val targetNotes = preferredReleaseNotes?.takeIf { it.isNotBlank() }
+            ?: if (isUpgradingToCurrentRelease || currentCfg?.releaseNotes.isNullOrBlank() ||
+                currentCfg?.releaseNotes?.contains("v3.0 is up to date", ignoreCase = true) == true
+            ) {
+                V6_RELEASE_NOTES
+            } else {
+                currentCfg?.releaseNotes ?: V6_RELEASE_NOTES
+            }
+
+        // 2. Fetch all registered users + all Admins from database so everyone is covered
+        val users = listAllUserAccountsForAdmin().getOrElse { emptyList() }
+        val installations = listAppInstallationsForAdmin().getOrElse { emptyList() }
+        val allUserHandles = (
+            users.map { it.username } +
+                installations.map { it.username } +
+                ADMIN_USERNAMES
+            ).map { normalizeAccountId(it) }.filter { it.isNotBlank() }.distinct()
+        val totalUserCount = maxOf(allUserHandles.size, ADMIN_USERNAMES.size)
+
+        val adminEmail = auth.currentUser?.email.orEmpty().ifBlank { adminUid }
+        AppCrashlyticsManager.logUpdateBroadcast(
+            adminEmail = adminEmail,
+            targetVersionName = targetVerName,
+            targetVersionCode = targetVerCode,
+            totalUsers = totalUserCount,
+            bypassCache = bypassOldCacheLocks
+        )
+
+        val safeVerSlug = targetVerName.lowercase().replace(Regex("[^a-z0-9_\\-]"), "_").ifBlank { "rel" }
+        val updateDocId = "v${safeVerSlug}_b${targetVerCode}".take(80)
+        val updatesDocRef = db.collection("updates").document(updateDocId)
+        val configDocRef = db.collection("app_config").document("app_update")
+
+        val updateRecordPayload = mapOf(
+            "versionCode" to targetVerCode,
+            "versionName" to targetVerName,
+            "apkDownloadUrl" to targetUrl,
+            "releaseNotes" to targetNotes,
+            "isForceUpdate" to isForceUpdate,
+            "isUpdateEnabled" to true,
+            "targetUsername" to "", // Empty string applies to ALL users AND ALL Admins
+            "updatedBy" to adminUid.take(128),
+            "createdAt" to (if (isUpgradingToCurrentRelease) FieldValue.serverTimestamp() else (currentCfg?.updatedAt ?: FieldValue.serverTimestamp())),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+
+        val configPayload = mapOf(
+            "latestVersionCode" to targetVerCode,
+            "latestVersionName" to targetVerName,
+            "apkDownloadUrl" to targetUrl,
+            "releaseNotes" to targetNotes,
+            "isForceUpdate" to isForceUpdate,
+            "isUpdateEnabled" to true,
+            "updatedBy" to adminUid.take(128),
+            "targetUsername" to "", // Empty string applies to ALL users AND ALL Admins
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+
+        try {
+            updatesDocRef.set(updateRecordPayload).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val restOk = !isPermissionDeniedError(e) &&
+                syncViaFirestoreRestApi("updates", updateDocId, updateRecordPayload)
+            if (!restOk) {
+                handleFirestoreError(e, OperationType.WRITE, updatesDocRef.path)
+                throw e
+            }
+        }
+
+        try {
+            configDocRef.set(configPayload).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val restOk = !isPermissionDeniedError(e) &&
+                syncViaFirestoreRestApi("app_config", "app_update", configPayload)
+            if (!restOk) {
+                handleFirestoreError(e, OperationType.WRITE, configDocRef.path)
+                throw e
+            }
+        }
+
+        // 3. Post announcement so all user & Admin phones immediately see v4.0 changes in Notices tab
+        val announcementResult = publishAnnouncementAsAdmin(
+            title = "Update v$targetVerName Available",
+            message = "KRS Gold & Silver Live MCX v$targetVerName (Build $targetVerCode) update is live for all $totalUserCount users & Admins!\n\nWhat's Changed in v$targetVerName:\n$targetNotes\n\nOpen Settings → App Updates or tap Update Now to upgrade.",
+            priority = if (isForceUpdate) "urgent" else "high"
+        )
+        announcementResult.onFailure { err ->
+            AppCrashlyticsManager.logUpdateError("broadcast_announcement_failure", err, "v$targetVerName")
+        }
+
+        AppCrashlyticsManager.log("ForceUpdate: broadcast published successfully (v$targetVerName build $targetVerCode to $totalUserCount users & admins, noticeSynced=${announcementResult.isSuccess})")
+
+        BroadcastUpdateResult(
+            totalUsers = totalUserCount,
+            targetVersionName = targetVerName,
+            targetVersionCode = targetVerCode,
+            noticeSynced = announcementResult.isSuccess
+        )
     }
 
     /**
@@ -1855,17 +2391,183 @@ class AdminCloudDatabaseRepository(
         }
     }
 
+    private data class RestFirestoreDoc(
+        val docId: String,
+        val fields: JSONObject,
+        val createTimeIso: String?,
+        val updateTimeIso: String?
+    )
+
+    private suspend fun runCollectionQueryViaRestApi(
+        collectionId: String,
+        limit: Int = 300
+    ): List<RestFirestoreDoc> {
+        if (isRunningUnderRobolectric()) return emptyList()
+        val dbId = resolveDatabaseId() ?: return emptyList()
+        return withContext(Dispatchers.IO) {
+            try {
+                val url = "https://firestore.googleapis.com/v1/projects/$CLOUD_PROJECT_ID/databases/$dbId/documents:runQuery"
+                val queryJson = JSONObject().apply {
+                    put("structuredQuery", JSONObject().apply {
+                        put("from", JSONArray().apply {
+                            put(JSONObject().apply { put("collectionId", collectionId) })
+                        })
+                        put("limit", limit)
+                    })
+                }.toString()
+                val req = Request.Builder()
+                    .url(url)
+                    .post(queryJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .header("Accept", "application/json")
+                    .withFirebaseAuthHeader()
+                    .build()
+                restHttpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@withContext emptyList()
+                    val bodyStr = resp.body?.string().orEmpty()
+                    if (bodyStr.isBlank()) return@withContext emptyList()
+                    val results = JSONArray(bodyStr)
+                    val docs = mutableListOf<RestFirestoreDoc>()
+                    for (i in 0 until results.length()) {
+                        val rowObj = results.optJSONObject(i) ?: continue
+                        val docObj = rowObj.optJSONObject("document") ?: continue
+                        val fullName = docObj.optString("name", "")
+                        val docId = fullName.substringAfterLast('/').ifBlank { "${collectionId}_$i" }
+                        val fields = docObj.optJSONObject("fields") ?: continue
+                        val createTimeIso = docObj.optString("createTime", "").takeIf { it.isNotBlank() }
+                        val updateTimeIso = docObj.optString("updateTime", "").takeIf { it.isNotBlank() }
+                        docs.add(RestFirestoreDoc(docId, fields, createTimeIso, updateTimeIso))
+                    }
+                    docs
+                }
+            } catch (_: Throwable) {
+                emptyList()
+            }
+        }
+    }
+
+    private suspend fun fetchAllUserAccountsViaRestApi(): List<CloudUserAccount> {
+        val docs = runCollectionQueryViaRestApi("user_accounts", limit = 400)
+        return docs.map { d ->
+            val fields = d.fields
+            CloudUserAccount(
+                id = d.docId,
+                userId = extractRestFieldString(fields, "userId").orEmpty().ifBlank { d.docId },
+                fileName = extractRestFieldString(fields, "fileName").orEmpty(),
+                userTextFile = extractRestFieldString(fields, "userTextFile").orEmpty(),
+                username = extractRestFieldString(fields, "username").orEmpty().ifBlank { d.docId },
+                name = extractRestFieldString(fields, "name").orEmpty(),
+                email = extractRestFieldString(fields, "email").orEmpty(),
+                phone = extractRestFieldString(fields, "phone").orEmpty(),
+                city = extractRestFieldString(fields, "city").orEmpty().ifBlank { "Coimbatore" },
+                role = extractRestFieldString(fields, "role").orEmpty().ifBlank { "Bullion Trader" },
+                pin4Digit = extractRestFieldString(fields, "pin4Digit").orEmpty().ifBlank { "1234" },
+                isDarkMode = extractRestFieldBool(fields, "isDarkMode") ?: true,
+                isAppLockEnabled = extractRestFieldBool(fields, "isAppLockEnabled") ?: false,
+                isBiometricEnabled = extractRestFieldBool(fields, "isBiometricEnabled") ?: false,
+                createdAt = parseRestTimestampField(fields, "createdAt")
+                    ?: d.createTimeIso?.let { parseIsoTimestampString(it) },
+                updatedAt = parseRestTimestampField(fields, "updatedAt")
+                    ?: d.updateTimeIso?.let { parseIsoTimestampString(it) }
+            )
+        }.sortedByDescending { it.updatedAt?.toDate()?.time ?: it.createdAt?.toDate()?.time ?: 0L }
+    }
+
+    private suspend fun fetchAppInstallationsViaRestApi(): List<CloudAppInstallation> {
+        val docs = runCollectionQueryViaRestApi("app_installations", limit = 400)
+        return docs.map { d ->
+            val fields = d.fields
+            CloudAppInstallation(
+                id = d.docId,
+                username = extractRestFieldString(fields, "username").orEmpty().ifBlank { d.docId },
+                name = extractRestFieldString(fields, "name").orEmpty(),
+                email = extractRestFieldString(fields, "email").orEmpty(),
+                isAdmin = extractRestFieldBool(fields, "isAdmin") ?: false,
+                role = extractRestFieldString(fields, "role").orEmpty().ifBlank { "User" },
+                versionCode = extractRestFieldLong(fields, "versionCode") ?: 1L,
+                versionName = extractRestFieldString(fields, "versionName").orEmpty().ifBlank { "1.0" },
+                deviceModel = extractRestFieldString(fields, "deviceModel").orEmpty(),
+                updatedAt = parseRestTimestampField(fields, "updatedAt")
+                    ?: d.updateTimeIso?.let { parseIsoTimestampString(it) }
+            )
+        }.sortedByDescending { it.updatedAt?.toDate()?.time ?: 0L }
+    }
+
+    private suspend fun fetchUpdateDownloadsViaRestApi(): List<CloudUpdateDownload> {
+        val docs = runCollectionQueryViaRestApi("update_downloads", limit = 400)
+        return docs.map { d ->
+            val fields = d.fields
+            CloudUpdateDownload(
+                id = d.docId,
+                username = extractRestFieldString(fields, "username").orEmpty().ifBlank { d.docId },
+                name = extractRestFieldString(fields, "name").orEmpty(),
+                email = extractRestFieldString(fields, "email").orEmpty(),
+                isAdmin = extractRestFieldBool(fields, "isAdmin") ?: false,
+                role = extractRestFieldString(fields, "role").orEmpty().ifBlank { "User" },
+                versionCode = extractRestFieldLong(fields, "versionCode") ?: 1L,
+                versionName = extractRestFieldString(fields, "versionName").orEmpty().ifBlank { "1.0" },
+                releaseKey = extractRestFieldString(fields, "releaseKey").orEmpty(),
+                deviceModel = extractRestFieldString(fields, "deviceModel").orEmpty(),
+                downloadMethod = extractRestFieldString(fields, "downloadMethod").orEmpty().ifBlank { "in_app" },
+                downloadedAt = parseRestTimestampField(fields, "downloadedAt")
+                    ?: d.updateTimeIso?.let { parseIsoTimestampString(it) }
+            )
+        }.sortedByDescending { it.downloadedAt?.toDate()?.time ?: 0L }
+    }
+
+    private suspend fun fetchLoginEventsViaRestApi(): List<CloudLoginEvent> {
+        val docs = runCollectionQueryViaRestApi("login_events", limit = 400)
+        return docs.map { d ->
+            val fields = d.fields
+            CloudLoginEvent(
+                id = d.docId,
+                userId = extractRestFieldString(fields, "userId").orEmpty(),
+                username = extractRestFieldString(fields, "username").orEmpty(),
+                name = extractRestFieldString(fields, "name").orEmpty(),
+                eventType = extractRestFieldString(fields, "eventType").orEmpty(),
+                savedTheme = extractRestFieldString(fields, "savedTheme").orEmpty().ifBlank { "Dark" },
+                totalAccountsCount = extractRestFieldLong(fields, "totalAccountsCount") ?: 1L,
+                createdAt = parseRestTimestampField(fields, "createdAt")
+                    ?: d.createTimeIso?.let { parseIsoTimestampString(it) }
+            )
+        }.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+    }
+
     /**
      * Lists all login events in `/login_events` (Strictly restricted to Admin in firestore.rules).
      */
     suspend fun listLoginEventsForAdmin(): Result<List<CloudLoginEvent>> = runCatching {
         val path = "login_events"
+        ensureAdminDocIfEligible()
         try {
-            val snap = db.collection(path).get().await()
-            snap.toObjects(CloudLoginEvent::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            val snap = try {
+                db.collection(path).get(Source.SERVER).await()
+            } catch (serverErr: Exception) {
+                if (serverErr is CancellationException) throw serverErr
+                if (hasVerifiedCloudAdminAuth() && !isRunningUnderRobolectric()) {
+                    if (isPermissionDeniedError(serverErr)) {
+                        runCatching { auth.currentUser?.getIdToken(true)?.await() }
+                        ensureAdminDocIfEligible()
+                    }
+                    val restList = fetchLoginEventsViaRestApi()
+                    if (restList.isNotEmpty()) return@runCatching restList
+                }
+                if (isPermissionDeniedError(serverErr)) throw serverErr
+                db.collection(path).get().await()
+            }
+            val parsed = snap.toObjects(CloudLoginEvent::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+            if (parsed.isEmpty() && hasVerifiedCloudAdminAuth() && !isRunningUnderRobolectric()) {
+                val restList = fetchLoginEventsViaRestApi()
+                if (restList.isNotEmpty()) return@runCatching restList
+            }
+            parsed
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (hasVerifiedCloudAdminAuth() && !isRunningUnderRobolectric()) {
+                val restList = fetchLoginEventsViaRestApi()
+                if (restList.isNotEmpty()) return@runCatching restList
+            }
             handleFirestoreError(e, OperationType.LIST, path)
             throw e
         }
@@ -1876,8 +2578,9 @@ class AdminCloudDatabaseRepository(
      */
     suspend fun listMailLogsForAdmin(): Result<List<CloudAdminMailLog>> = runCatching {
         val path = "admin_mail_logs"
+        ensureAdminDocIfEligible()
         try {
-            val snap = db.collection(path).get().await()
+            val snap = db.collection(path).getServerFirstOrCache()
             snap.toObjects(CloudAdminMailLog::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
         } catch (e: CancellationException) {
             throw e
@@ -1892,12 +2595,37 @@ class AdminCloudDatabaseRepository(
      */
     suspend fun listAllUserAccountsForAdmin(): Result<List<CloudUserAccount>> = runCatching {
         val path = "user_accounts"
+        ensureAdminDocIfEligible()
         try {
-            val snap = db.collection(path).get().await()
-            snap.toObjects(CloudUserAccount::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            val snap = try {
+                db.collection(path).get(Source.SERVER).await()
+            } catch (serverErr: Exception) {
+                if (serverErr is CancellationException) throw serverErr
+                if (hasVerifiedCloudAdminAuth() && !isRunningUnderRobolectric()) {
+                    if (isPermissionDeniedError(serverErr)) {
+                        runCatching { auth.currentUser?.getIdToken(true)?.await() }
+                        ensureAdminDocIfEligible()
+                    }
+                    val restList = fetchAllUserAccountsViaRestApi()
+                    if (restList.isNotEmpty()) return@runCatching restList
+                }
+                if (isPermissionDeniedError(serverErr)) throw serverErr
+                db.collection(path).get().await()
+            }
+            val parsed = snap.toObjects(CloudUserAccount::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedByDescending { it.updatedAt?.toDate()?.time ?: it.createdAt?.toDate()?.time ?: 0L }
+            if (parsed.isEmpty() && hasVerifiedCloudAdminAuth() && !isRunningUnderRobolectric()) {
+                val restList = fetchAllUserAccountsViaRestApi()
+                if (restList.isNotEmpty()) return@runCatching restList
+            }
+            parsed
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (hasVerifiedCloudAdminAuth() && !isRunningUnderRobolectric()) {
+                val restList = fetchAllUserAccountsViaRestApi()
+                if (restList.isNotEmpty()) return@runCatching restList
+            }
             handleFirestoreError(e, OperationType.LIST, path)
             throw e
         }
@@ -1913,14 +2641,32 @@ class AdminCloudDatabaseRepository(
             val snap = try {
                 db.collection(path).get(Source.SERVER).await()
             } catch (serverErr: Exception) {
-                if (serverErr is CancellationException || isPermissionDeniedError(serverErr)) throw serverErr
+                if (serverErr is CancellationException) throw serverErr
+                if (hasVerifiedCloudAdminAuth() && !isRunningUnderRobolectric()) {
+                    if (isPermissionDeniedError(serverErr)) {
+                        runCatching { auth.currentUser?.getIdToken(true)?.await() }
+                        ensureAdminDocIfEligible()
+                    }
+                    val restList = fetchAppInstallationsViaRestApi()
+                    if (restList.isNotEmpty()) return@runCatching restList
+                }
+                if (isPermissionDeniedError(serverErr)) throw serverErr
                 db.collection(path).get().await()
             }
-            snap.toObjects(CloudAppInstallation::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            val parsed = snap.toObjects(CloudAppInstallation::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 .sortedByDescending { it.updatedAt?.toDate()?.time ?: 0L }
+            if (parsed.isEmpty() && hasVerifiedCloudAdminAuth() && !isRunningUnderRobolectric()) {
+                val restList = fetchAppInstallationsViaRestApi()
+                if (restList.isNotEmpty()) return@runCatching restList
+            }
+            parsed
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (hasVerifiedCloudAdminAuth() && !isRunningUnderRobolectric()) {
+                val restList = fetchAppInstallationsViaRestApi()
+                if (restList.isNotEmpty()) return@runCatching restList
+            }
             handleFirestoreError(e, OperationType.LIST, path)
             throw e
         }
@@ -1943,6 +2689,9 @@ class AdminCloudDatabaseRepository(
         isAdmin: Boolean = false,
         role: String = if (isAdmin) "Admin" else "User"
     ): Result<Unit> = runCatching {
+        if (isUserDeletedInCloud(username, email)) {
+            throw IllegalStateException("Account '@${username.trim().removePrefix("@")}' was deleted by the administrator.")
+        }
         val safeUsername = username.trim().removePrefix("@").ifBlank { "guest" }.take(60)
         val safeName = name.trim().ifBlank { safeUsername }.take(100)
         val safeEmail = email.trim().take(150)
@@ -2021,7 +2770,10 @@ class AdminCloudDatabaseRepository(
                 docRef.get().await()
             }
             if (snap.exists()) {
-                return@runCatching snap.toObject(CloudUpdateDownload::class.java)
+                return@runCatching snap.toObject(
+                    CloudUpdateDownload::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )
             }
         } catch (e: CancellationException) {
             throw e
@@ -2059,6 +2811,9 @@ class AdminCloudDatabaseRepository(
         val installations = mutableListOf<CloudAppInstallation>()
         val versionsToCheck = buildList {
             if (targetVersionCode > 1L) add(targetVersionCode)
+            if (CURRENT_RELEASE_VERSION_CODE > 1L && CURRENT_RELEASE_VERSION_CODE != targetVersionCode) {
+                add(CURRENT_RELEASE_VERSION_CODE)
+            }
         }
 
         for (adminEmail in ADMIN_EMAILS) {
@@ -2101,16 +2856,601 @@ class AdminCloudDatabaseRepository(
             val snap = try {
                 db.collection(path).get(Source.SERVER).await()
             } catch (serverErr: Exception) {
-                if (serverErr is CancellationException || isPermissionDeniedError(serverErr)) throw serverErr
+                if (serverErr is CancellationException) throw serverErr
+                if (hasVerifiedCloudAdminAuth() && !isRunningUnderRobolectric()) {
+                    if (isPermissionDeniedError(serverErr)) {
+                        runCatching { auth.currentUser?.getIdToken(true)?.await() }
+                        ensureAdminDocIfEligible()
+                    }
+                    val restList = fetchUpdateDownloadsViaRestApi()
+                    if (restList.isNotEmpty()) return@runCatching restList
+                }
+                if (isPermissionDeniedError(serverErr)) throw serverErr
                 db.collection(path).get().await()
             }
-            snap.toObjects(CloudUpdateDownload::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            val parsed = snap.toObjects(CloudUpdateDownload::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 .sortedByDescending { it.downloadedAt?.toDate()?.time ?: 0L }
+            if (parsed.isEmpty() && hasVerifiedCloudAdminAuth() && !isRunningUnderRobolectric()) {
+                val restList = fetchUpdateDownloadsViaRestApi()
+                if (restList.isNotEmpty()) return@runCatching restList
+            }
+            parsed
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (hasVerifiedCloudAdminAuth() && !isRunningUnderRobolectric()) {
+                val restList = fetchUpdateDownloadsViaRestApi()
+                if (restList.isNotEmpty()) return@runCatching restList
+            }
             handleFirestoreError(e, OperationType.LIST, path)
             throw e
+        }
+    }
+
+    /**
+     * Real-time Firestore snapshot listener for `/user_accounts` (Admin-only)
+     * with REST initial seed + automatic exponential backoff retry on transient errors.
+     */
+    fun observeAllUserAccountsForAdmin(): Flow<List<CloudUserAccount>> = flow {
+        val path = "user_accounts"
+        ensureAdminDocIfEligible()
+        if (hasVerifiedCloudAdminAuth() && !isRunningUnderRobolectric()) {
+            val initialRest = fetchAllUserAccountsViaRestApi()
+            if (initialRest.isNotEmpty()) emit(initialRest)
+        }
+
+        var attempt = 0
+        while (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive != false) {
+            try {
+                emitAll(
+                    db.collection(path)
+                        .snapshots(com.google.firebase.firestore.MetadataChanges.INCLUDE)
+                        .map { snapshot ->
+                            snapshot.toObjects(
+                                CloudUserAccount::class.java,
+                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                            ).sortedByDescending { it.updatedAt?.toDate()?.time ?: it.createdAt?.toDate()?.time ?: 0L }
+                        }
+                )
+                break
+            } catch (e: CancellationException) {
+                throw e
+            } catch (error: Throwable) {
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                val exceptionToLog = firestoreError ?: (error as? Exception)
+                if (exceptionToLog != null) {
+                    handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                }
+                val isPermDenied = firestoreError != null && isPermissionDeniedError(firestoreError)
+                if (isPermDenied && (!hasVerifiedCloudAdminAuth() || attempt >= 4)) {
+                    throw error
+                }
+                if (isPermDenied && hasVerifiedCloudAdminAuth()) {
+                    runCatching { auth.currentUser?.getIdToken(true)?.await() }
+                    ensureAdminDocIfEligible()
+                }
+                if (hasVerifiedCloudAdminAuth() && !isRunningUnderRobolectric()) {
+                    val restFallback = fetchAllUserAccountsViaRestApi()
+                    if (restFallback.isNotEmpty()) emit(restFallback)
+                }
+                attempt++
+                kotlinx.coroutines.delay(minOf(30_000L, 4_000L * attempt))
+            }
+        }
+    }
+
+    /**
+     * Real-time Firestore snapshot listener for `/app_installations` (Admin-only)
+     * with REST initial seed + automatic exponential backoff retry on transient errors.
+     */
+    fun observeAppInstallationsForAdmin(): Flow<List<CloudAppInstallation>> = flow {
+        val path = "app_installations"
+        ensureAdminDocIfEligible()
+        if (hasVerifiedCloudAdminAuth() && !isRunningUnderRobolectric()) {
+            val initialRest = fetchAppInstallationsViaRestApi()
+            if (initialRest.isNotEmpty()) emit(initialRest)
+        }
+
+        var attempt = 0
+        while (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive != false) {
+            try {
+                emitAll(
+                    db.collection(path)
+                        .snapshots(com.google.firebase.firestore.MetadataChanges.INCLUDE)
+                        .map { snapshot ->
+                            snapshot.toObjects(
+                                CloudAppInstallation::class.java,
+                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                            ).sortedByDescending { it.updatedAt?.toDate()?.time ?: 0L }
+                        }
+                )
+                break
+            } catch (e: CancellationException) {
+                throw e
+            } catch (error: Throwable) {
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                val exceptionToLog = firestoreError ?: (error as? Exception)
+                if (exceptionToLog != null) {
+                    handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                }
+                val isPermDenied = firestoreError != null && isPermissionDeniedError(firestoreError)
+                if (isPermDenied && (!hasVerifiedCloudAdminAuth() || attempt >= 4)) {
+                    throw error
+                }
+                if (isPermDenied && hasVerifiedCloudAdminAuth()) {
+                    runCatching { auth.currentUser?.getIdToken(true)?.await() }
+                    ensureAdminDocIfEligible()
+                }
+                if (hasVerifiedCloudAdminAuth() && !isRunningUnderRobolectric()) {
+                    val restFallback = fetchAppInstallationsViaRestApi()
+                    if (restFallback.isNotEmpty()) emit(restFallback)
+                }
+                attempt++
+                kotlinx.coroutines.delay(minOf(30_000L, 4_000L * attempt))
+            }
+        }
+    }
+
+    /**
+     * Real-time Firestore snapshot listener for `/update_downloads` (Admin-only)
+     * with REST initial seed + automatic exponential backoff retry on transient errors.
+     */
+    fun observeUpdateDownloadsForAdmin(): Flow<List<CloudUpdateDownload>> = flow {
+        val path = "update_downloads"
+        ensureAdminDocIfEligible()
+        if (hasVerifiedCloudAdminAuth() && !isRunningUnderRobolectric()) {
+            val initialRest = fetchUpdateDownloadsViaRestApi()
+            if (initialRest.isNotEmpty()) emit(initialRest)
+        }
+
+        var attempt = 0
+        while (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive != false) {
+            try {
+                emitAll(
+                    db.collection(path)
+                        .snapshots(com.google.firebase.firestore.MetadataChanges.INCLUDE)
+                        .map { snapshot ->
+                            snapshot.toObjects(
+                                CloudUpdateDownload::class.java,
+                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                            ).sortedByDescending { it.downloadedAt?.toDate()?.time ?: 0L }
+                        }
+                )
+                break
+            } catch (e: CancellationException) {
+                throw e
+            } catch (error: Throwable) {
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                val exceptionToLog = firestoreError ?: (error as? Exception)
+                if (exceptionToLog != null) {
+                    handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                }
+                val isPermDenied = firestoreError != null && isPermissionDeniedError(firestoreError)
+                if (isPermDenied && (!hasVerifiedCloudAdminAuth() || attempt >= 4)) {
+                    throw error
+                }
+                if (isPermDenied && hasVerifiedCloudAdminAuth()) {
+                    runCatching { auth.currentUser?.getIdToken(true)?.await() }
+                    ensureAdminDocIfEligible()
+                }
+                if (hasVerifiedCloudAdminAuth() && !isRunningUnderRobolectric()) {
+                    val restFallback = fetchUpdateDownloadsViaRestApi()
+                    if (restFallback.isNotEmpty()) emit(restFallback)
+                }
+                attempt++
+                kotlinx.coroutines.delay(minOf(30_000L, 4_000L * attempt))
+            }
+        }
+    }
+
+    /**
+     * Real-time Firestore snapshot listener for `/login_events` (Admin-only)
+     * so every user who ever opened/signed into the app is discovered automatically.
+     */
+    fun observeLoginEventsForAdmin(): Flow<List<CloudLoginEvent>> = flow {
+        val path = "login_events"
+        ensureAdminDocIfEligible()
+        if (hasVerifiedCloudAdminAuth() && !isRunningUnderRobolectric()) {
+            val initialRest = fetchLoginEventsViaRestApi()
+            if (initialRest.isNotEmpty()) emit(initialRest)
+        }
+
+        var attempt = 0
+        while (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive != false) {
+            try {
+                emitAll(
+                    db.collection(path)
+                        .snapshots(com.google.firebase.firestore.MetadataChanges.INCLUDE)
+                        .map { snapshot ->
+                            snapshot.toObjects(
+                                CloudLoginEvent::class.java,
+                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                            ).sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                        }
+                )
+                break
+            } catch (e: CancellationException) {
+                throw e
+            } catch (error: Throwable) {
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                val exceptionToLog = firestoreError ?: (error as? Exception)
+                if (exceptionToLog != null) {
+                    handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                }
+                val isPermDenied = firestoreError != null && isPermissionDeniedError(firestoreError)
+                if (isPermDenied && (!hasVerifiedCloudAdminAuth() || attempt >= 4)) {
+                    throw error
+                }
+                if (isPermDenied && hasVerifiedCloudAdminAuth()) {
+                    runCatching { auth.currentUser?.getIdToken(true)?.await() }
+                    ensureAdminDocIfEligible()
+                }
+                if (hasVerifiedCloudAdminAuth() && !isRunningUnderRobolectric()) {
+                    val restFallback = fetchLoginEventsViaRestApi()
+                    if (restFallback.isNotEmpty()) emit(restFallback)
+                }
+                attempt++
+                kotlinx.coroutines.delay(minOf(30_000L, 4_000L * attempt))
+            }
+        }
+    }
+
+    /**
+     * Permanently deletes a user account from Cloud Database and writes a persistent tombstone
+     * in `/deleted_users/{accountId}` so deleted devices are signed out and blocked from recreating records:
+     * - `/deleted_users/{accountId}` (created FIRST)
+     * - `/user_accounts/{accountId}`
+     * - `/user_files/{accountId}`
+     * - `/app_installations/{accountId}`
+     * - `/update_downloads` for that username
+     * - `/login_events` for that username / userId
+     */
+    suspend fun purgeMistakenAdminTombstones(
+        adminEmail: String = auth.currentUser?.email.orEmpty(),
+        localUsername: String = ""
+    ) {
+        if (isRunningUnderRobolectric() || !hasVerifiedCloudAdminAuth()) return
+        runCatching { auth.currentUser?.getIdToken(true)?.await() }
+        ensureAdminDocIfEligible()
+
+        val handlesToRestore = linkedSetOf<String>().apply {
+            addAll(ADMIN_USERNAMES)
+            add("jashwanth")
+            add("kmjashwanth01_gmail_com")
+            val normEmailPrefix = normalizeAccountId(adminEmail.substringBefore("@"))
+            if (normEmailPrefix.isNotBlank() && normEmailPrefix != "trader") {
+                add(normEmailPrefix)
+            }
+            val normLocal = normalizeAccountId(localUsername)
+            if (normLocal.isNotBlank() && normLocal != "trader" && isAuthorizedAdminEmail(adminEmail)) {
+                add(normLocal)
+            }
+        }
+
+        // Scan /deleted_users so any variant docId (mixed case, suffix, etc.) for an admin is removed too
+        runCatching {
+            val snap = db.collection("deleted_users").get(Source.SERVER).await()
+            for (doc in snap.documents) {
+                val docId = doc.id
+                val normId = normalizeAccountId(docId)
+                val fUser = doc.getString("username").orEmpty()
+                val fAcc = doc.getString("accountId").orEmpty()
+                val matchesAdmin = isAuthorizedAdminUsernameOrEmail(docId, "") ||
+                    isAuthorizedAdminUsernameOrEmail(fUser, "") ||
+                    isAuthorizedAdminUsernameOrEmail(fAcc, "") ||
+                    normId in handlesToRestore ||
+                    normalizeAccountId(fUser) in handlesToRestore ||
+                    normalizeAccountId(fAcc) in handlesToRestore
+                if (matchesAdmin) {
+                    handlesToRestore.add(docId)
+                }
+            }
+        }
+
+        for (docId in handlesToRestore) {
+            if (docId.isBlank()) continue
+            runCatching { db.collection("deleted_users").document(docId).delete().await() }
+            runCatching { deleteDocumentViaFirestoreRestApi("deleted_users", docId) }
+        }
+
+        // Restore kmjashwanth01@gmail.com account record in Cloud Firestore if missing after accidental deletion
+        val jashAccMissing = runCatching {
+            val snap = db.collection("user_accounts").document("kmjashwanth01").get(Source.SERVER).await()
+            !snap.exists()
+        }.getOrDefault(false)
+        if (jashAccMissing) {
+            runCatching {
+                saveUserAccount(
+                    username = "kmjashwanth01",
+                    name = "K.M. Jashwanth",
+                    city = "Coimbatore",
+                    role = "Bullion Administrator",
+                    isDarkMode = true,
+                    isAppLockEnabled = false,
+                    isBiometricEnabled = false,
+                    email = "kmjashwanth01@gmail.com",
+                    phone = "",
+                    pin4Digit = "1234",
+                    explicitAccountId = "kmjashwanth01"
+                )
+            }
+        }
+    }
+
+    suspend fun deleteUserAccountFromDatabase(
+        targetUsername: String,
+        targetEmail: String = "",
+        extraIds: Collection<String> = emptyList()
+    ): Result<Unit> = runCatching {
+        val adminUid = auth.currentUser?.uid
+            ?: throw IllegalStateException("Verified Admin Google Sign-In required to delete users from Cloud Database.")
+        if (!hasVerifiedCloudAdminAuth()) {
+            throw IllegalStateException("Sign in with an authorized Admin email (kmjashwanth01@gmail.com, krsmcxofficial@gmail.com, or ks95025@gmail.com) first.")
+        }
+        val cleanUsername = normalizeAccountId(targetUsername)
+        if (cleanUsername.isBlank()) throw IllegalArgumentException("Username cannot be blank.")
+        val isProtectedOwnerHandle = cleanUsername == "jashwanth" &&
+            (targetEmail.isBlank() || isAuthorizedAdminEmail(targetEmail))
+        if (isAuthorizedAdminUsernameOrEmail(targetUsername, targetEmail) ||
+            isProtectedOwnerHandle ||
+            extraIds.any { isAuthorizedAdminUsernameOrEmail(it, targetEmail) }
+        ) {
+            throw IllegalStateException("Authorized Admin accounts cannot be deleted.")
+        }
+
+        runCatching { auth.currentUser?.getIdToken(true)?.await() }
+        ensureAdminDocIfEligible()
+
+        val validDocIdRegex = Regex("^[a-zA-Z0-9_\\-\\.]+$")
+        val rawLowerUser = targetUsername.trim().removePrefix("@").lowercase()
+        val cleanEmail = targetEmail.trim().lowercase()
+        val rawEmailPrefix = cleanEmail.substringBefore("@").takeIf { cleanEmail.contains("@") }.orEmpty()
+
+        val normalizedHandles = linkedSetOf<String>().apply {
+            add(cleanUsername)
+            if (rawEmailPrefix.isNotBlank() && rawEmailPrefix != "trader") {
+                add(normalizeAccountId(rawEmailPrefix))
+            }
+            for (extra in extraIds) {
+                val n = normalizeAccountId(extra)
+                if (n.isNotBlank() && n != "trader") add(n)
+            }
+        }
+        val candidateDocIds = linkedSetOf<String>().apply {
+            addAll(normalizedHandles)
+            if (rawLowerUser.matches(validDocIdRegex)) add(rawLowerUser)
+            if (rawEmailPrefix.isNotBlank() && rawEmailPrefix != "trader" && rawEmailPrefix.matches(validDocIdRegex)) {
+                add(rawEmailPrefix)
+            }
+            for (extra in extraIds) {
+                val raw = extra.trim().removePrefix("@")
+                if (raw.matches(validDocIdRegex)) {
+                    add(raw)
+                    add(raw.lowercase())
+                }
+            }
+        }
+
+        val deletedByValue = (auth.currentUser?.email?.trim()?.takeIf { it.isNotBlank() } ?: adminUid).take(128)
+
+        suspend fun writeTombstone(handleId: String, displayUser: String = handleId) {
+            val safeId = handleId.trim().take(128)
+            if (!safeId.matches(validDocIdRegex)) return
+            val tombstonePayload = mapOf(
+                "accountId" to safeId,
+                "username" to displayUser.trim().removePrefix("@").ifBlank { safeId }.take(60),
+                "deletedBy" to deletedByValue,
+                "reason" to "Deleted by Admin",
+                "deletedAt" to FieldValue.serverTimestamp()
+            )
+            val tombstoneRef = db.collection("deleted_users").document(safeId)
+            try {
+                tombstoneRef.set(tombstonePayload).await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isPermissionDeniedError(e)) {
+                    runCatching { auth.currentUser?.getIdToken(true)?.await() }
+                    ensureAdminDocIfEligible()
+                    val retryOk = runCatching { tombstoneRef.set(tombstonePayload).await() }.isSuccess
+                    if (retryOk) return
+                }
+                val restOk = !isPermissionDeniedError(e) &&
+                    syncViaFirestoreRestApi("deleted_users", safeId, tombstonePayload)
+                if (!restOk && safeId == cleanUsername) {
+                    handleFirestoreError(e, OperationType.WRITE, tombstoneRef.path)
+                    throw e
+                }
+            }
+        }
+
+        suspend fun deleteDocById(collection: String, docId: String, failOnError: Boolean = false) {
+            val ref = db.collection(collection).document(docId)
+            try {
+                ref.delete().await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isPermissionDeniedError(e)) {
+                    runCatching { auth.currentUser?.getIdToken(true)?.await() }
+                    ensureAdminDocIfEligible()
+                    if (runCatching { ref.delete().await() }.isSuccess) return
+                }
+                val restOk = !isPermissionDeniedError(e) && deleteDocumentViaFirestoreRestApi(collection, docId)
+                if (!restOk && failOnError) {
+                    handleFirestoreError(e, OperationType.DELETE, ref.path)
+                    throw e
+                }
+            }
+        }
+
+        fun matchesTarget(
+            docId: String,
+            usernameField: String?,
+            userIdField: String?,
+            emailField: String?,
+            isDownloadsCollection: Boolean = false
+        ): Boolean {
+            val rawIdLower = docId.trim().lowercase()
+            if (docId in candidateDocIds || rawIdLower in candidateDocIds) return true
+            if (normalizeAccountId(docId) in normalizedHandles) return true
+
+            val uClean = usernameField?.trim()?.removePrefix("@").orEmpty()
+            if (uClean.isNotBlank()) {
+                if (uClean.lowercase() in candidateDocIds || normalizeAccountId(uClean) in normalizedHandles) return true
+            }
+            val uidClean = userIdField?.trim().orEmpty()
+            if (uidClean.isNotBlank()) {
+                if (uidClean in candidateDocIds || uidClean.lowercase() in candidateDocIds || normalizeAccountId(uidClean) in normalizedHandles) {
+                    return true
+                }
+            }
+            val eClean = emailField?.trim()?.lowercase().orEmpty()
+            if (cleanEmail.isNotBlank() && eClean.isNotBlank() && eClean == cleanEmail) {
+                return true
+            }
+            if (isDownloadsCollection && candidateDocIds.any { rawIdLower.startsWith("${it.lowercase()}_v") }) {
+                return true
+            }
+            return false
+        }
+
+        // 1. Write primary tombstones FIRST so concurrent app syncs are immediately blocked
+        for (handle in candidateDocIds) {
+            writeTombstone(handle, rawLowerUser.ifBlank { cleanUsername })
+        }
+
+        // 2. Scan and purge matching docs across ALL 5 user-related collections (handles UIDs, mixed-case, email matches)
+        val collectionsToPurge = listOf(
+            "user_accounts",
+            "user_files",
+            "app_installations",
+            "update_downloads",
+            "login_events"
+        )
+        for (col in collectionsToPurge) {
+            val isDownloads = col == "update_downloads"
+            val matchedDocIds = linkedSetOf<String>()
+            val sdkSnap = runCatching {
+                if (isRunningUnderRobolectric()) {
+                    db.collection(col).get().await()
+                } else {
+                    db.collection(col).get(Source.SERVER).await()
+                }
+            }.getOrNull()
+            if (sdkSnap != null) {
+                for (doc in sdkSnap.documents) {
+                    val fUser = doc.getString("username")
+                    val fUid = doc.getString("userId")
+                    val fEmail = doc.getString("email")
+                    if (matchesTarget(doc.id, fUser, fUid, fEmail, isDownloads)) {
+                        matchedDocIds.add(doc.id)
+                        if (!fUser.isNullOrBlank()) {
+                            val normU = normalizeAccountId(fUser)
+                            if (normU !in candidateDocIds) {
+                                candidateDocIds.add(normU)
+                                writeTombstone(normU, fUser)
+                            }
+                        }
+                        if (!fUid.isNullOrBlank() && fUid != "trader") {
+                            val normUid = normalizeAccountId(fUid)
+                            if (normUid !in candidateDocIds) {
+                                candidateDocIds.add(normUid)
+                                writeTombstone(normUid, fUser ?: fUid)
+                            }
+                        }
+                    }
+                }
+            } else if (!isRunningUnderRobolectric()) {
+                val restDocs = runCollectionQueryViaRestApi(col, limit = 500)
+                for (d in restDocs) {
+                    val fUser = extractRestFieldString(d.fields, "username")
+                    val fUid = extractRestFieldString(d.fields, "userId")
+                    val fEmail = extractRestFieldString(d.fields, "email")
+                    if (matchesTarget(d.docId, fUser, fUid, fEmail, isDownloads)) {
+                        matchedDocIds.add(d.docId)
+                    }
+                }
+            }
+
+            for (docId in matchedDocIds) {
+                deleteDocById(col, docId, failOnError = (col == "user_accounts" || col == "user_files"))
+            }
+        }
+
+        // 3. Always ensure direct primary document IDs are deleted even if collection list was skipped/cached
+        for (handle in candidateDocIds) {
+            deleteDocById("user_accounts", handle, failOnError = (handle == cleanUsername))
+            deleteDocById("user_files", handle, failOnError = (handle == cleanUsername))
+            deleteDocById("app_installations", handle, failOnError = (handle == cleanUsername))
+        }
+    }
+
+    /**
+     * Mirrors the active 1-second Vijay Bullion / Ravindran Jewellers feed to `/live_rates/current`
+     * over HTTPS whenever a Firebase user is signed in, providing an HTTPS-native fallback stream for
+     * the standalone iPhone and iPad Safari Liquid Glass Web App.
+     */
+    suspend fun publishLiveRatesMirror(
+        feed: VijayBullionFeed,
+        statusModeLabel: String
+    ): Result<Unit> {
+        val currentUser = runCatching { auth.currentUser }.getOrNull()
+            ?: return Result.success(Unit)
+        if (currentUser.uid.isBlank()) return Result.success(Unit)
+        if (!feed.isRealApiConnected) return Result.success(Unit)
+
+        fun bound(v: Double, max: Double): Double =
+            if (v.isFinite()) v.coerceIn(0.0, max) else 0.0
+
+        val safeSource = feed.priceSource.trim().ifBlank { "KRS Live Feed" }.take(100)
+        val safeMode = statusModeLabel.trim().ifBlank { "LIVE_MARKET" }.take(40)
+        val safeServerTime = feed.serverTime.trim().ifBlank { "Live" }.take(40)
+
+        val payload = hashMapOf<String, Any>(
+            "goldBarRate10g" to bound(feed.goldBarRate10g, 5_000_000.0),
+            "silverBarRate1kg" to bound(feed.silverBarRate1kg, 10_000_000.0),
+            "mcxGoldBid" to bound(feed.mcxGoldBid, 5_000_000.0),
+            "mcxGoldAsk" to bound(feed.mcxGoldAsk, 5_000_000.0),
+            "mcxGoldLtp" to bound(feed.mcxGoldLtp, 5_000_000.0),
+            "mcxGoldHigh" to bound(feed.mcxGoldHigh, 5_000_000.0),
+            "mcxGoldLow" to bound(feed.mcxGoldLow, 5_000_000.0),
+            "mcxSilverBid" to bound(feed.mcxSilverBid, 10_000_000.0),
+            "mcxSilverAsk" to bound(feed.mcxSilverAsk, 10_000_000.0),
+            "mcxSilverLtp" to bound(feed.mcxSilverLtp, 10_000_000.0),
+            "mcxSilverHigh" to bound(feed.mcxSilverHigh, 10_000_000.0),
+            "mcxSilverLow" to bound(feed.mcxSilverLow, 10_000_000.0),
+            "spotGoldBid" to bound(feed.spotGoldBid, 200_000.0),
+            "spotGoldAsk" to bound(feed.spotGoldAsk, 200_000.0),
+            "spotSilverBid" to bound(feed.spotSilverBid, 25_000.0),
+            "spotSilverAsk" to bound(feed.spotSilverAsk, 25_000.0),
+            "spotInrBid" to bound(feed.spotInrBid, 1_000.0),
+            "spotInrAsk" to bound(feed.spotInrAsk, 1_000.0),
+            "priceSource" to safeSource,
+            "statusMode" to safeMode,
+            "serverTime" to safeServerTime,
+            "isBroadcastOpen" to feed.isBroadcastOpen,
+            "isOfflineFeedActive" to false,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+
+        val path = "live_rates/current"
+        return try {
+            db.collection("live_rates").document("current").set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
         }
     }
 }

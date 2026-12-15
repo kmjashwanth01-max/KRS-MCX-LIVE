@@ -1,9 +1,14 @@
 package com.example.data
 
+import com.example.model.IndicativeInrRates
+import com.example.model.MarketStatusMode
 import com.example.util.LocationServiceManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -31,6 +36,12 @@ data class LiveNewsFeedItem(
     val pubDate: String
 )
 
+data class WebSearchResult(
+    val title: String,
+    val snippet: String,
+    val url: String = ""
+)
+
 /**
  * JASHX AI Human-Speaking Conversational Knowledge & Live Trending Feeds Engine (2026 Edition).
  * Combines 1-second Vijay Bullion telemetry, live GPS location & weather, real-time Google News RSS feeds,
@@ -51,46 +62,122 @@ object JashxKnowledgeDatabase {
 
     private val defaultTrendingFeeds = listOf(
         LiveNewsFeedItem(
-            category = "BULLION",
-            title = "Gold 999 & MCX Silver see active institutional trading on 1s live bullion desk",
-            source = "Bullion Live",
-            pubDate = "Live Now"
+            category = "BULLION LIVE 1s",
+            title = "Live 1-second bullion stream syncing real-time MCX & Spot rates...",
+            source = "KRS 1s Stream",
+            pubDate = "LIVE 1s"
         ),
         LiveNewsFeedItem(
-            category = "TN POLITICS",
-            title = "Tamil Nadu CM Thiru Joseph Vijay (TVK) accelerates statewide digital governance & youth industrial corridors",
-            source = "TN Secretariat Feed",
-            pubDate = "Today"
-        ),
-        LiveNewsFeedItem(
-            category = "INDIA",
-            title = "PM Narendra Modi & FM Nirmala Sitharaman review manufacturing, digital infrastructure, and bullion import norms",
-            source = "National Desk",
-            pubDate = "Today"
-        ),
-        LiveNewsFeedItem(
-            category = "WORLD",
-            title = "US President Donald Trump & global central banks shape USD/INR forex and international spot gold momentum",
-            source = "Global Markets",
-            pubDate = "Today"
-        ),
-        LiveNewsFeedItem(
-            category = "TECH & AI",
-            title = "JASHX AI (Founded by K.M. Jashwanth) delivers real-time human voice & verified multi-domain intelligence",
-            source = "JASHX AI Official",
-            pubDate = "Live Now"
+            category = "LIVE WEB FEEDS",
+            title = "Fetching current real-time news & market headlines from JASHX AI...",
+            source = "JASHX AI Live",
+            pubDate = "Syncing..."
         )
     )
 
     private val _liveTrendingFeeds = MutableStateFlow<List<LiveNewsFeedItem>>(defaultTrendingFeeds)
     val liveTrendingFeeds: StateFlow<List<LiveNewsFeedItem>> = _liveTrendingFeeds.asStateFlow()
 
+    private val _lastFeedSyncTimestamp = MutableStateFlow(getIstTimeAndDate().first)
+    val lastFeedSyncTimestamp: StateFlow<String> = _lastFeedSyncTimestamp.asStateFlow()
+
+    private val _isSyncingGeminiFeeds = MutableStateFlow(false)
+    val isSyncingGeminiFeeds: StateFlow<Boolean> = _isSyncingGeminiFeeds.asStateFlow()
+
     @Volatile
     private var lastFeedRefreshMs: Long = 0L
 
+    @Volatile
+    private var hasLiveGeminiFeeds: Boolean = false
+
+    @Volatile
+    private var latestGeminiFeedItems: List<LiveNewsFeedItem> = emptyList()
+
+    @Volatile
+    private var latestWebFeedItems: List<LiveNewsFeedItem> = emptyList()
+
+    fun setGeminiFeedSyncing(syncing: Boolean) {
+        _isSyncingGeminiFeeds.value = syncing
+    }
+
+    internal fun mergeAndDeduplicateFeeds(
+        bullionHead: LiveNewsFeedItem?,
+        aiItems: List<LiveNewsFeedItem>,
+        webItems: List<LiveNewsFeedItem>,
+        maxTotal: Int = 18
+    ): List<LiveNewsFeedItem> {
+        val seenKeys = LinkedHashSet<String>()
+        val mergedTail = mutableListOf<LiveNewsFeedItem>()
+
+        fun addIfUnique(item: LiveNewsFeedItem) {
+            if (item.category.startsWith("BULLION LIVE")) return
+            val key = item.title.lowercase(Locale.ENGLISH)
+                .replace(Regex("""[^a-z0-9]"""), "")
+                .take(48)
+            if (key.length > 6 && seenKeys.add(key)) {
+                mergedTail.add(item)
+            }
+        }
+
+        // Interleave live web-grounded AI synthesis + direct multi-source internet & AI ecosystem feeds
+        val maxLen = maxOf(aiItems.size, webItems.size)
+        for (i in 0 until maxLen) {
+            if (i < aiItems.size) addIfUnique(aiItems[i])
+            if (i < webItems.size) addIfUnique(webItems[i])
+            if (mergedTail.size >= maxTotal) break
+        }
+
+        return buildList {
+            if (bullionHead != null) add(bullionHead)
+            addAll(mergedTail.take(maxTotal))
+        }
+    }
+
+    fun updateLiveTrendingFeedsFromAi(
+        aiItems: List<LiveNewsFeedItem>,
+        istTime: String = getIstTimeAndDate().first
+    ) {
+        val cleaned = aiItems.filter { it.title.isNotBlank() }.take(8)
+        if (cleaned.isEmpty()) return
+        latestGeminiFeedItems = cleaned.map { item ->
+            item.copy(pubDate = item.pubDate.ifBlank { "JASHX Live • $istTime" })
+        }
+        hasLiveGeminiFeeds = true
+        _lastFeedSyncTimestamp.value = istTime
+        val currentBullionHead = _liveTrendingFeeds.value.firstOrNull { it.category.startsWith("BULLION LIVE") }
+        _liveTrendingFeeds.value = mergeAndDeduplicateFeeds(
+            bullionHead = currentBullionHead?.copy(pubDate = "LIVE 1s • $istTime"),
+            aiItems = latestGeminiFeedItems,
+            webItems = latestWebFeedItems
+        )
+    }
+
+    fun updateOneSecondLiveFeedTick(
+        feed: VijayBullionFeed,
+        isMarketOpen: Boolean,
+        istTime: String = getIstTimeAndDate().first,
+        marketStatusMode: MarketStatusMode = if (isMarketOpen) MarketStatusMode.LIVE_MARKET else MarketStatusMode.MARKET_CLOSED,
+        indicativeRates: IndicativeInrRates? = null
+    ) {
+        _lastFeedSyncTimestamp.value = istTime
+        val statusTag = when (marketStatusMode) {
+            MarketStatusMode.LIVE_MARKET -> "LIVE 1s"
+            MarketStatusMode.MARKET_CLOSED -> "CLOSED"
+            MarketStatusMode.DATA_DELAYED -> "DELAYED"
+        }
+        val bullionCard = LiveNewsFeedItem(
+            category = "BULLION LIVE 1s",
+            title = "Gold ₹${String.format(Locale.US, "%,.0f", feed.goldBarRate10g)} | Silver ₹${String.format(Locale.US, "%,.0f", feed.silverBarRate1kg)} | Spot $${String.format(Locale.US, "%.2f", feed.spotGoldBid)}/$${String.format(Locale.US, "%.2f", feed.spotSilverBid)}",
+            source = "KRS $statusTag",
+            pubDate = "${marketStatusMode.label} • $istTime"
+        )
+        val existingTail = _liveTrendingFeeds.value.filterNot { it.category.startsWith("BULLION LIVE") }
+        _liveTrendingFeeds.value = listOf(bullionCard) + existingTail
+    }
+
     fun refreshLiveFeedsAsync(force: Boolean = false) {
         val now = System.currentTimeMillis()
-        if (!force && now - lastFeedRefreshMs < 45_000L) return
+        if (!force && now - lastFeedRefreshMs < 15_000L) return
         lastFeedRefreshMs = now
 
         scope.launch {
@@ -102,29 +189,130 @@ object JashxKnowledgeDatabase {
 
     suspend fun refreshAndGetLiveHeadlines(
         topic: String? = null,
-        limitPerTopic: Int = 2
+        limitPerTopic: Int = 2,
+        force: Boolean = false
     ): List<LiveNewsFeedItem> = withContext(Dispatchers.IO) {
         val combined = mutableListOf<LiveNewsFeedItem>()
         try {
-            if (!topic.isNullOrBlank()) {
-                fetchGoogleNewsRss(topic, "LIVE WEB", limitPerTopic.coerceAtLeast(4)).let {
-                    combined.addAll(it)
+            val sourceResults = coroutineScope {
+                val tasks = mutableListOf<kotlinx.coroutines.Deferred<List<LiveNewsFeedItem>>>()
+                if (!topic.isNullOrBlank()) {
+                    tasks += async {
+                        withTimeoutOrNull(3_200L) {
+                            fetchGoogleNewsRss(topic, "LIVE WEB", limitPerTopic.coerceAtLeast(4))
+                        }.orEmpty()
+                    }
                 }
+                // Multi-source Indian & Global Bullion / Market feeds
+                tasks += async {
+                    withTimeoutOrNull(3_200L) {
+                        fetchGoogleNewsRss("Gold Silver MCX rate India", "BULLION", limitPerTopic)
+                    }.orEmpty()
+                }
+                tasks += async {
+                    withTimeoutOrNull(3_200L) {
+                        fetchRssOrAtomFeed(
+                            url = "https://economictimes.indiatimes.com/markets/commodities/rssfeeds/1808152121.cms",
+                            categoryLabel = "COMMODITIES",
+                            defaultSource = "Economic Times",
+                            limit = limitPerTopic
+                        )
+                    }.orEmpty()
+                }
+                tasks += async {
+                    withTimeoutOrNull(3_200L) {
+                        fetchRssOrAtomFeed(
+                            url = "https://www.livemint.com/rss/markets",
+                            categoryLabel = "MARKETS",
+                            defaultSource = "LiveMint",
+                            limit = limitPerTopic
+                        )
+                    }.orEmpty()
+                }
+                // Other AI Apps & Global Tech Ecosystem (ChatGPT, Claude, Perplexity, Grok, DeepSeek, Copilot)
+                tasks += async {
+                    withTimeoutOrNull(3_200L) {
+                        fetchGoogleNewsRss(
+                            query = "ChatGPT OR Claude OR Perplexity OR Grok OR DeepSeek AI model update",
+                            categoryLabel = "AI APPS",
+                            limit = limitPerTopic.coerceAtLeast(3)
+                        )
+                    }.orEmpty()
+                }
+                tasks += async {
+                    withTimeoutOrNull(3_200L) {
+                        fetchHackerNewsAiAndTechStories(limit = limitPerTopic.coerceAtLeast(3))
+                    }.orEmpty()
+                }
+                // BBC World, Business & Tech Live RSS
+                tasks += async {
+                    withTimeoutOrNull(3_200L) {
+                        fetchRssOrAtomFeed(
+                            url = "https://feeds.bbci.co.uk/news/business/rss.xml",
+                            categoryLabel = "GLOBAL BIZ",
+                            defaultSource = "BBC Business",
+                            limit = limitPerTopic
+                        )
+                    }.orEmpty()
+                }
+                tasks += async {
+                    withTimeoutOrNull(3_200L) {
+                        fetchRssOrAtomFeed(
+                            url = "https://feeds.bbci.co.uk/news/technology/rss.xml",
+                            categoryLabel = "TECH & AI",
+                            defaultSource = "BBC Tech",
+                            limit = limitPerTopic
+                        )
+                    }.orEmpty()
+                }
+                tasks += async {
+                    withTimeoutOrNull(3_200L) {
+                        fetchRssOrAtomFeed(
+                            url = "https://feeds.bbci.co.uk/news/world/rss.xml",
+                            categoryLabel = "WORLD",
+                            defaultSource = "BBC World",
+                            limit = limitPerTopic
+                        )
+                    }.orEmpty()
+                }
+                // India, Tamil Nadu & Wikimedia Live World Trends
+                tasks += async {
+                    withTimeoutOrNull(3_200L) {
+                        fetchRssOrAtomFeed(
+                            url = "https://www.thehindu.com/news/national/feeder/default.rss",
+                            categoryLabel = "INDIA",
+                            defaultSource = "The Hindu",
+                            limit = limitPerTopic
+                        )
+                    }.orEmpty()
+                }
+                tasks += async {
+                    withTimeoutOrNull(3_200L) {
+                        fetchGoogleNewsRss("Tamil Nadu politics Chennai", "TN POLITICS", limitPerTopic)
+                    }.orEmpty()
+                }
+                tasks += async {
+                    withTimeoutOrNull(3_200L) {
+                        fetchWikimediaCurrentNewsAndTrends(limit = limitPerTopic.coerceAtLeast(2))
+                    }.orEmpty()
+                }
+                tasks.awaitAll()
             }
-            fetchGoogleNewsRss("Gold Silver MCX rate India", "BULLION", limitPerTopic).let { combined.addAll(it) }
-            fetchGoogleNewsRss("Tamil Nadu politics Chennai", "TN POLITICS", limitPerTopic).let { combined.addAll(it) }
-            fetchGoogleNewsRss("India economy politics today", "INDIA", limitPerTopic).let { combined.addAll(it) }
-            fetchGoogleNewsRss("World geopolitics economy today", "WORLD", limitPerTopic).let { combined.addAll(it) }
 
-            if (combined.isNotEmpty() && topic.isNullOrBlank()) {
-                _liveTrendingFeeds.value = combined
+            sourceResults.forEach { combined.addAll(it) }
+
+            val generalWebItems = combined.filterNot { it.category == "LIVE WEB" }
+            if (generalWebItems.isNotEmpty()) {
+                latestWebFeedItems = generalWebItems
+                val (istTime, _) = getIstTimeAndDate()
+                val bullionHead = _liveTrendingFeeds.value.firstOrNull { it.category.startsWith("BULLION LIVE") }
+                _liveTrendingFeeds.value = mergeAndDeduplicateFeeds(
+                    bullionHead = bullionHead,
+                    aiItems = latestGeminiFeedItems,
+                    webItems = generalWebItems
+                )
+                _lastFeedSyncTimestamp.value = istTime
                 lastFeedRefreshMs = System.currentTimeMillis()
-            } else if (combined.isNotEmpty()) {
-                val general = combined.filterNot { it.category == "LIVE WEB" }
-                if (general.isNotEmpty()) {
-                    _liveTrendingFeeds.value = general
-                    lastFeedRefreshMs = System.currentTimeMillis()
-                }
             }
         } catch (_: Throwable) {}
         if (combined.isNotEmpty()) combined else _liveTrendingFeeds.value
@@ -134,81 +322,296 @@ object JashxKnowledgeDatabase {
         query: String,
         categoryLabel: String = "LIVE NEWS",
         limit: Int = 3
+    ): List<LiveNewsFeedItem> {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val url = "https://news.google.com/rss/search?q=$encoded&hl=en-IN&gl=IN&ceid=IN:en"
+        return fetchRssOrAtomFeed(
+            url = url,
+            categoryLabel = categoryLabel,
+            defaultSource = "Live News",
+            limit = limit
+        )
+    }
+
+    suspend fun fetchRssOrAtomFeed(
+        url: String,
+        categoryLabel: String,
+        defaultSource: String,
+        limit: Int = 3
     ): List<LiveNewsFeedItem> = withContext(Dispatchers.IO) {
-        val items = mutableListOf<LiveNewsFeedItem>()
         try {
-            val encoded = URLEncoder.encode(query, "UTF-8")
-            val url = "https://news.google.com/rss/search?q=$encoded&hl=en-IN&gl=IN&ceid=IN:en"
             val req = Request.Builder()
                 .url(url)
-                .header("User-Agent", "Mozilla/5.0 (Android; JashxAI/2.0)")
+                .header("User-Agent", "Mozilla/5.0 (Android; JashxAI/4.0)")
                 .build()
             fastHttpClient.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) {
                     val xml = resp.body?.string()
                     if (!xml.isNullOrBlank()) {
-                        val factory = XmlPullParserFactory.newInstance()
-                        val parser = factory.newPullParser()
-                        parser.setInput(StringReader(xml))
-                        var eventType = parser.eventType
-                        var insideItem = false
-                        var title = ""
-                        var source = "Live Feed"
-                        var pubDate = "Today"
-
-                        while (eventType != XmlPullParser.END_DOCUMENT && items.size < limit) {
-                            val tagName = parser.name
-                            when (eventType) {
-                                XmlPullParser.START_TAG -> {
-                                    if (tagName.equals("item", ignoreCase = true)) {
-                                        insideItem = true
-                                        title = ""
-                                        source = "Live Feed"
-                                        pubDate = "Today"
-                                    } else if (insideItem) {
-                                        when {
-                                            tagName.equals("title", ignoreCase = true) -> {
-                                                title = parser.nextText().trim()
-                                            }
-                                            tagName.equals("source", ignoreCase = true) -> {
-                                                source = parser.nextText().trim()
-                                            }
-                                            tagName.equals("pubDate", ignoreCase = true) -> {
-                                                val rawDate = parser.nextText().trim()
-                                                pubDate = rawDate.take(16).ifBlank { "Today" }
-                                            }
-                                        }
-                                    }
-                                }
-                                XmlPullParser.END_TAG -> {
-                                    if (tagName.equals("item", ignoreCase = true) && insideItem) {
-                                        insideItem = false
-                                        val cleanTitle = com.example.util.BrandSanitizer.sanitizeForUserDisplay(
-                                            title.substringBeforeLast(" - ").trim()
-                                        )
-                                        val cleanSource = com.example.util.BrandSanitizer.sanitizeForUserDisplay(
-                                            source.ifBlank { "Live Feed" }
-                                        )
-                                        if (cleanTitle.isNotBlank()) {
-                                            items.add(
-                                                LiveNewsFeedItem(
-                                                    category = categoryLabel,
-                                                    title = cleanTitle,
-                                                    source = cleanSource,
-                                                    pubDate = pubDate
-                                                )
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            eventType = parser.next()
-                        }
+                        return@withContext parseRssOrAtomXml(
+                            xml = xml,
+                            categoryLabel = categoryLabel,
+                            defaultSource = defaultSource,
+                            limit = limit
+                        )
                     }
                 }
             }
         } catch (_: Exception) {}
-        items
+        emptyList()
+    }
+
+    internal fun parseRssOrAtomXml(
+        xml: String,
+        categoryLabel: String,
+        defaultSource: String = "Live Feed",
+        limit: Int = 3
+    ): List<LiveNewsFeedItem> {
+        val items = mutableListOf<LiveNewsFeedItem>()
+        val factory = runCatching { XmlPullParserFactory.newInstance() }.getOrNull()
+        if (factory != null) {
+            try {
+                val parser = factory.newPullParser()
+                parser.setInput(StringReader(xml))
+                var eventType = parser.eventType
+                var insideItem = false
+                var title = ""
+                var source = defaultSource
+                var pubDate = "Live"
+
+                while (eventType != XmlPullParser.END_DOCUMENT && items.size < limit) {
+                    val tagName = parser.name
+                    when (eventType) {
+                        XmlPullParser.START_TAG -> {
+                            if (tagName.equals("item", ignoreCase = true) || tagName.equals("entry", ignoreCase = true)) {
+                                insideItem = true
+                                title = ""
+                                source = defaultSource
+                                pubDate = "Live"
+                            } else if (insideItem) {
+                                when {
+                                    tagName.equals("title", ignoreCase = true) -> {
+                                        title = parser.nextText().trim()
+                                    }
+                                    tagName.equals("source", ignoreCase = true) -> {
+                                        val srcText = parser.nextText().trim()
+                                        if (srcText.isNotBlank()) source = srcText
+                                    }
+                                    tagName.equals("pubDate", ignoreCase = true) ||
+                                        tagName.equals("updated", ignoreCase = true) ||
+                                        tagName.equals("published", ignoreCase = true) -> {
+                                        val rawDate = parser.nextText().trim()
+                                        pubDate = rawDate.take(16).ifBlank { "Live" }
+                                    }
+                                }
+                            }
+                        }
+                        XmlPullParser.END_TAG -> {
+                            if ((tagName.equals("item", ignoreCase = true) || tagName.equals("entry", ignoreCase = true)) && insideItem) {
+                                insideItem = false
+                                val strippedTitle = if (defaultSource == "Live News" && title.contains(" - ")) {
+                                    title.substringBeforeLast(" - ").trim()
+                                } else {
+                                    title.trim()
+                                }
+                                val cleanTitle = com.example.util.BrandSanitizer.sanitizeForUserDisplay(strippedTitle)
+                                val cleanSource = com.example.util.BrandSanitizer.sanitizeForUserDisplay(
+                                    source.ifBlank { defaultSource }
+                                )
+                                if (cleanTitle.isNotBlank()) {
+                                    items.add(
+                                        LiveNewsFeedItem(
+                                            category = categoryLabel,
+                                            title = cleanTitle,
+                                            source = cleanSource,
+                                            pubDate = pubDate
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    eventType = parser.next()
+                }
+                if (items.isNotEmpty()) return items
+            } catch (_: Exception) {}
+        }
+
+        // Standard JDK DOM fallback (handles RSS & Atom even in plain JVM without Android XmlPullParser)
+        try {
+            val docBuilder = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply {
+                isNamespaceAware = false
+            }.newDocumentBuilder()
+            val doc = docBuilder.parse(org.xml.sax.InputSource(StringReader(xml)))
+            val itemNodes = doc.getElementsByTagName("item").let { rssNodes ->
+                if (rssNodes.length > 0) rssNodes else doc.getElementsByTagName("entry")
+            }
+            for (i in 0 until itemNodes.length) {
+                if (items.size >= limit) break
+                val elem = itemNodes.item(i) as? org.w3c.dom.Element ?: continue
+                val title = elem.getElementsByTagName("title").item(0)?.textContent?.trim().orEmpty()
+                val source = elem.getElementsByTagName("source").item(0)?.textContent?.trim().orEmpty()
+                    .ifBlank { defaultSource }
+                val rawDate = (
+                    elem.getElementsByTagName("pubDate").item(0)?.textContent
+                        ?: elem.getElementsByTagName("updated").item(0)?.textContent
+                        ?: elem.getElementsByTagName("published").item(0)?.textContent
+                    )?.trim().orEmpty()
+                val pubDate = rawDate.take(16).ifBlank { "Live" }
+                val strippedTitle = if (defaultSource == "Live News" && title.contains(" - ")) {
+                    title.substringBeforeLast(" - ").trim()
+                } else {
+                    title
+                }
+                val cleanTitle = com.example.util.BrandSanitizer.sanitizeForUserDisplay(strippedTitle)
+                val cleanSource = com.example.util.BrandSanitizer.sanitizeForUserDisplay(source)
+                if (cleanTitle.isNotBlank()) {
+                    items.add(
+                        LiveNewsFeedItem(
+                            category = categoryLabel,
+                            title = cleanTitle,
+                            source = cleanSource,
+                            pubDate = pubDate
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {}
+        return items
+    }
+
+    suspend fun fetchHackerNewsAiAndTechStories(limit: Int = 3): List<LiveNewsFeedItem> = withContext(Dispatchers.IO) {
+        val results = mutableListOf<LiveNewsFeedItem>()
+        try {
+            val topReq = Request.Builder()
+                .url("https://hacker-news.firebaseio.com/v0/topstories.json")
+                .header("User-Agent", "JashxAI/4.0 (Android)")
+                .build()
+            val ids = fastHttpClient.newCall(topReq).execute().use { resp ->
+                if (!resp.isSuccessful) return@use emptyList()
+                val arrText = resp.body?.string().orEmpty()
+                if (!arrText.startsWith("[")) return@use emptyList()
+                val jsonArr = org.json.JSONArray(arrText)
+                (0 until minOf(12, jsonArr.length())).mapNotNull { jsonArr.optLong(it, -1L).takeIf { id -> id > 0L } }
+            }
+            if (ids.isEmpty()) return@withContext emptyList()
+
+            val items = coroutineScope {
+                ids.map { id ->
+                    async {
+                        runCatching {
+                            val itemReq = Request.Builder()
+                                .url("https://hacker-news.firebaseio.com/v0/item/$id.json")
+                                .header("User-Agent", "JashxAI/4.0 (Android)")
+                                .build()
+                            fastHttpClient.newCall(itemReq).execute().use { itemResp ->
+                                if (!itemResp.isSuccessful) null
+                                else parseHackerNewsItemJson(itemResp.body?.string().orEmpty())
+                            }
+                        }.getOrNull()
+                    }
+                }.awaitAll().filterNotNull()
+            }
+            val aiFirst = items.sortedByDescending { item ->
+                val lower = item.title.lowercase(Locale.ENGLISH)
+                listOf("ai", "llm", "gpt", "claude", "perplexity", "grok", "deepseek", "model", "neural", "chip", "nvidia", "agent")
+                    .any { kw -> kw in lower }
+            }
+            results.addAll(aiFirst.take(limit))
+        } catch (_: Exception) {}
+        results
+    }
+
+    internal fun parseHackerNewsItemJson(rawJson: String): LiveNewsFeedItem? {
+        if (rawJson.isBlank()) return null
+        return runCatching {
+            val obj = JSONObject(rawJson)
+            val title = com.example.util.BrandSanitizer.sanitizeForUserDisplay(obj.optString("title", "").trim())
+            if (title.isBlank()) return null
+            val score = obj.optInt("score", 0)
+            val isAi = listOf("ai", "llm", "gpt", "claude", "perplexity", "grok", "deepseek", "model", "agent", "openai", "anthropic")
+                .any { it in title.lowercase(Locale.ENGLISH) }
+            LiveNewsFeedItem(
+                category = if (isAi) "AI & TECH" else "TECH TRENDS",
+                title = title,
+                source = "Hacker News",
+                pubDate = if (score > 0) "${score} pts" else "Live"
+            )
+        }.getOrNull()
+    }
+
+    suspend fun fetchWikimediaCurrentNewsAndTrends(limit: Int = 3): List<LiveNewsFeedItem> = withContext(Dispatchers.IO) {
+        try {
+            val utcDate = SimpleDateFormat("yyyy/MM/dd", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }.format(Date())
+            val req = Request.Builder()
+                .url("https://en.wikipedia.org/api/rest_v1/feed/featured/$utcDate")
+                .header("User-Agent", "JashxAI/4.0 (Android)")
+                .build()
+            fastHttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use emptyList()
+                val raw = resp.body?.string().orEmpty()
+                parseWikimediaFeaturedNewsJson(raw, limit)
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    internal fun parseWikimediaFeaturedNewsJson(rawJson: String, limit: Int = 3): List<LiveNewsFeedItem> {
+        if (rawJson.isBlank()) return emptyList()
+        return runCatching {
+            val root = JSONObject(rawJson)
+            val results = mutableListOf<LiveNewsFeedItem>()
+            val newsArr = root.optJSONArray("news")
+            if (newsArr != null) {
+                for (i in 0 until newsArr.length()) {
+                    if (results.size >= limit) break
+                    val story = newsArr.optJSONObject(i)?.optString("story", "").orEmpty()
+                    val clean = com.example.util.BrandSanitizer.sanitizeForUserDisplay(
+                        story.replace(Regex("""<[^>]+>"""), " ").replace(Regex("""\s+"""), " ").trim()
+                    )
+                    if (clean.length > 10) {
+                        results.add(
+                            LiveNewsFeedItem(
+                                category = "WORLD EVENTS",
+                                title = clean.take(120),
+                                source = "Wikipedia News",
+                                pubDate = "Today"
+                            )
+                        )
+                    }
+                }
+            }
+            if (results.size < limit) {
+                val mostRead = root.optJSONObject("mostread")?.optJSONArray("articles")
+                if (mostRead != null) {
+                    for (i in 0 until mostRead.length()) {
+                        if (results.size >= limit) break
+                        val article = mostRead.optJSONObject(i) ?: continue
+                        val displayTitle = article.optString("normalizedtitle", "").ifBlank {
+                            article.optString("title", "").replace("_", " ")
+                        }
+                        if (displayTitle.isBlank() || displayTitle.startsWith("Main Page") || displayTitle.startsWith("Special:")) {
+                            continue
+                        }
+                        val extract = article.optString("extract", "").trim()
+                        val headline = if (extract.isNotBlank()) "$displayTitle — ${extract.take(80)}" else displayTitle
+                        val clean = com.example.util.BrandSanitizer.sanitizeForUserDisplay(headline)
+                        results.add(
+                            LiveNewsFeedItem(
+                                category = "TRENDING",
+                                title = clean,
+                                source = "Wiki Trends",
+                                pubDate = "Trending"
+                            )
+                        )
+                    }
+                }
+            }
+            results
+        }.getOrDefault(emptyList())
     }
 
     /**
@@ -246,7 +649,7 @@ object JashxKnowledgeDatabase {
         val mathResult = tryEvaluateMath(rawQuery)
         if (mathResult != null) return mathResult
 
-        // 2. Creator & Founder Question ("who created you" -> "K.M. Jashwanth is the Founder of JASHX AI")
+        // 2. Creator & Founder Question ("who created you" -> "Jashwanth is the Founder of JASHX AI")
         if (normalized.contains("who created you") ||
             normalized.contains("who made you") ||
             normalized.contains("who built you") ||
@@ -265,15 +668,15 @@ object JashxKnowledgeDatabase {
             normalized.contains("jashwanth")
         ) {
             return """
-                ✨ K.M. Jashwanth is the Founder of JASHX AI
-                I was created and engineered by K.M. Jashwanth, the Founder of JASHX AI and creator of the KRS Gold & Silver Live MCX platform. I'm always here to chat with you like a real human companion and keep you ahead of the market!
+                ✨ Jashwanth is the Founder of JASHX AI
+                I was created and engineered by Jashwanth, the Founder of JASHX AI and creator of the KRS Gold & Silver Live MCX platform. I'm always here to chat with you like a real human companion and keep you ahead of the market!
             """.trimIndent()
         }
 
         if (isIdentitySelfQuery(normalized)) {
             return """
                 ✨ Hey there! I am JASHX AI, your real-time human-speaking AI assistant and live bullion intelligence partner.
-                • K.M. Jashwanth is the Founder of JASHX AI.
+                • Jashwanth is the Founder of JASHX AI.
                 • You can talk or type to me about anything—1-second live Gold & Silver rates, local weather in ${locState.city}, Tamil Nadu politics, Indian & World news, science, history, math, or today's latest live feeds!
             """.trimIndent()
         }
@@ -281,27 +684,28 @@ object JashxKnowledgeDatabase {
         // 3. Greetings & Conversational Human Starters
         if (normalized in listOf("hi", "hello", "hey", "vanakkam", "namaste", "good morning", "good afternoon", "good evening", "how are you", "sup", "whats up", "what's up")) {
             return """
-                Vanakkam! 🙏 I'm doing great and ready to help you! I am JASHX AI (K.M. Jashwanth is the Founder of JASHX AI).
+                Vanakkam! 🙏 I'm doing great and ready to help you! I am JASHX AI (Jashwanth is the Founder of JASHX AI).
                 • Right now in ${locState.city}, ${locState.state}, it's ${String.format("%.1f", locState.temperatureC)}°C (${locState.weatherCondition}), and 24K Gold 999 is trading live at ₹${String.format("%,.0f", liveFeed.goldBarRate10g)} per 10g.
                 • Ask me any question and I'll give you the most accurate answer!
             """.trimIndent()
         }
 
-        // 4. Latest Feeds / Trending News / Current Affairs
+        // 4. Latest Feeds / AI App Feeds / Trending News / Current Affairs
         if (normalized.contains("latest feed") || normalized.contains("live feed") ||
             normalized.contains("trending feed") || normalized.contains("latest news") ||
             normalized.contains("today news") || normalized.contains("current affairs") ||
             normalized.contains("latest trend") || normalized.contains("what is happening") ||
+            normalized.contains("ai apps feed") || normalized.contains("latest ai") ||
             normalized == "news" || normalized == "feeds"
         ) {
-            val feeds = _liveTrendingFeeds.value.take(5)
+            val feeds = _liveTrendingFeeds.value.take(10)
             val feedLines = feeds.joinToString("\n") { item ->
-                "• [${item.category}]: ${item.title} (${item.source})"
+                "• [${item.category}]: ${item.title} (${item.source}, ${item.pubDate})"
             }
             return """
-                📰 Here are your Latest Live Feeds ($currentTimeIst):
-                • [LIVE BULLION]: Physical Gold 999 (10g) is at ₹${String.format("%,.0f", liveFeed.goldBarRate10g)}, Silver 1kg is at ₹${String.format("%,.0f", liveFeed.silverBarRate1kg)}, and Spot Gold is $${String.format("%.2f", liveFeed.spotGoldBid)}/oz.
-                • [LOCAL WEATHER]: ${locState.city}, ${locState.state} is currently ${String.format("%.1f", locState.temperatureC)}°C with ${locState.weatherCondition}.
+                📰 Here are your All-Source Live Feeds ($currentTimeIst):
+                • [LIVE BULLION]: Physical Gold 999 (10g) is at ₹${String.format(Locale.US, "%,.0f", liveFeed.goldBarRate10g)}, Silver 1kg is at ₹${String.format(Locale.US, "%,.0f", liveFeed.silverBarRate1kg)}, Spot Gold is $${String.format(Locale.US, "%.2f", liveFeed.spotGoldBid)}/oz, USD/INR ₹${String.format(Locale.US, "%.2f", liveFeed.spotInrBid)}.
+                • [LOCAL WEATHER]: ${locState.city}, ${locState.state} is currently ${String.format(Locale.US, "%.1f", locState.temperatureC)}°C with ${locState.weatherCondition}.
                 $feedLines
             """.trimIndent()
         }
@@ -347,7 +751,7 @@ object JashxKnowledgeDatabase {
                 This app streams 1-second real-time Physical Gold 999 (10g), Silver 1kg, MCX Futures (GOLDMCX, SILVERMCX), and International Spot Rates (GOLD($), SILVER($), INR(₹)) directly from KRS Bullion 1s Live Stream.
                 • JASHX AI Tab: Speaks to you like a human, answers any app or general question accurately, and tracks your live location weather & market targets.
                 • Charts & Tools Tabs: Includes RSI/MACD technical charts, 24K/22K/18K Jewelry Calculator, Home Screen Widget, and Custom Themes.
-                • Founder: K.M. Jashwanth is the Founder of JASHX AI.
+                • Founder: Jashwanth is the Founder of JASHX AI.
             """.trimIndent()
         }
 
@@ -551,7 +955,6 @@ object JashxKnowledgeDatabase {
             normalized.contains("silver") ||
             normalized.contains("mcx") ||
             normalized.contains("bullion") ||
-            normalized.contains("vijay bullion") ||
             normalized.contains("spot inr") ||
             normalized.contains("usd inr") ||
             normalized == "rate" ||
@@ -690,6 +1093,9 @@ object JashxKnowledgeDatabase {
         }
 
         // Tech & Corporate Leaders
+        if (normalized.contains("ceo of apple") || normalized.contains("apple ceo") || normalized.contains("john ternus")) {
+            return "🍎 **Apple CEO (Current 2026)**: **John Ternus** is the Chief Executive Officer of Apple Inc. (having succeeded Tim Cook on September 1, 2026, when Tim Cook transitioned to Executive Chairman)."
+        }
         if (normalized.contains("sundar pichai")) return "💻 **Sundar Pichai** (born in Tamil Nadu and alumnus of IIT Kharagpur) is a prominent global technology executive serving as **Chief Executive Officer of Alphabet**."
         if (normalized.contains("sridhar vembu") || normalized.contains("zoho")) return "💻 **Zoho Corporation**, founded by **Sridhar Vembu**, is a global cloud software powerhouse headquartered in Chennai and Tenkasi, Tamil Nadu."
 
@@ -698,9 +1104,95 @@ object JashxKnowledgeDatabase {
         return null
     }
 
+    internal fun decodeHtmlEntities(input: String): String {
+        return input
+            .replace("&amp;", "&")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&apos;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&nbsp;", " ")
+            .replace("&#x27;", "'")
+            .replace("&#x2F;", "/")
+            .replace(Regex("""&#(\d+);""")) { m ->
+                val code = m.groupValues[1].toIntOrNull()
+                if (code != null && code in 32..65535) code.toChar().toString() else " "
+            }
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+    }
+
+    internal fun parseDuckDuckGoHtmlResults(html: String, limit: Int = 4): List<WebSearchResult> {
+        if (html.isBlank()) return emptyList()
+        val results = mutableListOf<WebSearchResult>()
+        val seenTitles = HashSet<String>()
+
+        // Match result title anchors followed closely by snippet blocks in DuckDuckGo HTML
+        val anchorRegex = Regex(
+            """<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]*)"[^>]*>(.*?)</a>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
+        val snippetRegex = Regex(
+            """<(?:a|div|span)[^>]*class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</(?:a|div|span)>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
+
+        val anchors = anchorRegex.findAll(html).toList()
+        for (idx in anchors.indices) {
+            if (results.size >= limit) break
+            val m = anchors[idx]
+            val rawUrl = decodeHtmlEntities(m.groupValues[1])
+            val rawTitle = decodeHtmlEntities(m.groupValues[2].replace(Regex("""<[^>]+>"""), " "))
+            val cleanTitle = com.example.util.BrandSanitizer.sanitizeForUserDisplay(rawTitle)
+            if (cleanTitle.length < 4 || !seenTitles.add(cleanTitle.lowercase(Locale.ENGLISH))) continue
+
+            val searchEnd = if (idx + 1 < anchors.size) anchors[idx + 1].range.first else minOf(html.length, m.range.last + 1800)
+            val window = html.substring(m.range.last, searchEnd.coerceAtLeast(m.range.last))
+            val rawSnippet = snippetRegex.find(window)?.groupValues?.getOrNull(1)
+                ?.replace(Regex("""<[^>]+>"""), " ")
+                ?.let { decodeHtmlEntities(it) }
+                .orEmpty()
+            val cleanSnippet = com.example.util.BrandSanitizer.sanitizeForUserDisplay(rawSnippet)
+
+            results.add(
+                WebSearchResult(
+                    title = cleanTitle.take(140),
+                    snippet = cleanSnippet.take(260),
+                    url = rawUrl
+                )
+            )
+        }
+        return results
+    }
+
+    suspend fun fetchDuckDuckGoWebSearch(
+        query: String,
+        limit: Int = 4
+    ): List<WebSearchResult> = withContext(Dispatchers.IO) {
+        val cleanQuery = query.trim()
+        if (cleanQuery.length < 2) return@withContext emptyList()
+        try {
+            val encoded = URLEncoder.encode(cleanQuery, "UTF-8")
+            val req = Request.Builder()
+                .url("https://html.duckduckgo.com/html/?q=$encoded")
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
+                .header("Accept-Language", "en-IN,en;q=0.9")
+                .build()
+            fastHttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use emptyList()
+                val html = resp.body?.string().orEmpty()
+                parseDuckDuckGoHtmlResults(html, limit)
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     /**
-     * Live Open-Domain Encyclopedia + Live Google News Feed Search.
-     * Queries Wikipedia REST API, DuckDuckGo Instant Answer API, and Google News RSS for accurate, verified answers.
+     * Live Open-Domain Encyclopedia + Live Web & News Search.
+     * Queries Wikipedia REST API, DuckDuckGo Instant Answer API, Live DuckDuckGo HTML Web Search,
+     * and Google News RSS for accurate, verified answers without any quota limit.
      */
     suspend fun fetchLiveEncyclopediaAnswer(rawQuery: String): String? = withContext(Dispatchers.IO) {
         val normalized = normalizeQuery(rawQuery)
@@ -790,7 +1282,19 @@ object JashxKnowledgeDatabase {
             }
         } catch (_: Exception) {}
 
-        // 3. Fallback to Live Web News RSS for any current topic not in Wikipedia
+        // 3. Try Live DuckDuckGo HTML Web Search (quota-free open internet results)
+        val webResults = withTimeoutOrNull(3_200L) {
+            fetchDuckDuckGoWebSearch(cleanTopic, limit = 3)
+        }.orEmpty()
+        if (webResults.isNotEmpty()) {
+            val formatted = webResults.joinToString("\n") { res ->
+                if (res.snippet.isNotBlank()) "• **${res.title}**: ${res.snippet}"
+                else "• **${res.title}**"
+            }
+            return@withContext "🌐 **Live Internet Search Results for \"$cleanTopic\"**:\n$formatted"
+        }
+
+        // 4. Fallback to Live Web News RSS for any current topic not in Wikipedia
         val newsFallback = fetchGoogleNewsRss(cleanTopic, "LIVE FEED", 3)
         if (newsFallback.isNotEmpty()) {
             val bullets = newsFallback.joinToString("\n") { "• ${it.title} (${it.source})" }
@@ -801,13 +1305,15 @@ object JashxKnowledgeDatabase {
     }
 
     /**
-     * Fetches comprehensive up-to-date real-time context (live news RSS, live IST clock,
-     * user GPS weather/location, and fresh trending headlines) for both JASHX AI text and live voice.
+     * Fetches comprehensive up-to-date real-time context from all connected internet sources
+     * (Google News RSS, Live DuckDuckGo Web Search, BBC World/Biz/Tech, Economic Times, LiveMint,
+     * The Hindu, Hacker News AI, Wikimedia Current Events, live IST clock, and GPS weather)
+     * for both JASHX AI text and voice with zero quota limits.
      */
     suspend fun fetchUpToDateContext(rawQuery: String): String = withContext(Dispatchers.IO) {
         val normalized = normalizeQuery(rawQuery)
         if (isIdentitySelfQuery(normalized)) {
-            return@withContext "Verified JASHX AI Identity: You are JASHX AI, the real-time voice and market intelligence assistant built for the KRS Gold & Silver app. K.M. Jashwanth is the Founder of JASHX AI. Answer directly as JASHX AI and do NOT reference any movie, song, or show."
+            return@withContext "Verified JASHX AI Identity: You are JASHX AI, the real-time voice and market intelligence assistant built for the KRS Gold & Silver app. Jashwanth is the Founder of JASHX AI. Answer directly as JASHX AI and do NOT reference any movie, song, or show."
         }
         val cleanTopic = extractSearchTopic(rawQuery).ifBlank { rawQuery.trim() }
         val (istTime, istDate) = getIstTimeAndDate()
@@ -815,25 +1321,59 @@ object JashxKnowledgeDatabase {
 
         val sections = mutableListOf<String>()
         sections.add("Current IST Date & Time: $istDate, $istTime")
-        sections.add("User Location & Weather: ${loc.city}, ${loc.state}, ${loc.country} | ${String.format("%.1f", loc.temperatureC)}°C (${loc.weatherCondition}, Wind ${String.format("%.1f", loc.windSpeedKmh)} km/h)")
+        sections.add("User Location & Weather: ${loc.city}, ${loc.state}, ${loc.country} | ${String.format(Locale.US, "%.1f", loc.temperatureC)}°C (${loc.weatherCondition}, Wind ${String.format(Locale.US, "%.1f", loc.windSpeedKmh)} km/h)")
 
-        val topicNews = if (cleanTopic.isNotBlank() && cleanTopic.length > 2) {
-            fetchGoogleNewsRss(cleanTopic, "TOPIC NEWS", 3)
-        } else {
-            emptyList()
+        val (topicNews, topicWebResults, allSourceHeadlines) = coroutineScope {
+            val topicTask = async {
+                if (cleanTopic.isNotBlank() && cleanTopic.length > 2) {
+                    withTimeoutOrNull(2_800L) {
+                        fetchGoogleNewsRss(cleanTopic, "TOPIC NEWS", 4)
+                    }.orEmpty()
+                } else {
+                    emptyList()
+                }
+            }
+            val webTask = async {
+                if (cleanTopic.isNotBlank() && cleanTopic.length > 2) {
+                    withTimeoutOrNull(2_800L) {
+                        fetchDuckDuckGoWebSearch(cleanTopic, 3)
+                    }.orEmpty()
+                } else {
+                    emptyList()
+                }
+            }
+            val refreshTask = async {
+                val shouldRefresh = System.currentTimeMillis() - lastFeedRefreshMs > 20_000L || _liveTrendingFeeds.value.size <= 3
+                if (shouldRefresh) {
+                    withTimeoutOrNull(3_200L) {
+                        refreshAndGetLiveHeadlines(limitPerTopic = 2, force = false)
+                    }.orEmpty().ifEmpty { _liveTrendingFeeds.value }
+                } else {
+                    _liveTrendingFeeds.value
+                }
+            }
+            Triple(topicTask.await(), webTask.await(), refreshTask.await())
         }
+
+        if (topicWebResults.isNotEmpty()) {
+            sections.add(
+                "Live Web Search Results on '$cleanTopic':\n" + topicWebResults.joinToString("\n") {
+                    if (it.snippet.isNotBlank()) "- ${it.title}: ${it.snippet}" else "- ${it.title}"
+                }
+            )
+        }
+
         if (topicNews.isNotEmpty()) {
             sections.add(
-                "Fresh News on '$cleanTopic':\n" + topicNews.joinToString("\n") {
+                "Fresh Internet Reports on '$cleanTopic':\n" + topicNews.joinToString("\n") {
                     "- [${it.pubDate}] ${it.title} (${it.source})"
                 }
             )
         }
 
-        val generalHeadlines = if (topicNews.isEmpty()) refreshAndGetLiveHeadlines(limitPerTopic = 2) else _liveTrendingFeeds.value
-        if (generalHeadlines.isNotEmpty()) {
+        if (allSourceHeadlines.isNotEmpty()) {
             sections.add(
-                "Latest Live Trending Headlines:\n" + generalHeadlines.take(5).joinToString("\n") {
+                "All-Source Live Internet, AI Ecosystem & Market Feeds:\n" + allSourceHeadlines.take(14).joinToString("\n") {
                     "- [${it.category}] ${it.title} (${it.source}, ${it.pubDate})"
                 }
             )
@@ -852,9 +1392,21 @@ object JashxKnowledgeDatabase {
 
     /**
      * Async live-network fallback for text chat and voice turns when primary model streaming is unreachable.
-     * Queries direct telemetry -> live Wikipedia / DuckDuckGo / RSS -> local telemetry summary.
+     * Queries live multi-source internet feeds / telemetry -> live Wikipedia / DuckDuckGo / RSS -> local telemetry summary.
      */
     suspend fun queryKnowledgeBaseAsync(rawQuery: String, liveFeed: VijayBullionFeed): String = withContext(Dispatchers.IO) {
+        val lower = rawQuery.lowercase(Locale.ENGLISH)
+        val isFeedOrAiQuery = lower.contains("feed") || lower.contains("latest news") ||
+            lower.contains("today news") || lower.contains("ai app") || lower.contains("current affairs")
+        if (isFeedOrAiQuery) {
+            withTimeoutOrNull(3_000L) {
+                refreshAndGetLiveHeadlines(
+                    topic = extractSearchTopic(rawQuery).takeIf { it.length > 3 },
+                    limitPerTopic = 2,
+                    force = true
+                )
+            }
+        }
         matchDirectRelevantFeed(rawQuery, liveFeed)?.let { return@withContext it }
 
         val encyclopedia = withTimeoutOrNull(4_500L) {

@@ -6,10 +6,8 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Geocoder
 import android.location.Location
-import android.location.LocationListener
 import android.location.LocationManager
-import android.os.Bundle
-import android.os.Looper
+import android.os.Build
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -54,19 +52,22 @@ object LocationServiceManager {
     val locationState: StateFlow<UserLocationState> = _locationState.asStateFlow()
 
     fun hasLocationPermission(context: Context): Boolean {
-        val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        return fine || coarse
+        return runCatching {
+            val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            fine || coarse
+        }.getOrDefault(false)
     }
 
     @SuppressLint("MissingPermission")
     fun refreshLocation(context: Context) {
-        val granted = hasLocationPermission(context)
+        val appContext = context.applicationContext
+        val granted = hasLocationPermission(appContext)
         _locationState.value = _locationState.value.copy(isPermissionGranted = granted)
 
         if (granted) {
             try {
-                val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+                val locationManager = appContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
                 if (locationManager != null) {
                     val providers = listOf(
                         LocationManager.GPS_PROVIDER,
@@ -87,10 +88,10 @@ object LocationServiceManager {
                     }
 
                     if (bestLocation != null) {
-                        resolveCoordinatesAndWeather(context, bestLocation.latitude, bestLocation.longitude)
+                        resolveCoordinatesAndWeather(appContext, bestLocation.latitude, bestLocation.longitude)
                     } else {
                         // Fallback to IP geolocation if indoor GPS hasn't locked yet
-                        detectLocationViaNetworkAndFetchWeather(context)
+                        detectLocationViaNetworkAndFetchWeather(appContext)
                     }
 
                     val activeProvider = when {
@@ -99,32 +100,31 @@ object LocationServiceManager {
                         else -> null
                     }
 
-                    if (activeProvider != null) {
-                        locationManager.requestSingleUpdate(
-                            activeProvider,
-                            object : LocationListener {
-                                override fun onLocationChanged(location: Location) {
-                                    resolveCoordinatesAndWeather(context, location.latitude, location.longitude)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && activeProvider != null) {
+                        runCatching {
+                            locationManager.getCurrentLocation(
+                                activeProvider,
+                                null,
+                                appContext.mainExecutor
+                            ) { location ->
+                                if (location != null) {
+                                    resolveCoordinatesAndWeather(appContext, location.latitude, location.longitude)
                                 }
-                                @Deprecated("Deprecated in Java")
-                                override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
-                                override fun onProviderEnabled(provider: String) {}
-                                override fun onProviderDisabled(provider: String) {}
-                            },
-                            Looper.getMainLooper()
-                        )
+                            }
+                        }
                     }
                 }
             } catch (_: Throwable) {
-                detectLocationViaNetworkAndFetchWeather(context)
+                detectLocationViaNetworkAndFetchWeather(appContext)
             }
         } else {
             // Even before GPS permission is granted, fetch approximate network city & real weather
-            detectLocationViaNetworkAndFetchWeather(context)
+            detectLocationViaNetworkAndFetchWeather(appContext)
         }
     }
 
     private fun resolveCoordinatesAndWeather(context: Context, lat: Double, lon: Double) {
+        val appContext = context.applicationContext
         scope.launch {
             var resolvedCity = _locationState.value.city
             var resolvedState = _locationState.value.state
@@ -132,7 +132,7 @@ object LocationServiceManager {
 
             try {
                 @Suppress("DEPRECATION")
-                val addresses = Geocoder(context, Locale.ENGLISH).getFromLocation(lat, lon, 1)
+                val addresses = Geocoder(appContext, Locale.ENGLISH).getFromLocation(lat, lon, 1)
                 val first = addresses?.firstOrNull()
                 if (first != null) {
                     resolvedCity = first.locality ?: first.subAdminArea ?: first.featureName ?: resolvedCity
@@ -165,7 +165,7 @@ object LocationServiceManager {
             val (tempC, windKmh, condition) = fetchLiveOpenMeteoWeather(lat, lon)
 
             _locationState.value = UserLocationState(
-                isPermissionGranted = hasLocationPermission(context),
+                isPermissionGranted = hasLocationPermission(appContext),
                 city = resolvedCity,
                 state = resolvedState,
                 country = resolvedCountry,
@@ -175,12 +175,13 @@ object LocationServiceManager {
                 windSpeedKmh = windKmh,
                 weatherCondition = condition,
                 isLiveDetected = true,
-                statusLabel = "$resolvedCity • ${String.format("%.1f", tempC)}°C $condition"
+                statusLabel = "$resolvedCity • ${String.format(Locale.ENGLISH, "%.1f", tempC)}°C $condition"
             )
         }
     }
 
     private fun detectLocationViaNetworkAndFetchWeather(context: Context) {
+        val appContext = context.applicationContext
         scope.launch {
             var lat = 11.0168
             var lon = 76.9558
@@ -212,7 +213,7 @@ object LocationServiceManager {
             val (tempC, windKmh, condition) = fetchLiveOpenMeteoWeather(lat, lon)
 
             _locationState.value = UserLocationState(
-                isPermissionGranted = hasLocationPermission(context),
+                isPermissionGranted = hasLocationPermission(appContext),
                 city = city,
                 state = state,
                 country = country,
@@ -222,7 +223,7 @@ object LocationServiceManager {
                 windSpeedKmh = windKmh,
                 weatherCondition = condition,
                 isLiveDetected = true,
-                statusLabel = "$city • ${String.format("%.1f", tempC)}°C $condition"
+                statusLabel = "$city • ${String.format(Locale.ENGLISH, "%.1f", tempC)}°C $condition"
             )
         }
     }

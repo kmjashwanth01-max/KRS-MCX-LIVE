@@ -152,18 +152,9 @@ fun JashxVoiceOverlay(
             label = "orbBreath"
         )
 
-        Box(
+        LiquidGlassBackdrop(
+            isDarkMode = true,
             modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color(0xFF06080E),
-                            Color(0xFF0C111E),
-                            Color(0xFF06080E)
-                        )
-                    )
-                )
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .testTag("jashx_fullscreen_voice_dialog")
@@ -215,13 +206,14 @@ fun JashxVoiceOverlay(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             // Capture Mode Switch (Auto Speech vs Direct Audio)
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = TitaniumCardBg,
-                                border = androidx.compose.foundation.BorderStroke(0.8.dp, GoldPrimary.copy(alpha = 0.5f)),
+                            LiquidGlassPill(
+                                selected = false,
+                                onClick = { onToggleCaptureMode() },
+                                isDarkMode = true,
+                                accentColor = GoldPrimary,
+                                shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .heightIn(min = 38.dp)
-                                    .clickable { onToggleCaptureMode() }
                                     .testTag("voice_capture_mode_toggle")
                             ) {
                                 Box(
@@ -240,47 +232,61 @@ fun JashxVoiceOverlay(
                             IconButton(
                                 onClick = onToggleCaptions,
                                 modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(TitaniumCardBg)
+                                    .size(48.dp)
                                     .testTag("voice_captions_toggle")
                             ) {
-                                Icon(
-                                    imageVector = if (liveVoiceState.showCaptions) {
-                                        Icons.Default.ClosedCaption
-                                    } else {
-                                        Icons.Default.ClosedCaptionDisabled
-                                    },
-                                    contentDescription = "Toggle Live Captions",
-                                    tint = if (liveVoiceState.showCaptions) GoldPrimary else TextMutedSecondary,
-                                    modifier = Modifier.size(19.dp)
-                                )
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .liquidGlassSurface(shape = CircleShape, isDarkMode = true)
+                                ) {
+                                    Icon(
+                                        imageVector = if (liveVoiceState.showCaptions) {
+                                            Icons.Default.ClosedCaption
+                                        } else {
+                                            Icons.Default.ClosedCaptionDisabled
+                                        },
+                                        contentDescription = "Toggle Live Captions",
+                                        tint = if (liveVoiceState.showCaptions) GoldPrimary else TextMutedSecondary,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
                             }
 
                             IconButton(
                                 onClick = onDismiss,
                                 modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(TitaniumCardBg)
+                                    .size(48.dp)
                                     .testTag("voice_overlay_close_btn")
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = "Close Voice Overlay",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(20.dp)
-                                )
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .liquidGlassSurface(shape = CircleShape, isDarkMode = true)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Close Voice Overlay",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                         }
                     }
 
                     // Live Bullion Feed Context Pill
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = Color(0xFF121826),
-                        border = androidx.compose.foundation.BorderStroke(0.7.dp, primaryColor.copy(alpha = 0.45f)),
-                        modifier = Modifier.fillMaxWidth()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .liquidGlassSurface(
+                                shape = RoundedCornerShape(14.dp),
+                                isDarkMode = true,
+                                accentTint = primaryColor,
+                                borderWidth = 0.9.dp
+                            )
                     ) {
                         Row(
                             modifier = Modifier
@@ -306,6 +312,7 @@ fun JashxVoiceOverlay(
                                 }
                                 Text(
                                     text = summaryText,
+                                    style = TabularNumeralStyle,
                                     color = TextWhitePrimary,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.SemiBold
@@ -390,10 +397,14 @@ fun JashxVoiceOverlay(
                         )
                     }
 
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = primaryColor.copy(alpha = 0.15f),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, primaryColor.copy(alpha = 0.65f))
+                    Box(
+                        modifier = Modifier.liquidGlassSurface(
+                            shape = RoundedCornerShape(22.dp),
+                            isDarkMode = true,
+                            accentTint = primaryColor,
+                            elevated = false,
+                            borderWidth = 0.9.dp
+                        )
                     ) {
                         Text(
                             text = statusLabel,
@@ -413,10 +424,12 @@ fun JashxVoiceOverlay(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     AnimatedVisibility(visible = liveVoiceState.showCaptions) {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = Color(0xFF101522),
-                            border = androidx.compose.foundation.BorderStroke(0.8.dp, TitaniumBorder),
+                        LiquidGlassCard(
+                            shape = RoundedCornerShape(20.dp),
+                            isDarkMode = true,
+                            accentTint = primaryColor,
+                            elevated = true,
+                            borderWidth = 0.9.dp,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 82.dp, max = 165.dp)
@@ -490,9 +503,14 @@ fun JashxVoiceOverlay(
                                 onClick = onToggleMute,
                                 modifier = Modifier
                                     .size(56.dp)
-                                    .clip(CircleShape)
-                                    .background(if (liveVoiceState.isMuted) Color(0xFFF59E0B) else TitaniumCardBg)
-                                    .border(1.dp, if (liveVoiceState.isMuted) GoldLight else TitaniumBorder, CircleShape)
+                                    .liquidGlassSurface(
+                                        shape = CircleShape,
+                                        isDarkMode = true,
+                                        accentTint = if (liveVoiceState.isMuted) Color(0xFFF59E0B) else SilverPrimary,
+                                        elevated = true,
+                                        borderWidth = 0.95.dp
+                                    )
+                                    .background(if (liveVoiceState.isMuted) Color(0xFFF59E0B) else Color.Transparent, CircleShape)
                                     .testTag("voice_mute_btn")
                             ) {
                                 Icon(

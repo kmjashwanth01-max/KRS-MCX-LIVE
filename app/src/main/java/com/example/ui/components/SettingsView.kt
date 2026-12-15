@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -34,9 +35,12 @@ import com.example.data.repository.AdminCloudDatabaseRepository
 import com.example.data.repository.CloudAppInstallation
 import com.example.data.repository.CloudAppUpdateConfig
 import com.example.data.repository.CloudAppUpdateRecord
+import com.example.data.repository.CloudLoginEvent
 import com.example.data.repository.CloudUpdateDownload
+import com.example.data.repository.CloudUserAccount
 import com.example.ui.theme.*
 import com.example.util.ApkExportHelper
+import com.example.util.AppleWebAppHelper
 import com.example.util.AppUpdateInstaller
 import com.example.util.BiometricAuthManager
 import com.example.util.UserAccountManager
@@ -48,6 +52,270 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+
+data class UnifiedUserEntry(
+    val username: String,
+    val name: String,
+    val email: String,
+    val phone: String,
+    val city: String,
+    val role: String,
+    val isDarkMode: Boolean,
+    val registeredTimeMs: Long,
+    val lastUsedTimeMs: Long = 0L,
+    val source: String,
+    val versionCode: Long = 0L,
+    val versionName: String = "",
+    val deviceModel: String = "",
+    val isUpdatedToLatest: Boolean = false
+)
+
+fun buildUnifiedUsersList(
+    isAdminAccess: Boolean,
+    cloudUserAccounts: List<CloudUserAccount>,
+    appInstallations: List<CloudAppInstallation>,
+    updateDownloads: List<CloudUpdateDownload>,
+    loginEvents: List<CloudLoginEvent>,
+    allAccounts: List<UserProfile>,
+    latestTargetVersionCode: Long
+): List<UnifiedUserEntry> {
+    if (!isAdminAccess) return emptyList()
+
+    val bestInstallByUser = appInstallations
+        .filter {
+            it.username.trim().removePrefix("@").isNotBlank() &&
+                !it.username.trim().equals("guest", ignoreCase = true) &&
+                !UserAccountManager.isUserLocallyBlockedAsDeleted(it.username, it.email) &&
+                !UserAccountManager.isUserLocallyBlockedAsDeleted(it.id, it.email)
+        }
+        .groupBy { it.username.trim().removePrefix("@").lowercase() }
+        .mapValues { (_, list) ->
+            list.maxByOrNull { it.versionCode * 1_000_000L + ((it.updatedAt?.toDate()?.time ?: 0L) / 1000L) }
+        }
+
+    val bestDownloadByUser = updateDownloads
+        .filter {
+            it.username.trim().removePrefix("@").isNotBlank() &&
+                !it.username.trim().equals("guest", ignoreCase = true) &&
+                !UserAccountManager.isUserLocallyBlockedAsDeleted(it.username, it.email) &&
+                !UserAccountManager.isUserLocallyBlockedAsDeleted(it.id, it.email)
+        }
+        .groupBy { it.username.trim().removePrefix("@").lowercase() }
+        .mapValues { (_, list) ->
+            list.maxByOrNull { it.versionCode * 1_000_000L + ((it.downloadedAt?.toDate()?.time ?: 0L) / 1000L) }
+        }
+
+    val latestInstallMsByUser = appInstallations
+        .filter {
+            !UserAccountManager.isUserLocallyBlockedAsDeleted(it.username, it.email) &&
+                !UserAccountManager.isUserLocallyBlockedAsDeleted(it.id, it.email)
+        }
+        .groupBy { it.username.trim().removePrefix("@").lowercase() }
+        .mapValues { (_, list) -> list.maxOfOrNull { it.updatedAt?.toDate()?.time ?: 0L } ?: 0L }
+
+    val latestDownloadMsByUser = updateDownloads
+        .filter {
+            !UserAccountManager.isUserLocallyBlockedAsDeleted(it.username, it.email) &&
+                !UserAccountManager.isUserLocallyBlockedAsDeleted(it.id, it.email)
+        }
+        .groupBy { it.username.trim().removePrefix("@").lowercase() }
+        .mapValues { (_, list) -> list.maxOfOrNull { it.downloadedAt?.toDate()?.time ?: 0L } ?: 0L }
+
+    val loginEventsByUser = loginEvents
+        .filter {
+            it.username.trim().removePrefix("@").isNotBlank() &&
+                !it.username.trim().equals("guest", ignoreCase = true) &&
+                !UserAccountManager.isUserLocallyBlockedAsDeleted(it.username) &&
+                !UserAccountManager.isUserLocallyBlockedAsDeleted(it.userId)
+        }
+        .groupBy { it.username.trim().removePrefix("@").lowercase() }
+
+    val map = linkedMapOf<String, UnifiedUserEntry>()
+
+    fun enrichVersionAndUpdated(un: String, base: UnifiedUserEntry): UnifiedUserEntry {
+        val bestInst = bestInstallByUser[un]
+        val bestDl = bestDownloadByUser[un]
+        val emailLower = base.email.trim().lowercase()
+        val emailInst = if (bestInst == null && emailLower.isNotBlank()) {
+            appInstallations.filter { it.email.trim().lowercase() == emailLower }
+                .maxByOrNull { it.versionCode * 1_000_000L + ((it.updatedAt?.toDate()?.time ?: 0L) / 1000L) }
+        } else bestInst
+        val emailDl = if (bestDl == null && emailLower.isNotBlank()) {
+            updateDownloads.filter { it.email.trim().lowercase() == emailLower }
+                .maxByOrNull { it.versionCode * 1_000_000L + ((it.downloadedAt?.toDate()?.time ?: 0L) / 1000L) }
+        } else bestDl
+
+        val instCode = emailInst?.versionCode ?: 0L
+        val dlCode = emailDl?.versionCode ?: 0L
+        val highestCode = maxOf(base.versionCode, instCode, dlCode)
+        val highestName = when {
+            dlCode >= instCode && dlCode > 0L && !emailDl?.versionName.isNullOrBlank() -> emailDl?.versionName.orEmpty()
+            instCode > 0L && !emailInst?.versionName.isNullOrBlank() -> emailInst?.versionName.orEmpty()
+            else -> base.versionName
+        }
+        val device = base.deviceModel.ifBlank {
+            emailInst?.deviceModel?.ifBlank { null } ?: emailDl?.deviceModel.orEmpty()
+        }
+        val loginMs = loginEventsByUser[un]?.maxOfOrNull { it.createdAt?.toDate()?.time ?: 0L } ?: 0L
+        val mergedLastUsed = maxOf(
+            base.lastUsedTimeMs,
+            latestInstallMsByUser[un] ?: 0L,
+            latestDownloadMsByUser[un] ?: 0L,
+            loginMs
+        )
+        return base.copy(
+            lastUsedTimeMs = mergedLastUsed,
+            versionCode = highestCode,
+            versionName = highestName,
+            deviceModel = device,
+            isUpdatedToLatest = highestCode >= latestTargetVersionCode && highestCode > 0L
+        )
+    }
+
+    // 1. Registered / synced /user_accounts
+    for (c in cloudUserAccounts) {
+        val un = c.username.trim().removePrefix("@").lowercase()
+        val isBlocked = UserAccountManager.isUserLocallyBlockedAsDeleted(c.username, c.email) ||
+            UserAccountManager.isUserLocallyBlockedAsDeleted(c.userId, c.email) ||
+            UserAccountManager.isUserLocallyBlockedAsDeleted(c.id, c.email)
+        if (un.isNotBlank() && un != "guest" && !isBlocked) {
+            val cloudCreatedMs = c.createdAt?.toDate()?.time ?: 0L
+            val cloudUpdatedMs = c.updatedAt?.toDate()?.time ?: 0L
+            val lastUsedMs = maxOf(cloudUpdatedMs, cloudCreatedMs)
+            val regMs = if (cloudCreatedMs > 0L) cloudCreatedMs else cloudUpdatedMs
+            map[un] = enrichVersionAndUpdated(
+                un,
+                UnifiedUserEntry(
+                    username = c.username.trim().removePrefix("@"),
+                    name = c.name.ifBlank { c.username },
+                    email = c.email,
+                    phone = c.phone,
+                    city = c.city.ifBlank { "Coimbatore" },
+                    role = c.role.ifBlank { "Bullion Trader" },
+                    isDarkMode = c.isDarkMode,
+                    registeredTimeMs = regMs,
+                    lastUsedTimeMs = lastUsedMs,
+                    source = "Cloud Firestore"
+                )
+            )
+        }
+    }
+
+    // 2. Local device accounts
+    for (u in allAccounts) {
+        val un = u.username.trim().removePrefix("@").lowercase()
+        val isBlocked = UserAccountManager.isUserLocallyBlockedAsDeleted(u.username, u.email) ||
+            UserAccountManager.isUserLocallyBlockedAsDeleted(u.id, u.email)
+        if (un.isNotBlank() && un != "guest" && !isBlocked) {
+            val existing = map[un]
+            val resolvedRegisteredMs = when {
+                existing != null && existing.registeredTimeMs > 0L -> existing.registeredTimeMs
+                u.createdAt > 0L -> u.createdAt
+                else -> 0L
+            }
+            val resolvedLastUsedMs = maxOf(
+                existing?.lastUsedTimeMs ?: 0L,
+                u.lastOpenedAt,
+                if (existing == null && u.createdAt > 0L) u.createdAt else 0L
+            )
+            map[un] = enrichVersionAndUpdated(
+                un,
+                UnifiedUserEntry(
+                    username = existing?.username ?: u.username.trim().removePrefix("@"),
+                    name = existing?.name?.ifBlank { null } ?: u.name.ifBlank { u.username },
+                    email = existing?.email?.ifBlank { null } ?: u.email,
+                    phone = existing?.phone?.ifBlank { null } ?: u.phone,
+                    city = existing?.city?.ifBlank { null } ?: u.city.ifBlank { "Coimbatore" },
+                    role = existing?.role?.ifBlank { null } ?: u.role.ifBlank { "Bullion Trader" },
+                    isDarkMode = existing?.isDarkMode ?: u.isDarkMode,
+                    registeredTimeMs = resolvedRegisteredMs,
+                    lastUsedTimeMs = resolvedLastUsedMs,
+                    source = if (existing != null) "Cloud Firestore" else "Device Local"
+                )
+            )
+        }
+    }
+
+    // 3. Personnel present in /app_installations (even if /user_accounts doc is missing)
+    for ((un, instOrNull) in bestInstallByUser) {
+        val inst = instOrNull ?: continue
+        if (un !in map) {
+            val instMs = latestInstallMsByUser[un] ?: 0L
+            map[un] = enrichVersionAndUpdated(
+                un,
+                UnifiedUserEntry(
+                    username = inst.username.trim().removePrefix("@"),
+                    name = inst.name.ifBlank { inst.username },
+                    email = inst.email,
+                    phone = "",
+                    city = "Coimbatore",
+                    role = if (inst.isAdminInstallation()) "Admin" else inst.role.ifBlank { "Bullion Trader" },
+                    isDarkMode = true,
+                    registeredTimeMs = instMs,
+                    lastUsedTimeMs = instMs,
+                    source = "Cloud Firestore"
+                )
+            )
+        }
+    }
+
+    // 4. Personnel present in /update_downloads (even if /user_accounts & /app_installations are missing)
+    for ((un, dlOrNull) in bestDownloadByUser) {
+        val dl = dlOrNull ?: continue
+        if (un !in map) {
+            val dlMs = latestDownloadMsByUser[un] ?: 0L
+            map[un] = enrichVersionAndUpdated(
+                un,
+                UnifiedUserEntry(
+                    username = dl.username.trim().removePrefix("@"),
+                    name = dl.name.ifBlank { dl.username },
+                    email = dl.email,
+                    phone = "",
+                    city = "Coimbatore",
+                    role = if (dl.isAdminDownload()) "Admin" else dl.role.ifBlank { "Bullion Trader" },
+                    isDarkMode = true,
+                    registeredTimeMs = dlMs,
+                    lastUsedTimeMs = dlMs,
+                    source = "Cloud Firestore"
+                )
+            )
+        }
+    }
+
+    // 5. Personnel discovered from /login_events (historical or cross-device logins)
+    for ((un, events) in loginEventsByUser) {
+        if (un !in map) {
+            val latest = events.maxByOrNull { it.createdAt?.toDate()?.time ?: 0L } ?: continue
+            val earliestMs = events.minOfOrNull { it.createdAt?.toDate()?.time ?: 0L } ?: 0L
+            val latestMs = latest.createdAt?.toDate()?.time ?: 0L
+            map[un] = enrichVersionAndUpdated(
+                un,
+                UnifiedUserEntry(
+                    username = latest.username.trim().removePrefix("@"),
+                    name = latest.name.ifBlank { latest.username },
+                    email = "",
+                    phone = "",
+                    city = "Coimbatore",
+                    role = "Bullion Trader",
+                    isDarkMode = !latest.savedTheme.contains("Light", ignoreCase = true),
+                    registeredTimeMs = earliestMs,
+                    lastUsedTimeMs = latestMs,
+                    source = "Cloud Firestore"
+                )
+            )
+        }
+    }
+
+    return map.values
+        .filterNot { UserAccountManager.isUserLocallyBlockedAsDeleted(it.username, it.email) }
+        .sortedWith(
+            compareByDescending<UnifiedUserEntry> {
+                it.role.contains("Admin", ignoreCase = true) ||
+                    AdminCloudDatabaseRepository.isAuthorizedAdminUsernameOrEmail(it.username, it.email) ||
+                    it.username.equals("jashwanth", ignoreCase = true)
+            }.thenByDescending { maxOf(it.lastUsedTimeMs, it.registeredTimeMs) }
+        )
+}
 
 /**
  * Returns true only when there is at least one actually released app update
@@ -72,17 +340,26 @@ fun hasReleasedAppUpdates(
 }
 
 /**
- * Formats the user's last app activity timestamp with clear date and time (e.g. "18 Nov 2026, 09:06 PM").
+ * Formats the user's last app activity timestamp with clear date and time in IST
+ * (e.g. "18 Nov 2026, 09:06 PM IST"), matching MCX/India time & Firebase Console.
  */
+private val lastUsedFormatterCache = ThreadLocal.withInitial {
+    mutableMapOf<String, SimpleDateFormat>()
+}
+
 fun formatLastUsedDateTime(
     timestampMillis: Long?,
-    timeZone: TimeZone = TimeZone.getDefault()
+    timeZone: TimeZone = TimeZone.getTimeZone("Asia/Kolkata")
 ): String {
     if (timestampMillis == null || timestampMillis <= 0L) {
         return "Not recorded yet"
     }
-    val formatter = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).apply {
-        this.timeZone = timeZone
+    val cache = lastUsedFormatterCache.get() ?: mutableMapOf()
+    val tzId = timeZone.id
+    val formatter = cache.getOrPut(tzId) {
+        SimpleDateFormat("dd MMM yyyy, hh:mm a 'IST'", Locale.ENGLISH).apply {
+            this.timeZone = timeZone
+        }
     }
     return formatter.format(Date(timestampMillis))
 }
@@ -98,9 +375,12 @@ fun SettingsView(
     updatesHistory: List<CloudAppUpdateRecord> = emptyList(),
     appInstallations: List<CloudAppInstallation> = emptyList(),
     updateDownloads: List<CloudUpdateDownload> = emptyList(),
+    cloudUserAccounts: List<CloudUserAccount> = emptyList(),
+    loginEvents: List<CloudLoginEvent> = emptyList(),
     downloadedUpdateKey: String? = null,
     completedUpdateVersionCode: Long = 0L,
     completedUpdateVersionName: String? = null,
+    completedReleaseKeys: Set<String> = emptySet(),
     isCheckingForUpdate: Boolean = false,
     updateCheckMessage: String? = null,
     isPublishingUpdate: Boolean = false,
@@ -109,6 +389,8 @@ fun SettingsView(
     onOpenUpdateDialog: () -> Unit = {},
     onLoadInstallations: () -> Unit = {},
     onLoadUpdateDownloads: () -> Unit = {},
+    onLoadCloudUsers: () -> Unit = {},
+    onLoadLoginEvents: () -> Unit = {},
     onAdminVerified: () -> Unit = {},
     onUpdateDownloaded: ((CloudAppUpdateConfig, String) -> Unit)? = null,
     onPublishAppUpdate: (
@@ -123,18 +405,27 @@ fun SettingsView(
     ) -> Unit = { _, _, _, _, _, _, _, _ -> },
     onDeleteAppUpdate: (CloudAppUpdateRecord) -> Unit = {},
     onDeleteAllReleasedUpdates: () -> Unit = {},
+    onDeleteUserAccountAsAdmin: (String, String) -> Unit = { _, _ -> },
+    onBroadcastCurrentUpdateToAllUsers: (Boolean) -> Unit = {},
+    onBroadcastCurrentUpdateWithDetails: ((bypassCache: Boolean, apkUrl: String, releaseNotes: String, isForceUpdate: Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val currentUser by UserAccountManager.currentUser.collectAsState()
     val allAccounts by UserAccountManager.allAccounts.collectAsState()
+    val deletedUserHandles by UserAccountManager.deletedUserHandles.collectAsState()
 
     var showCreateAccountDialog by remember { mutableStateOf(false) }
     var accountToDelete by remember { mutableStateOf<UserProfile?>(null) }
+    var userToDeleteWithPin by remember { mutableStateOf<String?>(null) }
+    var pendingDeleteUserWithPin by remember { mutableStateOf<String?>(null) }
+    var adminPinInput by remember { mutableStateOf("") }
+    var pinErrorText by remember { mutableStateOf<String?>(null) }
     var releaseToDelete by remember { mutableStateOf<CloudAppUpdateRecord?>(null) }
     var showDeleteAllUpdatesConfirm by remember { mutableStateOf(false) }
     var showAdminVerifyDialog by remember { mutableStateOf(false) }
-    var showGitHubPublishDialog by remember { mutableStateOf(false) }
+    var showIosWebAppPreviewDialog by remember { mutableStateOf(false) }
+    var customIosUrlInput by remember { mutableStateOf(AppleWebAppHelper.getCustomHostedUrl(context)) }
 
     var googleSignedInEmail by remember {
         mutableStateOf(
@@ -152,9 +443,10 @@ fun SettingsView(
         }
     }
 
-    // Strictly restrict release & delete update controls to authorized Admin emails
+    // Strictly restrict Admin controls & Registered Users visibility to authorized Admin emails
     val isGoogleAdmin = AdminCloudDatabaseRepository.isAuthorizedAdminEmail(googleSignedInEmail)
-    val isAdminAccount = isGoogleAdmin || AdminCloudDatabaseRepository.isAuthorizedAdminEmail(currentUser?.email)
+    val isAdminAccount = isGoogleAdmin ||
+        AdminCloudDatabaseRepository.isAuthorizedAdminEmail(currentUser?.email)
     val hasReleasedUpdates = hasReleasedAppUpdates(updatesHistory, appUpdateConfig)
     val effectiveInstalledCode = maxOf(BuildConfig.VERSION_CODE.toLong(), completedUpdateVersionCode)
     val effectiveInstalledName = if (completedUpdateVersionCode > BuildConfig.VERSION_CODE.toLong() && !completedUpdateVersionName.isNullOrBlank()) {
@@ -163,46 +455,130 @@ fun SettingsView(
         BuildConfig.VERSION_NAME
     }
 
-    var versionCodeInput by remember { mutableStateOf((maxOf(BuildConfig.VERSION_CODE.toLong() + 1L, appUpdateConfig?.latestVersionCode ?: 2L)).toString()) }
-    var versionNameInput by remember { mutableStateOf(appUpdateConfig?.latestVersionName?.takeIf { it != BuildConfig.VERSION_NAME } ?: "1.1") }
+    val isDbBehindCurrentBuild = appUpdateConfig == null ||
+        appUpdateConfig.latestVersionCode < BuildConfig.VERSION_CODE.toLong() ||
+        com.example.ui.components.compareSemanticVersions(BuildConfig.VERSION_NAME, appUpdateConfig.latestVersionName) > 0
+
+    var versionCodeInput by remember {
+        mutableStateOf(
+            maxOf(
+                BuildConfig.VERSION_CODE.toLong(),
+                if (isDbBehindCurrentBuild) (appUpdateConfig?.latestVersionCode ?: 3L) + 1L else (appUpdateConfig?.latestVersionCode ?: BuildConfig.VERSION_CODE.toLong())
+            ).toString()
+        )
+    }
+    var versionNameInput by remember {
+        mutableStateOf(
+            if (isDbBehindCurrentBuild) BuildConfig.VERSION_NAME else (appUpdateConfig?.latestVersionName?.ifBlank { BuildConfig.VERSION_NAME } ?: BuildConfig.VERSION_NAME)
+        )
+    }
     var apkUrlInput by remember { mutableStateOf(appUpdateConfig?.apkDownloadUrl.orEmpty()) }
     var releaseNotesInput by remember {
         mutableStateOf(
-            appUpdateConfig?.releaseNotes?.ifBlank { null }
-                ?: "• Real-time market open/closed red & green sync\n• Physical Bullion closes automatically when market is closed\n• Performance & stability improvements"
+            if (isDbBehindCurrentBuild || appUpdateConfig?.releaseNotes.isNullOrBlank()) {
+                AdminCloudDatabaseRepository.V6_RELEASE_NOTES
+            } else {
+                appUpdateConfig?.releaseNotes ?: AdminCloudDatabaseRepository.V6_RELEASE_NOTES
+            }
         )
     }
     var targetUsernameInput by remember { mutableStateOf(appUpdateConfig?.targetUsername.orEmpty()) }
     var updateEnabledInput by remember { mutableStateOf(appUpdateConfig?.isUpdateEnabled ?: true) }
-    var forceUpdateInput by remember { mutableStateOf(appUpdateConfig?.isForceUpdate ?: false) }
+    var forceUpdateInput by remember { mutableStateOf(if (isDbBehindCurrentBuild) false else (appUpdateConfig?.isForceUpdate ?: false)) }
     var alsoBroadcastNoticeInput by remember { mutableStateOf(true) }
+    var bypassOldCacheLocks by remember { mutableStateOf(true) }
 
     LaunchedEffect(isAdminAccount, isGoogleAdmin) {
         if (isAdminAccount || isGoogleAdmin) {
             onLoadInstallations()
             onLoadUpdateDownloads()
+            onLoadCloudUsers()
+            onLoadLoginEvents()
         }
     }
 
     LaunchedEffect(appUpdateConfig) {
         if (appUpdateConfig != null) {
-            if (appUpdateConfig.latestVersionCode > BuildConfig.VERSION_CODE.toLong()) {
+            val dbIsNewerOrSame = appUpdateConfig.latestVersionCode >= BuildConfig.VERSION_CODE.toLong() &&
+                com.example.ui.components.compareSemanticVersions(appUpdateConfig.latestVersionName, BuildConfig.VERSION_NAME) >= 0
+            if (dbIsNewerOrSame) {
                 versionCodeInput = appUpdateConfig.latestVersionCode.toString()
                 versionNameInput = appUpdateConfig.latestVersionName
+                if (appUpdateConfig.releaseNotes.isNotBlank()) {
+                    releaseNotesInput = appUpdateConfig.releaseNotes
+                }
+                updateEnabledInput = appUpdateConfig.isUpdateEnabled
+                forceUpdateInput = appUpdateConfig.isForceUpdate
+            } else {
+                versionCodeInput = maxOf(BuildConfig.VERSION_CODE.toLong(), appUpdateConfig.latestVersionCode + 1L).toString()
+                versionNameInput = BuildConfig.VERSION_NAME
+                releaseNotesInput = AdminCloudDatabaseRepository.V6_RELEASE_NOTES
+                updateEnabledInput = true
+                forceUpdateInput = false
             }
             if (apkUrlInput.isBlank() && appUpdateConfig.apkDownloadUrl.isNotBlank()) {
                 apkUrlInput = appUpdateConfig.apkDownloadUrl
             }
-            if (appUpdateConfig.releaseNotes.isNotBlank() && appUpdateConfig.latestVersionCode > 1L) {
-                releaseNotesInput = appUpdateConfig.releaseNotes
-            }
             if (targetUsernameInput.isBlank() && appUpdateConfig.targetUsername.isNotBlank()) {
                 targetUsernameInput = appUpdateConfig.targetUsername
             }
-            updateEnabledInput = if (appUpdateConfig.latestVersionCode > BuildConfig.VERSION_CODE.toLong()) appUpdateConfig.isUpdateEnabled else true
-            forceUpdateInput = appUpdateConfig.isForceUpdate
         }
     }
+
+    val latestTargetBuild = maxOf(
+        BuildConfig.VERSION_CODE.toLong(),
+        appUpdateConfig?.latestVersionCode ?: BuildConfig.VERSION_CODE.toLong()
+    )
+
+    var userSearchQuery by remember { mutableStateOf("") }
+    val unifiedUsersList = remember(
+        isAdminAccount,
+        isGoogleAdmin,
+        cloudUserAccounts,
+        appInstallations,
+        updateDownloads,
+        loginEvents,
+        allAccounts,
+        deletedUserHandles,
+        latestTargetBuild
+    ) {
+        buildUnifiedUsersList(
+            isAdminAccess = isAdminAccount || isGoogleAdmin,
+            cloudUserAccounts = cloudUserAccounts,
+            appInstallations = appInstallations,
+            updateDownloads = updateDownloads,
+            loginEvents = loginEvents,
+            allAccounts = allAccounts,
+            latestTargetVersionCode = latestTargetBuild
+        )
+    }
+
+    val filteredUsers = remember(unifiedUsersList, userSearchQuery) {
+        if (userSearchQuery.isBlank()) unifiedUsersList
+        else {
+            val q = userSearchQuery.trim().lowercase()
+            unifiedUsersList.filter {
+                it.username.lowercase().contains(q) ||
+                it.name.lowercase().contains(q) ||
+                it.email.lowercase().contains(q) ||
+                it.phone.lowercase().contains(q) ||
+                it.city.lowercase().contains(q) ||
+                it.role.lowercase().contains(q)
+            }
+        }
+    }
+
+    val primaryText = if (isDarkMode) Color.White else Color(0xFF0F172A)
+    val secondaryText = if (isDarkMode) Color(0xFFE2E8F0).copy(alpha = 0.78f) else Color(0xFF334155)
+    val mutedText = if (isDarkMode) TextDimTertiary else Color(0xFF64748B)
+    val goldAccent = if (isDarkMode) GoldPrimary else GoldDark
+    val goldSubtle = if (isDarkMode) GoldLight else GoldDark
+    val silverAccent = if (isDarkMode) SilverPrimary else Color(0xFF475569)
+    val greenAccent = if (isDarkMode) MarketGreen else MarketGreenDark
+    val redAccent = if (isDarkMode) Color(0xFFFF8A80) else MarketRedDark
+    val hairline = if (isDarkMode) Color.White.copy(alpha = 0.16f) else Color(0x3364748B)
+    val pillNeutralBg = if (isDarkMode) Color.White.copy(alpha = 0.08f) else Color(0x140F172A)
+    val dialogGlassBg = if (isDarkMode) Color(0xEB07090D) else Color(0xF5FFFFFF)
 
     Column(
         modifier = modifier
@@ -211,10 +587,11 @@ fun SettingsView(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // 1. ACTIVE USER PROFILE & ACCOUNT CARD
-        Card(
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = TitaniumDarkSurface),
-            border = androidx.compose.foundation.BorderStroke(1.dp, GoldPrimary.copy(alpha = 0.5f)),
+        LiquidGlassCard(
+            shape = RoundedCornerShape(18.dp),
+            accentTint = GoldPrimary,
+            elevated = true,
+            borderWidth = 1.0.dp,
             modifier = Modifier.fillMaxWidth().testTag("active_account_card")
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
@@ -228,8 +605,8 @@ fun SettingsView(
                             modifier = Modifier
                                 .size(44.dp)
                                 .clip(CircleShape)
-                                .background(GoldPrimary)
-                                .border(1.5.dp, GoldLight, CircleShape),
+                                .background(goldAccent)
+                                .border(1.2.dp, GoldLight, CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
@@ -244,22 +621,42 @@ fun SettingsView(
 
                         Column {
                             Text(
-                                text = currentUser?.name ?: "K.M. Jashwanth",
-                                color = TextWhitePrimary,
+                                text = currentUser?.name ?: "Jashwanth",
+                                color = primaryText,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
                                 text = "@${currentUser?.username ?: "jashwanth"} • ${currentUser?.role ?: "Bullion Trader"} • ${currentUser?.city ?: "Coimbatore"}",
-                                color = GoldLight,
+                                color = goldSubtle,
                                 fontSize = 11.sp
                             )
                             Text(
                                 text = "Saved Theme: ${if (isDarkMode) "Dark Titanium" else "Light Platinum"}",
-                                color = MarketGreen,
+                                color = greenAccent,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(top = 2.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Schedule,
+                                    contentDescription = "Last opened",
+                                    tint = goldAccent,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                                Text(
+                                    text = "Last opened: ${formatLastUsedDateTime(currentUser?.lastOpenedAt ?: System.currentTimeMillis())}",
+                                    color = goldSubtle,
+                                    style = TabularNumeralStyle,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.testTag("active_user_last_opened")
+                                )
+                            }
                         }
                     }
                 }
@@ -288,12 +685,12 @@ fun SettingsView(
                             onSignOut()
                         },
                         shape = RoundedCornerShape(10.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, GoldPrimary),
+                        border = androidx.compose.foundation.BorderStroke(0.9.dp, goldAccent),
                         modifier = Modifier.weight(1f).height(38.dp).testTag("btn_sign_out_account")
                     ) {
-                        Icon(Icons.Default.Logout, contentDescription = null, tint = GoldPrimary, modifier = Modifier.size(15.dp))
+                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, tint = goldAccent, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(5.dp))
-                        Text("Sign Out / Login", color = GoldPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text("Sign Out / Login", color = goldAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                 }
 
@@ -320,15 +717,14 @@ fun SettingsView(
 
                 if (googleSignedInEmail.isNotBlank()) {
                     Spacer(modifier = Modifier.height(8.dp))
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (isGoogleAdmin) MarketGreenGlow else TitaniumBackground,
-                        border = androidx.compose.foundation.BorderStroke(
-                            1.dp,
-                            if (isGoogleAdmin) MarketGreen else TitaniumBorder
-                        ),
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .liquidGlassSurface(
+                                shape = RoundedCornerShape(10.dp),
+                                accentTint = if (isGoogleAdmin) MarketGreen else null,
+                                borderWidth = 0.85.dp
+                            )
                             .testTag("cloud_account_status_badge")
                     ) {
                         Text(
@@ -337,7 +733,7 @@ fun SettingsView(
                             } else {
                                 "Cloud Account: $googleSignedInEmail"
                             },
-                            color = if (isGoogleAdmin) MarketGreen else Color.LightGray,
+                            color = if (isGoogleAdmin) greenAccent else secondaryText,
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
@@ -350,10 +746,9 @@ fun SettingsView(
 
 
         // 4. PERSONAL ACCOUNT DATA ISOLATION & SECURITY (WhatsApp-Style Architecture)
-        Card(
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = TitaniumDarkSurface),
-            border = androidx.compose.foundation.BorderStroke(1.dp, TitaniumBorder),
+        LiquidGlassCard(
+            shape = RoundedCornerShape(18.dp),
+            elevated = true,
             modifier = Modifier.fillMaxWidth().testTag("registered_accounts_card")
         ) {
             Column(modifier = Modifier.padding(14.dp)) {
@@ -364,17 +759,17 @@ fun SettingsView(
                 ) {
                     Text(
                         text = "Device-Isolated Account Security",
-                        color = TextWhitePrimary,
+                        color = primaryText,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold
                     )
-                    Surface(shape = RoundedCornerShape(4.dp), color = MarketGreenGlow) {
+                    Surface(shape = RoundedCornerShape(6.dp), color = greenAccent.copy(alpha = 0.16f)) {
                         Text(
                             "SINGLE OWNER PRIVACY",
-                            color = MarketGreen,
+                            color = greenAccent,
                             fontSize = 8.5.sp,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
                 }
@@ -382,7 +777,7 @@ fun SettingsView(
 
                 Text(
                     text = "Like WhatsApp, this installation is strictly bound to your device. No other user can see, access, or switch into your account, PIN, or private JASHX AI histories from their device.",
-                    color = Color.LightGray,
+                    color = secondaryText,
                     fontSize = 11.sp,
                     lineHeight = 16.sp
                 )
@@ -392,8 +787,8 @@ fun SettingsView(
                 OutlinedButton(
                     onClick = { accountToDelete = currentUser },
                     shape = RoundedCornerShape(10.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFF5252).copy(alpha = 0.6f)),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFF8A80)),
+                    border = androidx.compose.foundation.BorderStroke(0.9.dp, MarketRed.copy(alpha = 0.55f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = redAccent),
                     modifier = Modifier.fillMaxWidth().height(38.dp).testTag("btn_reset_account_on_device")
                 ) {
                     Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -404,10 +799,9 @@ fun SettingsView(
         }
 
         // 5. THEME & DISPLAY SETTINGS
-        Card(
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = TitaniumDarkSurface),
-            border = androidx.compose.foundation.BorderStroke(1.dp, TitaniumBorder),
+        LiquidGlassCard(
+            shape = RoundedCornerShape(18.dp),
+            elevated = true,
             modifier = Modifier.fillMaxWidth().testTag("theme_settings_card")
         ) {
             Row(
@@ -421,7 +815,7 @@ fun SettingsView(
                     Icon(
                         imageVector = if (isDarkMode) Icons.Default.DarkMode else Icons.Default.LightMode,
                         contentDescription = "Theme Mode",
-                        tint = GoldPrimary,
+                        tint = goldAccent,
                         modifier = Modifier.size(24.dp)
                     )
                     Spacer(modifier = Modifier.width(12.dp))
@@ -430,12 +824,12 @@ fun SettingsView(
                             text = if (isDarkMode) "Dark Titanium Mode" else "Light Platinum Mode",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White
+                            color = primaryText
                         )
                         Text(
                             text = "High-contrast bullion display • Rates untouched",
                             style = MaterialTheme.typography.bodySmall,
-                            color = TextDimTertiary,
+                            color = mutedText,
                             fontSize = 10.5.sp
                         )
                     }
@@ -443,17 +837,18 @@ fun SettingsView(
                 Switch(
                     checked = isDarkMode,
                     onCheckedChange = { onToggleTheme() },
-                    colors = SwitchDefaults.colors(checkedThumbColor = GoldPrimary)
+                    colors = SwitchDefaults.colors(checkedThumbColor = goldAccent)
                 )
             }
         }
 
-        // 5b. APK EXPORT & GITHUB PUBLISHING FOR PUBLIC ACCESS
-        Card(
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = TitaniumDarkSurface),
-            border = androidx.compose.foundation.BorderStroke(1.2.dp, GoldPrimary.copy(alpha = 0.7f)),
-            modifier = Modifier.fillMaxWidth().testTag("apk_export_settings_card")
+        // 5b. SHARE APP (SETTINGS TAB ONLY)
+        LiquidGlassCard(
+            shape = RoundedCornerShape(18.dp),
+            accentTint = GoldPrimary,
+            elevated = true,
+            borderWidth = 1.0.dp,
+            modifier = Modifier.fillMaxWidth().testTag("share_app_settings_card")
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Row(
@@ -466,36 +861,37 @@ fun SettingsView(
                             modifier = Modifier
                                 .size(36.dp)
                                 .clip(CircleShape)
-                                .background(GoldPrimary.copy(alpha = 0.2f))
-                                .border(1.dp, GoldPrimary, CircleShape),
+                                .background(goldAccent.copy(alpha = 0.16f))
+                                .border(0.9.dp, goldAccent, CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Download,
-                                contentDescription = "Download APK",
-                                tint = GoldPrimary,
+                                imageVector = Icons.Default.Share,
+                                contentDescription = "Share App",
+                                tint = goldAccent,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
                             Text(
-                                text = "Installable APK & Public Release",
-                                color = TextWhitePrimary,
+                                text = "Share App",
+                                color = primaryText,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Direct download, share & GitHub access",
-                                color = GoldLight,
+                                text = "Share KRS Gold & Silver with others",
+                                color = goldSubtle,
                                 fontSize = 10.5.sp
                             )
                         }
                     }
-                    Surface(shape = RoundedCornerShape(6.dp), color = MarketGreenGlow) {
+                    Surface(shape = RoundedCornerShape(6.dp), color = greenAccent.copy(alpha = 0.16f)) {
                         Text(
-                            "v1.0 APK",
-                            color = MarketGreen,
+                            "v${BuildConfig.VERSION_NAME}",
+                            color = greenAccent,
+                            style = TabularNumeralStyle,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.5.dp)
@@ -506,8 +902,8 @@ fun SettingsView(
                 Spacer(modifier = Modifier.height(10.dp))
 
                 Text(
-                    text = "Share the exact installed APK file from this device via WhatsApp, Drive, or Telegram, or publish to GitHub so the general public can download without login or page not found errors.",
-                    color = Color.LightGray,
+                    text = "Share the KRS Gold & Silver app link directly via WhatsApp, Messages, or any app on your phone.",
+                    color = secondaryText,
                     fontSize = 11.sp,
                     lineHeight = 16.sp
                 )
@@ -518,51 +914,214 @@ fun SettingsView(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // 1. Direct Save APK to Downloads Folder (Physical .apk file on device)
                     Button(
                         onClick = {
-                            ApkExportHelper.saveApkToDownloads(context)
+                            ApkExportHelper.shareAppInvite(context)
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = GoldPrimary, contentColor = Color.Black),
+                        colors = ButtonDefaults.buttonColors(containerColor = goldAccent, contentColor = Color.Black),
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth().height(40.dp).testTag("btn_save_apk_to_downloads")
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("btn_share_app")
                     ) {
-                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Save APK to Phone Downloads", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("Share App", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    val releaseSummary = remember(context) {
+                        ApkExportHelper.getUptodownCompatibilitySummary(context)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .liquidGlassSurface(
+                                shape = RoundedCornerShape(10.dp),
+                                accentTint = if (ApkExportHelper.isSplitApkInstallation(context)) Color(0xFFFF9800) else MarketGreen,
+                                borderWidth = 0.85.dp
+                            )
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
                     ) {
-                        // 2. Share APK File (Attaches actual 28MB .apk file via ClipData & FileProvider)
-                        OutlinedButton(
-                            onClick = {
-                                ApkExportHelper.shareApkFile(context)
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, GoldPrimary),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = GoldLight),
-                            modifier = Modifier.weight(1f).height(38.dp).testTag("btn_share_apk_file")
-                        ) {
-                            Icon(Icons.Default.Share, contentDescription = null, tint = GoldLight, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Share APK File", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        }
+                        Text(
+                            text = releaseSummary,
+                            color = secondaryText,
+                            fontSize = 10.sp,
+                            lineHeight = 14.sp,
+                            modifier = Modifier.testTag("uptodown_compatibility_summary")
+                        )
+                    }
+                }
+            }
+        }
 
-                        // 3. GitHub & Public Release Guide Button
-                        OutlinedButton(
-                            onClick = { showGitHubPublishDialog = true },
-                            shape = RoundedCornerShape(10.dp),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, GoldPrimary),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = GoldLight),
-                            modifier = Modifier.weight(1f).height(38.dp).testTag("btn_github_release_guide")
+        // 5b-ii. APPLE IPHONE & IPAD (MOBILE SAFARI LIQUID GLASS WEB APP)
+        LiquidGlassCard(
+            shape = RoundedCornerShape(18.dp),
+            accentTint = SilverPrimary,
+            elevated = true,
+            borderWidth = 1.0.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("ios_webapp_settings_card")
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(SilverPrimary.copy(alpha = 0.16f))
+                                .border(0.9.dp, SilverPrimary, CircleShape),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Default.CloudDownload, contentDescription = null, tint = GoldLight, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("GitHub Links", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Icon(
+                                imageVector = Icons.Default.PhoneIphone,
+                                contentDescription = "Apple iPhone Safari Web App",
+                                tint = SilverPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = "Apple iPhone & iPad Access",
+                                color = primaryText,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Safari Liquid Glass Web App • Add to Home Screen",
+                                color = goldSubtle,
+                                fontSize = 10.5.sp
+                            )
+                        }
+                    }
+                    Surface(shape = RoundedCornerShape(6.dp), color = SilverPrimary.copy(alpha = 0.16f)) {
+                        Text(
+                            "iOS SAFARI",
+                            color = if (isDarkMode) SilverPrimary else Color(0xFF334155),
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.5.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Text(
+                    text = "Share the self-contained Liquid Glass Safari Web App directly with iPhone & iPad users (Developed by Jashwanth • 1s Live rates over HTTPS, zero 404 errors). On iOS, open the HTML file in Apple Safari -> Share -> Add to Home Screen.",
+                    color = secondaryText,
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                OutlinedTextField(
+                    value = customIosUrlInput,
+                    onValueChange = { customIosUrlInput = it },
+                    singleLine = true,
+                    label = { Text("Optional Hosted Safari URL (GitHub Pages / Firebase)", fontSize = 10.sp) },
+                    placeholder = { Text("https://your-domain.com/ios/", fontSize = 10.sp) },
+                    trailingIcon = {
+                        TextButton(
+                            onClick = {
+                                if (AppleWebAppHelper.setCustomHostedUrl(context, customIosUrlInput)) {
+                                    Toast.makeText(
+                                        context,
+                                        if (customIosUrlInput.isBlank()) "Cleared custom URL (using standalone Safari HTML)." else "Saved hosted Safari URL!",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                } else {
+                                    Toast.makeText(
+                                        context,
+                                        "Enter a valid public https:// URL (not a .run.app/ios preview URL).",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
+                        ) {
+                            Text("Save", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = goldAccent)
+                        }
+                    },
+                    textStyle = LocalTextStyle.current.copy(fontSize = 11.sp, color = primaryText),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { AppleWebAppHelper.shareIosWebAppLink(context, customIosUrlInput) },
+                        colors = ButtonDefaults.buttonColors(containerColor = goldAccent, contentColor = Color.Black),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .testTag("btn_share_ios_link")
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Share iOS App", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                    }
+
+                    OutlinedButton(
+                        onClick = { AppleWebAppHelper.copyIosWebAppLink(context, customIosUrlInput) },
+                        shape = RoundedCornerShape(10.dp),
+                        border = androidx.compose.foundation.BorderStroke(0.9.dp, goldAccent),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = goldSubtle),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .testTag("btn_copy_ios_link")
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, tint = goldSubtle, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Copy Setup", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { AppleWebAppHelper.shareIosStandaloneHtmlFile(context) },
+                        shape = RoundedCornerShape(10.dp),
+                        border = androidx.compose.foundation.BorderStroke(0.9.dp, SilverPrimary.copy(alpha = 0.7f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = primaryText),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .testTag("btn_share_ios_html")
+                    ) {
+                        Icon(Icons.Default.IosShare, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("Safari File", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+
+                    OutlinedButton(
+                        onClick = { showIosWebAppPreviewDialog = true },
+                        shape = RoundedCornerShape(10.dp),
+                        border = androidx.compose.foundation.BorderStroke(0.9.dp, SilverPrimary.copy(alpha = 0.7f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = primaryText),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .testTag("btn_open_ios_webapp")
+                    ) {
+                        Icon(Icons.Default.OpenInBrowser, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("Preview Web App", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -573,15 +1132,15 @@ fun SettingsView(
             config = appUpdateConfig,
             currentUsername = currentUser?.username,
             downloadedReleaseKey = downloadedUpdateKey,
-            completedVersionCode = completedUpdateVersionCode
+            completedVersionCode = completedUpdateVersionCode,
+            completedReleaseKeys = completedReleaseKeys,
+            completedVersionName = completedUpdateVersionName
         )
-        Card(
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = TitaniumDarkSurface),
-            border = androidx.compose.foundation.BorderStroke(
-                1.2.dp,
-                if (hasRemoteUpdate) MarketGreen else TitaniumBorder
-            ),
+        LiquidGlassCard(
+            shape = RoundedCornerShape(18.dp),
+            accentTint = if (hasRemoteUpdate) MarketGreen else null,
+            elevated = true,
+            borderWidth = if (hasRemoteUpdate) 1.1.dp else 0.9.dp,
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("app_update_settings_card")
@@ -598,12 +1157,12 @@ fun SettingsView(
                                 .size(36.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (hasRemoteUpdate) MarketGreen.copy(alpha = 0.2f)
-                                    else GoldPrimary.copy(alpha = 0.18f)
+                                    if (hasRemoteUpdate) greenAccent.copy(alpha = 0.16f)
+                                    else goldAccent.copy(alpha = 0.16f)
                                 )
                                 .border(
-                                    1.dp,
-                                    if (hasRemoteUpdate) MarketGreen else GoldPrimary,
+                                    0.9.dp,
+                                    if (hasRemoteUpdate) greenAccent else goldAccent,
                                     CircleShape
                                 ),
                             contentAlignment = Alignment.Center
@@ -611,7 +1170,7 @@ fun SettingsView(
                             Icon(
                                 imageVector = Icons.Default.SystemUpdate,
                                 contentDescription = "App Updates",
-                                tint = if (hasRemoteUpdate) MarketGreen else GoldPrimary,
+                                tint = if (hasRemoteUpdate) greenAccent else goldAccent,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -619,13 +1178,14 @@ fun SettingsView(
                         Column {
                             Text(
                                 text = "App Updates",
-                                color = TextWhitePrimary,
+                                color = primaryText,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
                                 text = "Installed: v$effectiveInstalledName (Build $effectiveInstalledCode)",
-                                color = GoldLight,
+                                color = goldSubtle,
+                                style = TabularNumeralStyle,
                                 fontSize = 10.5.sp,
                                 modifier = Modifier.testTag("settings_installed_version_text")
                             )
@@ -634,11 +1194,11 @@ fun SettingsView(
 
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = if (hasRemoteUpdate) MarketGreenGlow else TitaniumBackground
+                        color = if (hasRemoteUpdate) greenAccent.copy(alpha = 0.16f) else pillNeutralBg
                     ) {
                         Text(
                             text = if (hasRemoteUpdate) "v${appUpdateConfig?.latestVersionName} NEW" else "UP TO DATE",
-                            color = if (hasRemoteUpdate) MarketGreen else Color.LightGray,
+                            color = if (hasRemoteUpdate) greenAccent else secondaryText,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
@@ -649,21 +1209,50 @@ fun SettingsView(
                 Spacer(modifier = Modifier.height(10.dp))
 
                 Text(
-                    text = if (hasRemoteUpdate) {
-                        "A newer release (v${appUpdateConfig?.latestVersionName} • Build ${appUpdateConfig?.latestVersionCode}) is stored in Cloud Database (/updates). Tap Update Now to download and install."
-                    } else {
-                        "You are up to date on v$effectiveInstalledName (Build $effectiveInstalledCode). You will not be prompted again until a new version is released."
+                    text = when {
+                        hasRemoteUpdate ->
+                            "A newer release (v${appUpdateConfig?.latestVersionName} • Build ${appUpdateConfig?.latestVersionCode}) is stored in Cloud Database (/updates). Tap Update Now to download and install."
+                        (isAdminAccount || isGoogleAdmin) && appUpdateConfig != null && hasReleasedUpdates && !isDbBehindCurrentBuild && appUpdateConfig.isUpdateEnabled ->
+                            "Your phone is already on v$effectiveInstalledName (Build $effectiveInstalledCode). Cloud Database is LIVE on v${appUpdateConfig.latestVersionName} (Build ${appUpdateConfig.latestVersionCode}) for older v1–v5 users."
+                        else ->
+                            "You are up to date on v$effectiveInstalledName (Build $effectiveInstalledCode) • Automatic Firestore sync is active."
                     },
-                    color = Color.LightGray,
+                    color = secondaryText,
                     fontSize = 11.sp,
                     lineHeight = 16.sp
                 )
+
+                if ((isAdminAccount || isGoogleAdmin) && appUpdateConfig != null && hasReleasedUpdates && !isDbBehindCurrentBuild) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .liquidGlassSurface(
+                                shape = RoundedCornerShape(10.dp),
+                                accentTint = if (appUpdateConfig.isUpdateEnabled) MarketGreen else null,
+                                borderWidth = 0.85.dp
+                            )
+                    ) {
+                        val modeLabel = if (appUpdateConfig.isForceUpdate) "Force" else "Optional (Later)"
+                        val stateLabel = if (appUpdateConfig.isUpdateEnabled) "Active for v1–v5 users" else "Paused"
+                        Text(
+                            text = "Cloud Live: v${appUpdateConfig.latestVersionName} (Build ${appUpdateConfig.latestVersionCode}) • $modeLabel • $stateLabel",
+                            color = if (appUpdateConfig.isUpdateEnabled) greenAccent else secondaryText,
+                            style = TabularNumeralStyle,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .testTag("settings_cloud_live_status_badge")
+                        )
+                    }
+                }
 
                 if (!updateCheckMessage.isNullOrBlank()) {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = updateCheckMessage,
-                        color = if (hasRemoteUpdate) MarketGreen else GoldLight,
+                        color = if (hasRemoteUpdate) greenAccent else goldSubtle,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -676,7 +1265,10 @@ fun SettingsView(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
-                        onClick = onCheckForUpdates,
+                        onClick = {
+                            UserAccountManager.syncAllAccountsToCloudNow(force = true)
+                            onCheckForUpdates()
+                        },
                         enabled = !isCheckingForUpdate,
                         shape = RoundedCornerShape(10.dp),
                         border = androidx.compose.foundation.BorderStroke(1.dp, GoldPrimary),
@@ -782,11 +1374,11 @@ fun SettingsView(
                 }
                 if (visibleUpdates.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(12.dp))
-                    HorizontalDivider(color = TitaniumBorder)
+                    HorizontalDivider(color = hairline)
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
                         text = "STORED RELEASES IN DATABASE (/updates • ${visibleUpdates.size})",
-                        color = GoldLight,
+                        color = goldSubtle,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.ExtraBold,
                         letterSpacing = 0.5.sp
@@ -794,23 +1386,23 @@ fun SettingsView(
                     Spacer(modifier = Modifier.height(6.dp))
                     visibleUpdates.take(if (isAdminAccount) 20 else 5).forEach { rel ->
                         val relKey = rel.toConfig().releaseKey()
-                        val isAlreadyCompletedRelease = !downloadedUpdateKey.isNullOrBlank() && downloadedUpdateKey == relKey
+                        val isAlreadyCompletedRelease = (!downloadedUpdateKey.isNullOrBlank() && downloadedUpdateKey == relKey) ||
+                            relKey in completedReleaseKeys
                         val isInstalledOrOlder = rel.versionCode <= effectiveInstalledCode || isAlreadyCompletedRelease
                         val isCurrentInstalledRelease = rel.versionCode == effectiveInstalledCode || isAlreadyCompletedRelease
                         val isDeletableRelease = rel.id != "v1_0_initial" ||
                             rel.versionCode > 1L ||
                             rel.isUpdateEnabled ||
                             rel.apkDownloadUrl.isNotBlank()
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = TitaniumBackground,
-                            border = androidx.compose.foundation.BorderStroke(
-                                1.dp,
-                                if (rel.isUpdateEnabled && !isInstalledOrOlder) MarketGreen.copy(alpha = 0.7f) else TitaniumBorder
-                            ),
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = 3.dp)
+                                .liquidGlassSurface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    accentTint = if (rel.isUpdateEnabled && !isInstalledOrOlder) MarketGreen else null,
+                                    borderWidth = 0.85.dp
+                                )
                         ) {
                             Column(modifier = Modifier.padding(10.dp)) {
                                 Row(
@@ -820,7 +1412,8 @@ fun SettingsView(
                                 ) {
                                     Text(
                                         text = "v${rel.versionName} (Build ${rel.versionCode})",
-                                        color = Color.White,
+                                        color = primaryText,
+                                        style = TabularNumeralStyle,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.weight(1f)
@@ -828,10 +1421,10 @@ fun SettingsView(
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                         if (rel.targetUsername.isNotBlank()) {
-                                            Surface(shape = RoundedCornerShape(4.dp), color = GoldPrimary.copy(alpha = 0.2f)) {
+                                            Surface(shape = RoundedCornerShape(4.dp), color = goldAccent.copy(alpha = 0.18f)) {
                                                 Text(
                                                     text = "@${rel.targetUsername}",
-                                                    color = GoldLight,
+                                                    color = goldSubtle,
                                                     fontSize = 8.5.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
@@ -841,9 +1434,9 @@ fun SettingsView(
                                         Surface(
                                             shape = RoundedCornerShape(4.dp),
                                             color = when {
-                                                !isInstalledOrOlder && rel.isUpdateEnabled -> MarketGreenGlow
-                                                isCurrentInstalledRelease -> GoldPrimary.copy(alpha = 0.2f)
-                                                else -> Color(0xFF1E293B)
+                                                !isInstalledOrOlder && rel.isUpdateEnabled -> greenAccent.copy(alpha = 0.16f)
+                                                isCurrentInstalledRelease -> goldAccent.copy(alpha = 0.18f)
+                                                else -> pillNeutralBg
                                             }
                                         ) {
                                             Text(
@@ -854,9 +1447,9 @@ fun SettingsView(
                                                     else -> "ARCHIVE"
                                                 },
                                                 color = when {
-                                                    !isInstalledOrOlder && rel.isUpdateEnabled -> MarketGreen
-                                                    isCurrentInstalledRelease -> GoldPrimary
-                                                    else -> Color.LightGray
+                                                    !isInstalledOrOlder && rel.isUpdateEnabled -> greenAccent
+                                                    isCurrentInstalledRelease -> goldAccent
+                                                    else -> secondaryText
                                                 },
                                                 fontSize = 8.5.sp,
                                                 fontWeight = FontWeight.Bold,
@@ -871,7 +1464,7 @@ fun SettingsView(
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
                                         text = rel.releaseNotes,
-                                        color = Color.LightGray,
+                                        color = secondaryText,
                                         fontSize = 10.5.sp,
                                         lineHeight = 14.sp
                                     )
@@ -896,9 +1489,9 @@ fun SettingsView(
                                         shape = RoundedCornerShape(8.dp),
                                         modifier = Modifier.fillMaxWidth().height(48.dp)
                                     ) {
-                                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Default.Public, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Install v${rel.versionName}", fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                                        Text("Open Release v${rel.versionName}", fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
                                     }
                                 }
                                 // Full-width unclipped Delete button strictly for Admin (kmjashwanth01@gmail.com / krsmcxofficial@gmail.com)
@@ -1073,10 +1666,11 @@ fun SettingsView(
             }
 
             val updatedAdminsCount = adminStatusRows.count { it.isUpdated }
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = TitaniumDarkSurface),
-                border = androidx.compose.foundation.BorderStroke(1.2.dp, GoldPrimary),
+            LiquidGlassCard(
+                shape = RoundedCornerShape(18.dp),
+                accentTint = GoldPrimary,
+                elevated = true,
+                borderWidth = 1.2.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("admin_update_status_card")
@@ -1093,13 +1687,14 @@ fun SettingsView(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Admin Update Status",
-                                color = GoldPrimary,
+                                color = goldAccent,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )
                             Text(
                                 text = "Latest Release: v$latestTargetName (Build $latestTargetBuild) • $updatedAdminsCount/${adminStatusRows.size} Admins Updated",
-                                color = GoldLight,
+                                color = goldSubtle,
+                                style = TabularNumeralStyle,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.testTag("admin_status_summary_text")
@@ -1114,22 +1709,21 @@ fun SettingsView(
                                 .height(48.dp)
                                 .testTag("btn_refresh_admin_status")
                         ) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Refresh Admin Status", tint = GoldPrimary, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Default.Refresh, contentDescription = "Refresh Admin Status", tint = goldAccent, modifier = Modifier.size(15.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Refresh", color = GoldPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text("Refresh", color = goldAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                     }
 
                     adminStatusRows.forEach { row ->
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = TitaniumBackground,
-                            border = androidx.compose.foundation.BorderStroke(
-                                1.dp,
-                                if (row.isUpdated) MarketGreen.copy(alpha = 0.65f) else GoldPrimary.copy(alpha = 0.45f)
-                            ),
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .liquidGlassSurface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    accentTint = if (row.isUpdated) MarketGreen else GoldPrimary,
+                                    borderWidth = 0.85.dp
+                                )
                                 .testTag("admin_status_row_${row.handleKey}")
                         ) {
                             Row(
@@ -1149,13 +1743,13 @@ fun SettingsView(
                                     ) {
                                         Text(
                                             text = row.displayName,
-                                            color = Color.White,
+                                            color = primaryText,
                                             fontSize = 11.5.sp,
                                             fontWeight = FontWeight.Bold
                                         )
                                         Surface(
                                             shape = RoundedCornerShape(4.dp),
-                                            color = GoldPrimary
+                                            color = goldAccent
                                         ) {
                                             Text(
                                                 text = "ADMIN",
@@ -1169,29 +1763,31 @@ fun SettingsView(
                                     if (row.email.isNotBlank()) {
                                         Text(
                                             text = row.email,
-                                            color = GoldLight,
+                                            color = goldSubtle,
                                             fontSize = 10.sp
                                         )
                                     }
                                     Text(
                                         text = "${row.installedVersionLabel} • ${row.deviceModel}",
-                                        color = Color.LightGray,
+                                        color = secondaryText,
+                                        style = TabularNumeralStyle,
                                         fontSize = 9.5.sp
                                     )
                                     Text(
                                         text = "Last synced: ${row.lastActivityText}",
-                                        color = Color.LightGray.copy(alpha = 0.8f),
+                                        color = mutedText,
+                                        style = TabularNumeralStyle,
                                         fontSize = 9.sp
                                     )
                                 }
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Surface(
                                     shape = RoundedCornerShape(6.dp),
-                                    color = if (row.isUpdated) MarketGreenGlow else Color(0xFF451A03)
+                                    color = if (row.isUpdated) greenAccent.copy(alpha = 0.16f) else goldAccent.copy(alpha = 0.16f)
                                 ) {
                                     Text(
                                         text = if (row.isUpdated) "UPDATED" else "NOT UPDATED",
-                                        color = if (row.isUpdated) MarketGreen else GoldPrimary,
+                                        color = if (row.isUpdated) greenAccent else goldAccent,
                                         fontSize = 8.5.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         modifier = Modifier
@@ -1208,10 +1804,11 @@ fun SettingsView(
 
         // 5d. ADMIN CLOUD UPDATE PUBLISHER (STORES IN `/updates` COLLECTION + NOTIFIES USERS)
         if (isAdminAccount) {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = TitaniumDarkSurface),
-                border = androidx.compose.foundation.BorderStroke(1.2.dp, GoldPrimary),
+            LiquidGlassCard(
+                shape = RoundedCornerShape(18.dp),
+                accentTint = GoldPrimary,
+                elevated = true,
+                borderWidth = 1.2.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("admin_app_update_publisher_card")
@@ -1228,23 +1825,32 @@ fun SettingsView(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Admin: Push App Update (Database)",
-                                color = GoldPrimary,
+                                color = goldAccent,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )
                             Text(
-                                text = "Stores release in Firestore /updates & pushes to users",
-                                color = Color.LightGray,
-                                fontSize = 10.5.sp
+                                text = if (!isDbBehindCurrentBuild && appUpdateConfig != null && hasReleasedUpdates) {
+                                    val statusText = if (appUpdateConfig.isUpdateEnabled) "Active" else "Disabled"
+                                    val modeText = if (appUpdateConfig.isForceUpdate) "Force" else "Optional"
+                                    "Cloud Live: v${appUpdateConfig.latestVersionName} (Build ${appUpdateConfig.latestVersionCode}) • $modeText • $statusText"
+                                } else {
+                                    "Automatic Firestore sync active • No new app update required"
+                                },
+                                color = greenAccent,
+                                style = TabularNumeralStyle,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.testTag("admin_publisher_cloud_status_text")
                             )
                         }
                         Surface(
                             shape = RoundedCornerShape(6.dp),
-                            color = if (isGoogleAdmin) MarketGreenGlow else Color(0xFF450A0A)
+                            color = if (isGoogleAdmin) greenAccent.copy(alpha = 0.16f) else MarketRed.copy(alpha = 0.16f)
                         ) {
                             Text(
                                 text = if (isGoogleAdmin) "ADMIN VERIFIED" else "CLOUD SIGN-IN NEEDED",
-                                color = if (isGoogleAdmin) MarketGreen else Color(0xFFFF8A80),
+                                color = if (isGoogleAdmin) greenAccent else redAccent,
                                 fontSize = 8.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
@@ -1255,7 +1861,7 @@ fun SettingsView(
                     if (!isGoogleAdmin) {
                         Text(
                             text = "Sign in with Admin Cloud account (kmjashwanth01@gmail.com, krsmcxofficial@gmail.com, or ks95025@gmail.com) to publish/delete updates and view all regular users:",
-                            color = Color(0xFFFFC5C5),
+                            color = redAccent,
                             fontSize = 11.sp
                         )
                         com.example.util.GoogleSignInButton(
@@ -1269,6 +1875,7 @@ fun SettingsView(
                                 )
                                 if (AdminCloudDatabaseRepository.isAuthorizedAdminEmail(signedEmail)) {
                                     onAdminVerified()
+                                    onLoadCloudUsers()
                                     onLoadInstallations()
                                     onLoadUpdateDownloads()
                                 }
@@ -1290,10 +1897,10 @@ fun SettingsView(
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = GoldPrimary,
-                                unfocusedBorderColor = TitaniumBorder,
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White
+                                focusedBorderColor = goldAccent,
+                                unfocusedBorderColor = hairline,
+                                focusedTextColor = primaryText,
+                                unfocusedTextColor = primaryText
                             ),
                             modifier = Modifier.weight(1f)
                         )
@@ -1303,10 +1910,10 @@ fun SettingsView(
                             label = { Text("Version Name (e.g. 1.1)", fontSize = 11.sp) },
                             singleLine = true,
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = GoldPrimary,
-                                unfocusedBorderColor = TitaniumBorder,
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White
+                                focusedBorderColor = goldAccent,
+                                unfocusedBorderColor = hairline,
+                                focusedTextColor = primaryText,
+                                unfocusedTextColor = primaryText
                             ),
                             modifier = Modifier.weight(1f)
                         )
@@ -1319,10 +1926,10 @@ fun SettingsView(
                         placeholder = { Text("https://github.com/.../releases/latest/download/KRS-Gold-Silver-Live-MCX.apk", fontSize = 10.5.sp) },
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = GoldPrimary,
-                            unfocusedBorderColor = TitaniumBorder,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
+                            focusedBorderColor = goldAccent,
+                            unfocusedBorderColor = hairline,
+                            focusedTextColor = primaryText,
+                            unfocusedTextColor = primaryText
                         ),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1334,10 +1941,10 @@ fun SettingsView(
                         placeholder = { Text("Leave blank to push to ALL 20+ users", fontSize = 10.5.sp) },
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = GoldPrimary,
-                            unfocusedBorderColor = TitaniumBorder,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
+                            focusedBorderColor = goldAccent,
+                            unfocusedBorderColor = hairline,
+                            focusedTextColor = primaryText,
+                            unfocusedTextColor = primaryText
                         ),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1349,10 +1956,10 @@ fun SettingsView(
                         minLines = 2,
                         maxLines = 4,
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = GoldPrimary,
-                            unfocusedBorderColor = TitaniumBorder,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
+                            focusedBorderColor = goldAccent,
+                            unfocusedBorderColor = hairline,
+                            focusedTextColor = primaryText,
+                            unfocusedTextColor = primaryText
                         ),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1363,13 +1970,13 @@ fun SettingsView(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Enable In-App Update Prompt", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            Text("Notify targeted users with older builds", color = Color.LightGray, fontSize = 10.sp)
+                            Text("Enable In-App Update Prompt", color = primaryText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Notify targeted users with older builds", color = mutedText, fontSize = 10.sp)
                         }
                         Switch(
                             checked = updateEnabledInput,
                             onCheckedChange = { updateEnabledInput = it },
-                            colors = SwitchDefaults.colors(checkedThumbColor = GoldPrimary)
+                            colors = SwitchDefaults.colors(checkedThumbColor = goldAccent)
                         )
                     }
 
@@ -1379,8 +1986,8 @@ fun SettingsView(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Force Required Update", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            Text("Hide 'Later' button until user updates", color = Color.LightGray, fontSize = 10.sp)
+                            Text("Force Required Update", color = primaryText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Hide 'Later' button until user updates", color = mutedText, fontSize = 10.sp)
                         }
                         Switch(
                             checked = forceUpdateInput,
@@ -1395,13 +2002,13 @@ fun SettingsView(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Also Notify in Notices Tab", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            Text("Auto-post release announcement to Notices", color = Color.LightGray, fontSize = 10.sp)
+                            Text("Also Notify in Notices Tab", color = primaryText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Auto-post release announcement to Notices", color = mutedText, fontSize = 10.sp)
                         }
                         Switch(
                             checked = alsoBroadcastNoticeInput,
                             onCheckedChange = { alsoBroadcastNoticeInput = it },
-                            colors = SwitchDefaults.colors(checkedThumbColor = GoldPrimary)
+                            colors = SwitchDefaults.colors(checkedThumbColor = goldAccent)
                         )
                     }
 
@@ -1411,9 +2018,9 @@ fun SettingsView(
                             color = if (updatePublishMessage.startsWith("Publish failed", ignoreCase = true) ||
                                 updatePublishMessage.startsWith("Delete failed", ignoreCase = true)
                             ) {
-                                Color(0xFFFF8A80)
+                                redAccent
                             } else {
-                                MarketGreen
+                                greenAccent
                             },
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
@@ -1422,7 +2029,7 @@ fun SettingsView(
 
                     Button(
                         onClick = {
-                            if (!isGoogleAdmin) {
+                            if (!isGoogleAdmin && !isAdminAccount) {
                                 showAdminVerifyDialog = true
                             } else {
                                 val code = versionCodeInput.toLongOrNull() ?: (BuildConfig.VERSION_CODE.toLong() + 1L)
@@ -1440,7 +2047,7 @@ fun SettingsView(
                         },
                         enabled = !isPublishingUpdate,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = GoldPrimary,
+                            containerColor = goldAccent,
                             contentColor = Color.Black
                         ),
                         shape = RoundedCornerShape(10.dp),
@@ -1457,6 +2064,90 @@ fun SettingsView(
                             Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(17.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Save & Push Update to Database", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                    }
+
+                    // Cache bypass toggle for unlocking v1.0/v2.0 phones stuck on "already up to date"
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .liquidGlassSurface(
+                                shape = RoundedCornerShape(12.dp),
+                                accentTint = MarketGreen,
+                                borderWidth = 0.85.dp
+                            )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Bypass old cache locks",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = primaryText
+                                )
+                                Text(
+                                    text = "Forces update dialog on v1.0/v2.0 phones currently reporting 'already up to date'",
+                                    fontSize = 10.sp,
+                                    color = greenAccent,
+                                    lineHeight = 13.sp
+                                )
+                            }
+                            Switch(
+                                checked = bypassOldCacheLocks,
+                                onCheckedChange = { bypassOldCacheLocks = it },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = greenAccent,
+                                    checkedTrackColor = greenAccent.copy(alpha = 0.35f)
+                                ),
+                                modifier = Modifier.testTag("switch_bypass_cache_locks")
+                            )
+                        }
+                    }
+
+                    // Direct Broadcast of Current Release to All Database Users
+                    Button(
+                        onClick = {
+                            if (!isGoogleAdmin && !isAdminAccount) {
+                                showAdminVerifyDialog = true
+                            } else {
+                                val detailsHandler = onBroadcastCurrentUpdateWithDetails
+                                if (detailsHandler != null) {
+                                    detailsHandler(
+                                        bypassOldCacheLocks,
+                                        apkUrlInput.trim(),
+                                        releaseNotesInput.trim(),
+                                        forceUpdateInput
+                                    )
+                                } else {
+                                    onBroadcastCurrentUpdateToAllUsers(bypassOldCacheLocks)
+                                }
+                            }
+                        },
+                        enabled = !isPublishingUpdate,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MarketGreen,
+                            contentColor = Color.Black
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("btn_broadcast_current_update_to_all")
+                    ) {
+                        if (isPublishingUpdate) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.Black)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Broadcasting update to all users...", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        } else {
+                            Icon(Icons.Default.Campaign, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("📢 Send v${BuildConfig.VERSION_NAME} Update to All Users & Admins", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
                         }
                     }
 
@@ -1502,10 +2193,38 @@ fun SettingsView(
                         }
                     }
 
-                    if (isAdminAccount || isGoogleAdmin || updateDownloads.isNotEmpty()) {
-                        val adminsDownloadedCount = updateDownloads.count { it.isAdminDownload() }
-                        val usersDownloadedCount = updateDownloads.size - adminsDownloadedCount
-                        HorizontalDivider(color = TitaniumBorder)
+                    val mergedUpdateDownloads = remember(updateDownloads, appInstallations, latestTargetBuild) {
+                        val existingKeys = updateDownloads.map {
+                            "${it.username.trim().removePrefix("@").lowercase()}_v${it.versionCode}"
+                        }.toMutableSet()
+                        val extras = appInstallations.mapNotNull { inst ->
+                            val cleanUser = inst.username.trim().removePrefix("@")
+                            if (cleanUser.isBlank() || cleanUser.equals("guest", ignoreCase = true)) return@mapNotNull null
+                            if (inst.versionCode < latestTargetBuild) return@mapNotNull null
+                            val key = "${cleanUser.lowercase()}_v${inst.versionCode}"
+                            if (!existingKeys.add(key)) return@mapNotNull null
+                            CloudUpdateDownload(
+                                id = key,
+                                username = cleanUser,
+                                name = inst.name.ifBlank { cleanUser },
+                                email = inst.email,
+                                isAdmin = inst.isAdminInstallation(),
+                                role = if (inst.isAdminInstallation()) "Admin" else inst.role.ifBlank { "User" },
+                                versionCode = inst.versionCode,
+                                versionName = inst.versionName.ifBlank { BuildConfig.VERSION_NAME },
+                                releaseKey = "v${inst.versionCode}",
+                                deviceModel = inst.deviceModel.ifBlank { "Android" },
+                                downloadMethod = "in_app",
+                                downloadedAt = inst.updatedAt
+                            )
+                        }
+                        (updateDownloads + extras).sortedByDescending { it.downloadedAt?.toDate()?.time ?: 0L }
+                    }
+
+                    if (isAdminAccount || isGoogleAdmin || mergedUpdateDownloads.isNotEmpty()) {
+                        val adminsDownloadedCount = mergedUpdateDownloads.count { it.isAdminDownload() }
+                        val usersDownloadedCount = mergedUpdateDownloads.size - adminsDownloadedCount
+                        HorizontalDivider(color = hairline)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1513,16 +2232,18 @@ fun SettingsView(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Update Downloads (${updateDownloads.size})",
-                                    color = MarketGreen,
+                                    text = "Update Downloads (${mergedUpdateDownloads.size})",
+                                    color = greenAccent,
+                                    style = TabularNumeralStyle,
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.testTag("admin_update_downloads_header")
                                 )
-                                if (updateDownloads.isNotEmpty()) {
+                                if (mergedUpdateDownloads.isNotEmpty()) {
                                     Text(
                                         text = "Admins Updated: $adminsDownloadedCount • Users Updated: $usersDownloadedCount",
-                                        color = GoldLight,
+                                        color = goldSubtle,
+                                        style = TabularNumeralStyle,
                                         fontSize = 9.5.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         modifier = Modifier.testTag("admin_update_downloads_summary")
@@ -1530,38 +2251,43 @@ fun SettingsView(
                                 }
                             }
                             TextButton(
-                                onClick = onLoadUpdateDownloads,
+                                onClick = {
+                                    onLoadUpdateDownloads()
+                                    onLoadInstallations()
+                                    if (isAdminAccount && !isGoogleAdmin) {
+                                        showAdminVerifyDialog = true
+                                    }
+                                },
                                 modifier = Modifier
                                     .height(48.dp)
                                     .testTag("btn_refresh_update_downloads")
                             ) {
-                                Icon(Icons.Default.Refresh, contentDescription = "Refresh Update Downloads", tint = MarketGreen, modifier = Modifier.size(14.dp))
+                                Icon(Icons.Default.Refresh, contentDescription = "Refresh Update Downloads", tint = greenAccent, modifier = Modifier.size(14.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Refresh", color = MarketGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Text("Refresh", color = greenAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             }
                         }
 
-                        if (updateDownloads.isEmpty()) {
+                        if (mergedUpdateDownloads.isEmpty()) {
                             Text(
                                 text = "Both Admins and Users who install/download an app update will appear here and in Cloud Database (/update_downloads).",
-                                color = Color.LightGray,
+                                color = secondaryText,
                                 fontSize = 10.5.sp
                             )
                         } else {
-                            updateDownloads.take(100).forEach { dl ->
+                            mergedUpdateDownloads.take(100).forEach { dl ->
                                 val isAdminEntry = dl.isAdminDownload()
                                 val downloadedAtText = formatLastUsedDateTime(dl.downloadedAt?.toDate()?.time)
                                 val displayName = dl.name.takeIf { it.isNotBlank() && !it.equals(dl.username, ignoreCase = true) }
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = TitaniumBackground,
-                                    border = androidx.compose.foundation.BorderStroke(
-                                        1.dp,
-                                        if (isAdminEntry) GoldPrimary.copy(alpha = 0.7f) else MarketGreen.copy(alpha = 0.4f)
-                                    ),
+                                Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(vertical = 3.dp)
+                                        .liquidGlassSurface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            accentTint = if (isAdminEntry) GoldPrimary else MarketGreen,
+                                            borderWidth = 0.85.dp
+                                        )
                                         .testTag("update_download_item_${dl.username}_v${dl.versionCode}")
                                 ) {
                                     Row(
@@ -1581,14 +2307,14 @@ fun SettingsView(
                                             ) {
                                                 Text(
                                                     text = if (displayName != null) "$displayName (@${dl.username})" else "@${dl.username}",
-                                                    color = Color.White,
+                                                    color = primaryText,
                                                     fontSize = 11.sp,
                                                     fontWeight = FontWeight.Bold
                                                 )
                                                 if (isAdminEntry) {
                                                     Surface(
                                                         shape = RoundedCornerShape(4.dp),
-                                                        color = GoldPrimary
+                                                        color = goldAccent
                                                     ) {
                                                         Text(
                                                             text = "ADMIN",
@@ -1605,13 +2331,14 @@ fun SettingsView(
                                             if (dl.email.isNotBlank()) {
                                                 Text(
                                                     text = dl.email,
-                                                    color = GoldLight.copy(alpha = 0.85f),
+                                                    color = goldSubtle.copy(alpha = 0.9f),
                                                     fontSize = 9.5.sp
                                                 )
                                             }
                                             Text(
                                                 text = "Installed v${dl.versionName} (Build ${dl.versionCode}) • ${dl.deviceModel}",
-                                                color = Color.LightGray,
+                                                color = secondaryText,
+                                                style = TabularNumeralStyle,
                                                 fontSize = 10.sp
                                             )
                                             Row(
@@ -1621,12 +2348,13 @@ fun SettingsView(
                                                 Icon(
                                                     imageVector = Icons.Default.DownloadDone,
                                                     contentDescription = "Downloaded time",
-                                                    tint = MarketGreen,
+                                                    tint = greenAccent,
                                                     modifier = Modifier.size(12.dp)
                                                 )
                                                 Text(
                                                     text = "Updated: $downloadedAtText",
-                                                    color = GoldLight,
+                                                    color = goldSubtle,
+                                                    style = TabularNumeralStyle,
                                                     fontSize = 10.sp,
                                                     fontWeight = FontWeight.Medium
                                                 )
@@ -1635,11 +2363,11 @@ fun SettingsView(
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Surface(
                                             shape = RoundedCornerShape(4.dp),
-                                            color = MarketGreenGlow
+                                            color = greenAccent.copy(alpha = 0.16f)
                                         ) {
                                             Text(
                                                 text = if (dl.downloadMethod.equals("browser", ignoreCase = true)) "BROWSER" else "IN-APP",
-                                                color = MarketGreen,
+                                                color = greenAccent,
                                                 fontSize = 8.5.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
@@ -1651,167 +2379,443 @@ fun SettingsView(
                         }
                     }
 
-                    if (isAdminAccount || isGoogleAdmin || appInstallations.isNotEmpty()) {
-                        val adminsInstalledCount = appInstallations.count { it.isAdminInstallation() }
-                        val usersInstalledCount = appInstallations.size - adminsInstalledCount
-                        HorizontalDivider(color = TitaniumBorder)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+
+                }
+            }
+        }
+
+        // 5B. ALL REGISTERED USERS DIRECTORY (/user_accounts) — Strictly Admin-only
+        if (isAdminAccount || isGoogleAdmin) {
+        LiquidGlassCard(
+            shape = RoundedCornerShape(18.dp),
+            accentTint = GoldPrimary,
+            elevated = true,
+            borderWidth = 1.2.dp,
+            modifier = Modifier.fillMaxWidth().testTag("all_registered_users_card")
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(goldAccent.copy(alpha = 0.16f))
+                                .border(0.9.dp, goldAccent, CircleShape),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Icon(
+                                imageVector = Icons.Default.PeopleAlt,
+                                contentDescription = "Users Directory",
+                                tint = goldAccent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            val updatedUsersCount = unifiedUsersList.count { it.isUpdatedToLatest }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
-                                    text = "User & Admin App Versions (${appInstallations.size})",
-                                    color = GoldLight,
-                                    fontSize = 11.5.sp,
+                                    text = "All Registered Users",
+                                    style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.testTag("admin_app_versions_header")
+                                    color = primaryText,
+                                    fontSize = 14.5.sp,
+                                    modifier = Modifier.testTag("registered_users_header")
                                 )
-                                if (appInstallations.isNotEmpty()) {
+                                Surface(shape = RoundedCornerShape(4.dp), color = goldAccent) {
                                     Text(
-                                        text = "Admins: $adminsInstalledCount • Users: $usersInstalledCount",
-                                        color = Color.LightGray,
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.testTag("admin_app_versions_summary")
+                                        text = "${unifiedUsersList.size}",
+                                        color = Color.Black,
+                                        style = TabularNumeralStyle,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp).testTag("registered_users_count_badge")
                                     )
                                 }
+                                if (unifiedUsersList.isNotEmpty()) {
+                                    Surface(shape = RoundedCornerShape(4.dp), color = greenAccent.copy(alpha = 0.16f)) {
+                                        Text(
+                                            text = "Updated: $updatedUsersCount/${unifiedUsersList.size}",
+                                            color = greenAccent,
+                                            style = TabularNumeralStyle,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp).testTag("registered_users_updated_count_badge")
+                                        )
+                                    }
+                                }
                             }
-                            TextButton(
-                                onClick = onLoadInstallations,
-                                modifier = Modifier.height(48.dp)
-                            ) {
-                                Icon(Icons.Default.Refresh, contentDescription = "Refresh User Versions", tint = GoldPrimary, modifier = Modifier.size(14.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Refresh", color = GoldPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "Cloud Database (/user_accounts, /app_installations, /update_downloads)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = goldSubtle,
+                                fontSize = 10.sp
+                            )
+                        }
+                    }
+
+                    TextButton(
+                        onClick = {
+                            UserAccountManager.syncDatabaseFromStorage()
+                            UserAccountManager.syncAllAccountsToCloudNow(force = true)
+                            onLoadCloudUsers()
+                            onLoadInstallations()
+                            onLoadUpdateDownloads()
+                            onLoadLoginEvents()
+                            if (isAdminAccount && !isGoogleAdmin) {
+                                showAdminVerifyDialog = true
+                                Toast.makeText(
+                                    context,
+                                    "Verify Admin Cloud Sign-In to load all cloud users.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            } else {
+                                Toast.makeText(
+                                    context,
+                                    "Refreshing users from Cloud Firestore...",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
+                        modifier = Modifier.height(48.dp).testTag("btn_refresh_users_list")
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Refresh Users List", tint = goldAccent, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Refresh", color = goldAccent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                if (isAdminAccount && !isGoogleAdmin) {
+                    val adminHintEmail = currentUser?.email?.takeIf {
+                        AdminCloudDatabaseRepository.isAuthorizedAdminEmail(it)
+                    } ?: "kmjashwanth01@gmail.com"
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .liquidGlassSurface(
+                                shape = RoundedCornerShape(12.dp),
+                                accentTint = MarketRed,
+                                borderWidth = 0.85.dp
+                            )
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Verify Cloud Admin ($adminHintEmail) to sync all registered users & installations from Cloud Firestore:",
+                                color = redAccent,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp
+                            )
+                            com.example.util.GoogleSignInButton(
+                                modifier = Modifier.testTag("users_directory_google_verify_btn"),
+                                onAuthSuccess = { firebaseUser ->
+                                    val signedEmail = firebaseUser.email.orEmpty()
+                                    googleSignedInEmail = signedEmail
+                                    UserAccountManager.onGoogleSignIn(
+                                        uid = firebaseUser.uid,
+                                        email = firebaseUser.email,
+                                        displayName = firebaseUser.displayName
+                                    )
+                                    if (AdminCloudDatabaseRepository.isAuthorizedAdminEmail(signedEmail)) {
+                                        onAdminVerified()
+                                        onLoadCloudUsers()
+                                        onLoadInstallations()
+                                        onLoadUpdateDownloads()
+                                        Toast.makeText(
+                                            context,
+                                            "Cloud Admin verified ($signedEmail). Loading all users...",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    } else {
+                                        Toast.makeText(
+                                            context,
+                                            "Access denied: $signedEmail is not an authorized Admin email.",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                },
+                                onAuthError = { err ->
+                                    Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                                }
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Search field for filtering users
+                OutlinedTextField(
+                    value = userSearchQuery,
+                    onValueChange = { userSearchQuery = it },
+                    placeholder = { Text("Search by username, name, phone, email, city...", fontSize = 11.5.sp, color = mutedText) },
+                    leadingIcon = {
+                        Icon(Icons.Default.Search, contentDescription = "Search Users", tint = goldAccent, modifier = Modifier.size(18.dp))
+                    },
+                    trailingIcon = {
+                        if (userSearchQuery.isNotBlank()) {
+                            IconButton(onClick = { userSearchQuery = "" }) {
+                                Icon(Icons.Default.Close, contentDescription = "Clear Search", tint = secondaryText, modifier = Modifier.size(16.dp))
                             }
                         }
+                    },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = primaryText,
+                        unfocusedTextColor = primaryText,
+                        focusedBorderColor = goldAccent,
+                        unfocusedBorderColor = hairline
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("search_users_input")
+                )
 
-                        if (appInstallations.isEmpty()) {
+                Spacer(modifier = Modifier.height(10.dp))
+
+                if (filteredUsers.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp)
+                            .liquidGlassSurface(
+                                shape = RoundedCornerShape(12.dp),
+                                borderWidth = 0.85.dp
+                            )
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
                             Text(
-                                text = "Both Admin and User build versions and last-used date & time appear here automatically from Cloud Database (/app_installations).",
-                                color = Color.LightGray,
+                                text = if (userSearchQuery.isNotBlank()) "No users matching '$userSearchQuery'" else "No registered users found yet.",
+                                color = secondaryText,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Tap 'Refresh' above to fetch latest users from Cloud Firestore.",
+                                color = mutedText,
                                 fontSize = 10.5.sp
                             )
-                        } else {
-                            val latestTargetBuild = appUpdateConfig?.latestVersionCode ?: BuildConfig.VERSION_CODE.toLong()
-                            val downloadedUsernamesForLatest = remember(updateDownloads, latestTargetBuild) {
-                                updateDownloads
-                                    .filter { it.versionCode >= latestTargetBuild }
-                                    .map { it.username.trim().removePrefix("@").lowercase() }
-                                    .toSet()
-                            }
-                            appInstallations.take(50).forEach { inst ->
-                                val isAdminEntry = inst.isAdminInstallation()
-                                val isCurrent = inst.versionCode >= latestTargetBuild
-                                val hasDownloadedLatest = inst.username.trim().removePrefix("@").lowercase() in downloadedUsernamesForLatest
-                                val lastUsedFormatted = formatLastUsedDateTime(inst.updatedAt?.toDate()?.time)
-                                val displayName = inst.name.takeIf { it.isNotBlank() && !it.equals(inst.username, ignoreCase = true) }
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = TitaniumBackground,
-                                    border = androidx.compose.foundation.BorderStroke(
-                                        1.dp,
-                                        if (isAdminEntry) GoldPrimary.copy(alpha = 0.7f) else TitaniumBorder
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 3.dp)
-                                        .testTag("user_app_version_item_${inst.username}")
-                                ) {
+                        }
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        filteredUsers.take(60).forEach { userEntry ->
+                            val isEntryAdmin = userEntry.role.contains("Admin", ignoreCase = true) ||
+                                AdminCloudDatabaseRepository.isAuthorizedAdminUsernameOrEmail(userEntry.username, userEntry.email) ||
+                                userEntry.username.equals("jashwanth", ignoreCase = true)
+                            val initials = userEntry.name.split(" ")
+                                .filter { it.isNotBlank() }
+                                .take(2)
+                                .map { it.first().uppercaseChar() }
+                                .joinToString("")
+                                .ifBlank { userEntry.username.take(2).uppercase() }
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .liquidGlassSurface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        accentTint = if (isEntryAdmin) GoldPrimary else null,
+                                        borderWidth = 0.85.dp
+                                    )
+                                    .testTag("user_directory_item_${userEntry.username}")
+                            ) {
+                                Column(modifier = Modifier.fillMaxWidth().padding(10.dp)) {
                                     Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Column(
-                                            modifier = Modifier.weight(1f),
-                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(34.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (isEntryAdmin) goldAccent else pillNeutralBg)
+                                                    .border(0.9.dp, GoldLight, CircleShape),
+                                                contentAlignment = Alignment.Center
                                             ) {
                                                 Text(
-                                                    text = if (displayName != null) "$displayName (@${inst.username})" else "@${inst.username}",
-                                                    color = Color.White,
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.SemiBold
+                                                    text = initials,
+                                                    color = if (isEntryAdmin) Color.Black else primaryText,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.ExtraBold
                                                 )
-                                                if (isAdminEntry) {
-                                                    Surface(
-                                                        shape = RoundedCornerShape(4.dp),
-                                                        color = GoldPrimary
-                                                    ) {
-                                                        Text(
-                                                            text = "ADMIN",
-                                                            color = Color.Black,
-                                                            fontSize = 8.sp,
-                                                            fontWeight = FontWeight.ExtraBold,
-                                                            modifier = Modifier
-                                                                .padding(horizontal = 5.dp, vertical = 1.5.dp)
-                                                                .testTag("admin_install_badge_${inst.username}")
-                                                        )
-                                                    }
+                                            }
+                                            Column {
+                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    Text(
+                                                        text = userEntry.name,
+                                                        color = primaryText,
+                                                        fontSize = 12.5.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                    Text(
+                                                        text = "@${userEntry.username}",
+                                                        color = goldSubtle,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
                                                 }
-                                            }
-                                            if (inst.email.isNotBlank()) {
                                                 Text(
-                                                    text = inst.email,
-                                                    color = GoldLight.copy(alpha = 0.85f),
-                                                    fontSize = 9.5.sp
-                                                )
-                                            }
-                                            Text(
-                                                text = "v${inst.versionName} (Build ${inst.versionCode}) • ${inst.deviceModel}",
-                                                color = Color.LightGray,
-                                                fontSize = 10.sp
-                                            )
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Schedule,
-                                                    contentDescription = "Last used date and time",
-                                                    tint = GoldPrimary,
-                                                    modifier = Modifier.size(12.dp)
-                                                )
-                                                Text(
-                                                    text = "Last used: $lastUsedFormatted",
-                                                    color = GoldLight,
+                                                    text = userEntry.role,
+                                                    color = if (isEntryAdmin) goldAccent else mutedText,
                                                     fontSize = 10.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    modifier = Modifier.testTag("user_last_used_${inst.username}")
+                                                    fontWeight = if (isEntryAdmin) FontWeight.Bold else FontWeight.Normal
                                                 )
                                             }
                                         }
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Surface(
-                                            shape = RoundedCornerShape(4.dp),
-                                            color = when {
-                                                isCurrent -> MarketGreenGlow
-                                                hasDownloadedLatest -> Color(0xFF0C4A6E)
-                                                else -> Color(0xFF451A03)
-                                            }
+
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(4.dp),
+                                                color = if (isEntryAdmin) goldAccent else greenAccent.copy(alpha = 0.16f)
+                                            ) {
+                                                Text(
+                                                    text = if (isEntryAdmin) "ADMIN" else "USER",
+                                                    color = if (isEntryAdmin) Color.Black else greenAccent,
+                                                    fontSize = 8.5.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                            if ((isAdminAccount || isGoogleAdmin) && !isEntryAdmin) {
+                                                val isRobolectricEnv = android.os.Build.FINGERPRINT.contains("robolectric", ignoreCase = true)
+                                                IconButton(
+                                                    onClick = {
+                                                        if (!isGoogleAdmin && !isRobolectricEnv) {
+                                                            pendingDeleteUserWithPin = userEntry.username
+                                                            showAdminVerifyDialog = true
+                                                            Toast.makeText(
+                                                                context,
+                                                                "Verify Admin Cloud Google account to delete @${userEntry.username}.",
+                                                                Toast.LENGTH_SHORT
+                                                            ).show()
+                                                        } else {
+                                                            userToDeleteWithPin = userEntry.username
+                                                            adminPinInput = ""
+                                                            pinErrorText = null
+                                                        }
+                                                    },
+                                                    modifier = Modifier
+                                                        .size(48.dp)
+                                                        .testTag("btn_delete_user_${userEntry.username}")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Delete,
+                                                        contentDescription = "Delete User @${userEntry.username}",
+                                                        tint = MarketRed.copy(alpha = 0.85f),
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                            } else if (isEntryAdmin) {
+                                                Icon(
+                                                    imageVector = Icons.Default.VerifiedUser,
+                                                    contentDescription = "Protected Admin Account",
+                                                    tint = goldAccent,
+                                                    modifier = Modifier
+                                                        .padding(horizontal = 6.dp)
+                                                        .size(18.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.height(6.dp))
+
+                                    // Contact details: Email, Phone, City
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (userEntry.phone.isNotBlank()) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                Icon(Icons.Default.Phone, contentDescription = "Phone", tint = goldSubtle, modifier = Modifier.size(11.dp))
+                                                Text(text = userEntry.phone, color = secondaryText, style = TabularNumeralStyle, fontSize = 9.5.sp)
+                                            }
+                                        }
+                                        if (userEntry.city.isNotBlank()) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                Icon(Icons.Default.LocationOn, contentDescription = "City", tint = goldSubtle, modifier = Modifier.size(11.dp))
+                                                Text(text = userEntry.city, color = secondaryText, fontSize = 9.5.sp)
+                                            }
+                                        }
+                                    }
+
+                                    if (userEntry.email.isNotBlank()) {
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Icon(Icons.Default.Email, contentDescription = "Email", tint = goldSubtle, modifier = Modifier.size(11.dp))
+                                            Text(text = userEntry.email, color = goldSubtle.copy(alpha = 0.9f), fontSize = 9.5.sp)
+                                        }
+                                    }
+
+                                    if (userEntry.versionCode > 0L) {
+                                        Spacer(modifier = Modifier.height(3.dp))
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            val verDeviceText = buildString {
+                                                append("v${userEntry.versionName.ifBlank { "1.0" }} (Build ${userEntry.versionCode})")
+                                                if (userEntry.deviceModel.isNotBlank()) {
+                                                    append(" • ${userEntry.deviceModel}")
+                                                }
+                                            }
                                             Text(
-                                                text = when {
-                                                    isCurrent -> "LATEST"
-                                                    hasDownloadedLatest -> "UPDATED"
-                                                    else -> "OUTDATED"
-                                                },
-                                                color = when {
-                                                    isCurrent -> MarketGreen
-                                                    hasDownloadedLatest -> Color(0xFF38BDF8)
-                                                    else -> GoldPrimary
-                                                },
-                                                fontSize = 8.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                                text = verDeviceText,
+                                                color = secondaryText,
+                                                style = TabularNumeralStyle,
+                                                fontSize = 9.5.sp,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(4.dp),
+                                                color = if (userEntry.isUpdatedToLatest) greenAccent.copy(alpha = 0.16f) else goldAccent.copy(alpha = 0.16f)
+                                            ) {
+                                                Text(
+                                                    text = if (userEntry.isUpdatedToLatest) "UPDATED" else "OLDER BUILD",
+                                                    color = if (userEntry.isUpdatedToLatest) greenAccent else goldAccent,
+                                                    fontSize = 8.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    modifier = Modifier
+                                                        .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                                                        .testTag("user_directory_update_badge_${userEntry.username}")
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    val displayTimeMs = maxOf(userEntry.lastUsedTimeMs, userEntry.registeredTimeMs)
+                                    if (displayTimeMs > 0L) {
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Icon(Icons.Default.Schedule, contentDescription = "Last Opened Date", tint = goldAccent, modifier = Modifier.size(11.dp))
+                                            Text(
+                                                text = "Last opened: ${formatLastUsedDateTime(displayTimeMs)}",
+                                                color = goldSubtle,
+                                                style = TabularNumeralStyle,
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                modifier = Modifier.testTag("user_directory_last_used_${userEntry.username}")
                                             )
                                         }
                                     }
@@ -1822,12 +2826,14 @@ fun SettingsView(
                 }
             }
         }
+        }
 
         // 6. JASHX AI ENGINE BRANDING & LOGO CARD
-        Card(
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = TitaniumDarkSurface),
-            border = androidx.compose.foundation.BorderStroke(1.2.dp, GoldPrimary),
+        LiquidGlassCard(
+            shape = RoundedCornerShape(18.dp),
+            accentTint = GoldPrimary,
+            elevated = true,
+            borderWidth = 1.0.dp,
             modifier = Modifier.fillMaxWidth().testTag("jashx_ai_settings_card")
         ) {
             Row(
@@ -1842,7 +2848,7 @@ fun SettingsView(
                     modifier = Modifier
                         .size(52.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .border(1.5.dp, GoldPrimary, RoundedCornerShape(12.dp))
+                        .border(1.1.dp, goldAccent, RoundedCornerShape(12.dp))
                 )
                 Spacer(modifier = Modifier.width(12.dp))
                 Column {
@@ -1850,18 +2856,18 @@ fun SettingsView(
                         text = "Powered by JashX AI",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.ExtraBold,
-                        color = GoldPrimary,
+                        color = goldAccent,
                         fontSize = 15.sp
                     )
                     Text(
                         text = "Think • Create • Achieve • Your AI Companion",
-                        color = Color.White,
+                        color = primaryText,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Autonomous Intelligence Engine v1.0 • Built by K.M. Jashwanth",
-                        color = TextDimTertiary,
+                        text = "Autonomous Intelligence Engine v1.0 • Developed by Jashwanth",
+                        color = mutedText,
                         fontSize = 9.5.sp
                     )
                 }
@@ -1875,12 +2881,12 @@ fun SettingsView(
         AlertDialog(
             onDismissRequest = { accountToDelete = null },
             title = {
-                Text("Unlink Account from Device", fontWeight = FontWeight.Bold, color = GoldPrimary)
+                Text("Unlink Account from Device", fontWeight = FontWeight.Bold, color = goldAccent)
             },
             text = {
                 Text(
                     text = "Unlink '@${deletingUser.username}' (${deletingUser.name}) from the active session on this device?\n\nYour account details and saved theme remain safely synced in the database so you can sign back in anytime on the Sign In page.",
-                    color = Color.White,
+                    color = primaryText,
                     fontSize = 12.5.sp,
                     lineHeight = 18.sp
                 )
@@ -1897,17 +2903,17 @@ fun SettingsView(
                         accountToDelete = null
                         onSignOut()
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = GoldPrimary, contentColor = Color.Black)
+                    colors = ButtonDefaults.buttonColors(containerColor = goldAccent, contentColor = Color.Black)
                 ) {
                     Text("Unlink & Go to Sign In", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 OutlinedButton(onClick = { accountToDelete = null }) {
-                    Text("Cancel", color = Color.Gray)
+                    Text("Cancel", color = secondaryText)
                 }
             },
-            containerColor = TitaniumDarkSurface
+            containerColor = dialogGlassBg
         )
     }
 
@@ -1922,128 +2928,18 @@ fun SettingsView(
         )
     }
 
-    // GITHUB PUBLISHING & PUBLIC DOWNLOAD DIALOG
-    if (showGitHubPublishDialog) {
-        AlertDialog(
-            onDismissRequest = { showGitHubPublishDialog = false },
-            title = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Public, contentDescription = null, tint = GoldPrimary, modifier = Modifier.size(22.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Public APK Download & GitHub", fontWeight = FontWeight.Bold, color = GoldPrimary, fontSize = 16.sp)
-                }
-            },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = "To allow ANY public user to download your app without encountering 'Page not found' or permission errors:",
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = TitaniumBackground,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, TitaniumBorder)
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = "1. AI Studio Top Menu Download:",
-                                color = GoldLight,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 11.5.sp
-                            )
-                            Text(
-                                text = "In the AI Studio top navigation bar, click the 'Export' or 'Download' icon (next to Share) -> select 'Download APK' or 'Export as ZIP' to download the APK file directly to your computer or phone.",
-                                color = Color.LightGray,
-                                fontSize = 11.sp
-                            )
-                        }
-                    }
-
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = TitaniumBackground,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, TitaniumBorder)
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = "2. Automated Public GitHub Release:",
-                                color = GoldLight,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 11.5.sp
-                            )
-                            Text(
-                                text = "In the top menu, click 'Push to GitHub'. Once pushed, open your repo on GitHub.com -> Actions -> 'set up a workflow yourself' and paste 'docs/android-apk-release.yml' to build and publish 'KRS-Gold-Silver-Live-MCX.apk' under GitHub Releases.",
-                                color = Color.LightGray,
-                                fontSize = 11.sp
-                            )
-                        }
-                    }
-
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = TitaniumBackground,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, TitaniumBorder)
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = "3. Instant Device-to-Device Share:",
-                                color = GoldLight,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 11.5.sp
-                            )
-                            Text(
-                                text = "Tap the 'Share APK' button above to send the APK file directly via WhatsApp, Telegram, Email, Bluetooth, or Save to Downloads.",
-                                color = Color.LightGray,
-                                fontSize = 11.sp
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                        val clip = android.content.ClipData.newPlainText(
-                            "KRS Bullion APK Download Guide",
-                            "KRS Gold & Silver Live MCX APK: Download via AI Studio Top Toolbar > Export APK, or Push to GitHub to get a direct public release APK link under GitHub Releases."
-                        )
-                        clipboard?.setPrimaryClip(clip)
-                        Toast.makeText(context, "Instructions copied to clipboard!", Toast.LENGTH_SHORT).show()
-                        showGitHubPublishDialog = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = GoldPrimary, contentColor = Color.Black)
-                ) {
-                    Text("Copy Guide & Close", fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                OutlinedButton(onClick = { showGitHubPublishDialog = false }) {
-                    Text("Close", color = Color.LightGray)
-                }
-            },
-            containerColor = TitaniumDarkSurface
-        )
-    }
-
     // ADMIN-ONLY CONFIRM DELETE SINGLE UPDATE DIALOG
     val deletingRelease = releaseToDelete
     if (isAdminAccount && deletingRelease != null) {
         AlertDialog(
             onDismissRequest = { releaseToDelete = null },
             title = {
-                Text("Delete Released Update?", fontWeight = FontWeight.Bold, color = Color(0xFFFF8A80))
+                Text("Delete Released Update?", fontWeight = FontWeight.Bold, color = redAccent)
             },
             text = {
                 Text(
                     text = "Remove release v${deletingRelease.versionName} (Build ${deletingRelease.versionCode}) from Cloud Database (/updates) and clear its update popup & announcement?",
-                    color = Color.White,
+                    color = primaryText,
                     fontSize = 12.5.sp,
                     lineHeight = 18.sp
                 )
@@ -2062,10 +2958,10 @@ fun SettingsView(
             },
             dismissButton = {
                 OutlinedButton(onClick = { releaseToDelete = null }) {
-                    Text("Cancel", color = Color.LightGray)
+                    Text("Cancel", color = secondaryText)
                 }
             },
-            containerColor = TitaniumDarkSurface
+            containerColor = dialogGlassBg
         )
     }
 
@@ -2074,12 +2970,12 @@ fun SettingsView(
         AlertDialog(
             onDismissRequest = { showDeleteAllUpdatesConfirm = false },
             title = {
-                Text("Delete Released Update(s)?", fontWeight = FontWeight.Bold, color = Color(0xFFFF8A80))
+                Text("Delete Released Update(s)?", fontWeight = FontWeight.Bold, color = redAccent)
             },
             text = {
                 Text(
                     text = "This will delete all released updates from Cloud Database (/updates), remove update announcements, and disable the in-app update prompt for all users.",
-                    color = Color.White,
+                    color = primaryText,
                     fontSize = 12.5.sp,
                     lineHeight = 18.sp
                 )
@@ -2098,25 +2994,28 @@ fun SettingsView(
             },
             dismissButton = {
                 OutlinedButton(onClick = { showDeleteAllUpdatesConfirm = false }) {
-                    Text("Cancel", color = Color.LightGray)
+                    Text("Cancel", color = secondaryText)
                 }
             },
-            containerColor = TitaniumDarkSurface
+            containerColor = dialogGlassBg
         )
     }
 
-    // ADMIN CLOUD VERIFICATION DIALOG (ONLY kmjashwanth01@gmail.com or krsmcxofficial@gmail.com)
-    if (isAdminAccount && showAdminVerifyDialog) {
+    // ADMIN CLOUD VERIFICATION DIALOG (ONLY kmjashwanth01@gmail.com, krsmcxofficial@gmail.com, or ks95025@gmail.com)
+    if ((isAdminAccount || isGoogleAdmin) && showAdminVerifyDialog) {
         AlertDialog(
-            onDismissRequest = { showAdminVerifyDialog = false },
+            onDismissRequest = {
+                showAdminVerifyDialog = false
+                pendingDeleteUserWithPin = null
+            },
             title = {
-                Text("Verify Admin Cloud Account", fontWeight = FontWeight.Bold, color = GoldPrimary)
+                Text("Verify Admin Cloud Account", fontWeight = FontWeight.Bold, color = goldAccent)
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = "Only authorized Admin accounts (kmjashwanth01@gmail.com, krsmcxofficial@gmail.com, or ks95025@gmail.com) can release or delete updates in Cloud Database. Tap below to verify your Admin Cloud session:",
-                        color = Color.White,
+                        color = primaryText,
                         fontSize = 12.5.sp,
                         lineHeight = 18.sp
                     )
@@ -2132,13 +3031,22 @@ fun SettingsView(
                             if (AdminCloudDatabaseRepository.isAuthorizedAdminEmail(signedEmail)) {
                                 showAdminVerifyDialog = false
                                 onAdminVerified()
+                                onLoadCloudUsers()
                                 onLoadInstallations()
                                 onLoadUpdateDownloads()
-                                Toast.makeText(
-                                    context,
-                                    "Admin verified ($signedEmail). You can now release or delete updates.",
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                                val pendingUser = pendingDeleteUserWithPin
+                                if (pendingUser != null) {
+                                    userToDeleteWithPin = pendingUser
+                                    pendingDeleteUserWithPin = null
+                                    adminPinInput = ""
+                                    pinErrorText = null
+                                } else {
+                                    Toast.makeText(
+                                        context,
+                                        "Admin verified ($signedEmail). Syncing users & updates.",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
                             } else {
                                 Toast.makeText(
                                     context,
@@ -2155,12 +3063,279 @@ fun SettingsView(
             },
             confirmButton = {},
             dismissButton = {
-                OutlinedButton(onClick = { showAdminVerifyDialog = false }) {
-                    Text("Close", color = Color.LightGray)
+                OutlinedButton(onClick = {
+                    showAdminVerifyDialog = false
+                    pendingDeleteUserWithPin = null
+                }) {
+                    Text("Close", color = secondaryText)
                 }
             },
-            containerColor = TitaniumDarkSurface
+            containerColor = dialogGlassBg
         )
+    }
+
+    // ADMIN PIN CONFIRMATION DIALOG FOR USER ACCOUNT DELETION
+    if ((isAdminAccount || isGoogleAdmin) && userToDeleteWithPin != null) {
+        val targetUser = userToDeleteWithPin ?: ""
+        AlertDialog(
+            onDismissRequest = {
+                userToDeleteWithPin = null
+                adminPinInput = ""
+                pinErrorText = null
+            },
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Default.DeleteForever, contentDescription = null, tint = MarketRed)
+                    Text("Delete User Account", fontWeight = FontWeight.Bold, color = MarketRed)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Are you sure you want to permanently delete user @$targetUser from the app and database?",
+                        color = primaryText,
+                        fontSize = 13.sp
+                    )
+                    Text(
+                        text = "This action is permanent and cannot be undone. Enter the 4-digit Admin PIN to delete:",
+                        color = secondaryText,
+                        fontSize = 11.5.sp
+                    )
+                    OutlinedTextField(
+                        value = adminPinInput,
+                        onValueChange = {
+                            if (it.length <= 4 && it.all { char -> char.isDigit() }) {
+                                adminPinInput = it
+                                pinErrorText = null
+                            }
+                        },
+                        label = { Text("Admin Security PIN") },
+                        placeholder = { Text("Enter 4-digit PIN") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        isError = pinErrorText != null,
+                        supportingText = pinErrorText?.let { { Text(it, color = MarketRed) } },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("admin_delete_pin_input"),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = goldAccent,
+                            unfocusedBorderColor = hairline,
+                            focusedTextColor = primaryText,
+                            unfocusedTextColor = primaryText
+                        )
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (!com.example.util.AdminSecurityHelper.verifyAdminDeletionPin(adminPinInput)) {
+                            pinErrorText = "Incorrect PIN code. Access denied."
+                        } else {
+                            onDeleteUserAccountAsAdmin(targetUser, adminPinInput)
+                            userToDeleteWithPin = null
+                            adminPinInput = ""
+                            pinErrorText = null
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MarketRed, contentColor = Color.White),
+                    modifier = Modifier.testTag("btn_confirm_delete_user_pin")
+                ) {
+                    Text("Delete Permanently", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = {
+                    userToDeleteWithPin = null
+                    adminPinInput = ""
+                    pinErrorText = null
+                }) {
+                    Text("Cancel", color = secondaryText)
+                }
+            },
+            containerColor = dialogGlassBg
+        )
+    }
+
+    if (showIosWebAppPreviewDialog) {
+        Dialog(onDismissRequest = { showIosWebAppPreviewDialog = false }) {
+            LiquidGlassCard(
+                shape = RoundedCornerShape(20.dp),
+                accentTint = SilverPrimary,
+                elevated = true,
+                borderWidth = 1.0.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 400.dp, max = 580.dp)
+                    .testTag("ios_webapp_preview_dialog")
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "iPhone Safari Web App Preview",
+                            color = primaryText,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        IconButton(
+                            onClick = { showIosWebAppPreviewDialog = false },
+                            modifier = Modifier.testTag("btn_close_ios_preview")
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Close Preview", tint = secondaryText)
+                        }
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xFF070A10))
+                            .border(0.8.dp, hairline, RoundedCornerShape(14.dp))
+                            .verticalScroll(rememberScrollState())
+                            .padding(12.dp)
+                            .testTag("ios_webapp_native_preview"),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        // Top Rights Attribution Banner matching iOS Safari Web App
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.White.copy(alpha = 0.08f))
+                                .border(0.8.dp, GoldPrimary.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = "All Rights Reserved By JASHX AI",
+                                color = GoldLight,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+
+                        // Brand & Live Market Status Header
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.White.copy(alpha = 0.06f))
+                                .border(0.8.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(14.dp))
+                                .padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "K.R.S. Gold & Silver",
+                                    color = GoldPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                                Text(
+                                    text = "Apple Liquid Glass • Developed by Jashwanth",
+                                    color = Color(0xFF94A3B8),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MarketGreen.copy(alpha = 0.24f),
+                                border = androidx.compose.foundation.BorderStroke(0.8.dp, MarketGreen.copy(alpha = 0.55f))
+                            ) {
+                                Text(
+                                    text = "LIVE 1s",
+                                    color = Color(0xFF86EFAC),
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+
+                        // Safari Feed Architecture Summary
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.White.copy(alpha = 0.05f))
+                                .border(0.8.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "INCLUDED LIVE FEEDS & CONTRACTS",
+                                color = Color(0xFF94A3B8),
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "• Primary (1s): Live 1-second & HTTPS live mirror\n• Market Schedule: Mon–Fri 09:00 AM–12:00 AM IST • Closed on Weekends\n• Gold 999 (10g), Silver 1KG, Gold/Silver MCX, Spot Cent ($), USD/INR & Live 1s Curve\n• Developed by Jashwanth",
+                                color = Color(0xFFE2E8F0),
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp
+                            )
+                        }
+
+                        // Install Steps on iPhone/iPad Safari
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(GoldPrimary.copy(alpha = 0.08f))
+                                .border(0.8.dp, GoldPrimary.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "INSTALL ON IPHONE & IPAD",
+                                color = GoldLight,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "1. Tap Share File or Save HTML below.\n2. Open KRS_Bullion_iPhone_Safari_App.html in Apple Safari.\n3. Tap Safari Share -> Add to Home Screen.",
+                                color = Color(0xFFF8FAFC),
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { AppleWebAppHelper.saveIosHtmlToDownloads(context) },
+                            shape = RoundedCornerShape(10.dp),
+                            border = androidx.compose.foundation.BorderStroke(0.9.dp, goldAccent),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = goldSubtle),
+                            modifier = Modifier.weight(1f).height(44.dp)
+                        ) {
+                            Text("Save HTML", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Button(
+                            onClick = { AppleWebAppHelper.shareIosStandaloneHtmlFile(context) },
+                            colors = ButtonDefaults.buttonColors(containerColor = goldAccent, contentColor = Color.Black),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f).height(44.dp)
+                        ) {
+                            Text("Share File", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

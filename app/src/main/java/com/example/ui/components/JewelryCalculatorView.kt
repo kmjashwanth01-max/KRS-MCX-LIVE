@@ -37,26 +37,31 @@ fun JewelryCalculatorView(
     onToggleHallmark: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isDark = LocalIsDarkTheme.current
+    val primaryText = if (isDark) Color.White else Color(0xFF0F172A)
+    val secondaryText = if (isDark) TextMutedSecondary else Color(0xFF475569)
+    val goldAccent = if (isDark) GoldLight else Color(0xFFB45309)
+    val hairlineColor = if (isDark) Color.White.copy(alpha = 0.10f) else Color(0xFF0F172A).copy(alpha = 0.10f)
+
     var weightInput by remember(weightGrams) { mutableStateOf(weightGrams.toString()) }
     var makingInput by remember(makingRate) { mutableStateOf(makingRate.toString()) }
 
     Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState()),
+        modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // Purity Selector
-        Card(
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = TitaniumDarkSurface),
-            border = androidx.compose.foundation.BorderStroke(1.dp, TitaniumBorder),
+        LiquidGlassCard(
+            shape = RoundedCornerShape(20.dp),
+            isDarkMode = isDark,
+            elevated = true,
+            borderWidth = 0.9.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(14.dp)) {
                 Text(
                     text = "Gold Purity / Karat",
-                    color = TextWhitePrimary,
+                    color = primaryText,
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -68,21 +73,27 @@ fun JewelryCalculatorView(
                 ) {
                     GoldPurity.entries.forEach { p ->
                         val isSel = purity == p
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (isSel) GoldGlow else TitaniumCardSurface)
-                                .clickable { onPurityChange(p) }
-                                .padding(vertical = 8.dp),
-                            contentAlignment = Alignment.Center
+                        LiquidGlassPill(
+                            selected = isSel,
+                            onClick = { onPurityChange(p) },
+                            isDarkMode = isDark,
+                            accentColor = GoldPrimary,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Text(
-                                text = p.name.substringBefore("_"),
-                                color = if (isSel) GoldLight else TextMutedSecondary,
-                                fontSize = 11.sp,
-                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = p.name.substringBefore("_"),
+                                    color = if (isSel) goldAccent else secondaryText,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium
+                                )
+                            }
                         }
                     }
                 }
@@ -90,17 +101,17 @@ fun JewelryCalculatorView(
         }
 
         // Inputs
-        Card(
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = TitaniumDarkSurface),
-            border = androidx.compose.foundation.BorderStroke(1.dp, TitaniumBorder),
+        LiquidGlassCard(
+            shape = RoundedCornerShape(20.dp),
+            isDarkMode = isDark,
+            elevated = true,
+            borderWidth = 0.9.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Weight input
                 OutlinedTextField(
                     value = weightInput,
                     onValueChange = {
@@ -109,12 +120,17 @@ fun JewelryCalculatorView(
                     },
                     label = { Text("Ornament Weight (Grams)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = primaryText,
+                        unfocusedTextColor = primaryText,
+                        focusedBorderColor = GoldPrimary,
+                        unfocusedBorderColor = hairlineColor
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("jewelry_weight_input")
                 )
 
-                // Making charge input
                 OutlinedTextField(
                     value = makingInput,
                     onValueChange = {
@@ -123,6 +139,12 @@ fun JewelryCalculatorView(
                     },
                     label = { Text("Making Charges (${makingType.label})") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = primaryText,
+                        unfocusedTextColor = primaryText,
+                        focusedBorderColor = GoldPrimary,
+                        unfocusedBorderColor = hairlineColor
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("jewelry_making_rate_input")
@@ -134,10 +156,11 @@ fun JewelryCalculatorView(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Include BIS Hallmark Fee (₹53.10)", color = TextWhitePrimary, fontSize = 12.sp)
+                    Text("Include BIS Hallmark Fee (₹45.00 + 3% GST)", color = primaryText, fontSize = 12.sp)
                     Switch(
                         checked = includeHallmark,
-                        onCheckedChange = onToggleHallmark
+                        onCheckedChange = onToggleHallmark,
+                        colors = SwitchDefaults.colors(checkedThumbColor = GoldPrimary)
                     )
                 }
             }
@@ -145,10 +168,12 @@ fun JewelryCalculatorView(
 
         // Bill Breakdown
         if (billBreakdown != null) {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = TitaniumDarkSurface),
-                border = androidx.compose.foundation.BorderStroke(1.dp, GoldPrimary.copy(alpha = 0.5f)),
+            LiquidGlassCard(
+                shape = RoundedCornerShape(20.dp),
+                isDarkMode = isDark,
+                accentTint = GoldPrimary,
+                elevated = true,
+                borderWidth = 1.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("jewelry_bill_breakdown_card")
@@ -159,28 +184,29 @@ fun JewelryCalculatorView(
                 ) {
                     Text(
                         text = "Official Jewelry Invoice Breakdown",
-                        color = GoldLight,
+                        color = goldAccent,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold
                     )
-                    HorizontalDivider(color = TitaniumBorder)
+                    HorizontalDivider(color = hairlineColor, thickness = 0.75.dp)
 
-                    BillLineItem("Gold Rate / Gram", "₹${String.format("%,.2f", billBreakdown.baseRatePerGram)}")
-                    BillLineItem("Net Metal Value (${billBreakdown.weightGrams}g)", "₹${String.format("%,.2f", billBreakdown.metalValue)}")
-                    BillLineItem("Making Charges", "₹${String.format("%,.2f", billBreakdown.makingChargeAmount)}")
-                    BillLineItem("BIS Hallmark Fee", "₹${String.format("%,.2f", billBreakdown.hallmarkFee)}")
-                    BillLineItem("Subtotal (Pre-Tax)", "₹${String.format("%,.2f", billBreakdown.subtotal)}")
-                    BillLineItem("CGST (1.5%) + SGST (1.5%)", "₹${String.format("%,.2f", billBreakdown.totalGst)}")
-                    HorizontalDivider(color = GoldPrimary.copy(alpha = 0.5f))
+                    BillLineItem("Gold Rate / Gram", "₹${String.format("%,.2f", billBreakdown.baseRatePerGram)}", primaryText, secondaryText)
+                    BillLineItem("Net Metal Value (${billBreakdown.weightGrams}g)", "₹${String.format("%,.2f", billBreakdown.metalValue)}", primaryText, secondaryText)
+                    BillLineItem("Making Charges", "₹${String.format("%,.2f", billBreakdown.makingChargeAmount)}", primaryText, secondaryText)
+                    BillLineItem("BIS Hallmark Fee", "₹${String.format("%,.2f", billBreakdown.hallmarkFee)}", primaryText, secondaryText)
+                    BillLineItem("Subtotal (Pre-Tax)", "₹${String.format("%,.2f", billBreakdown.subtotal)}", primaryText, secondaryText)
+                    BillLineItem("CGST (1.5%) + SGST (1.5%)", "₹${String.format("%,.2f", billBreakdown.totalGst)}", primaryText, secondaryText)
+                    HorizontalDivider(color = GoldPrimary.copy(alpha = 0.38f), thickness = 0.75.dp)
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Grand Total (Incl. 3% GST)", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
+                        Text("Grand Total (Incl. 3% GST)", color = primaryText, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
                         Text(
                             text = "₹${String.format("%,.2f", billBreakdown.grandTotal)}",
-                            color = GoldLight,
+                            style = TabularNumeralStyle,
+                            color = goldAccent,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.ExtraBold
                         )
@@ -192,12 +218,23 @@ fun JewelryCalculatorView(
 }
 
 @Composable
-private fun BillLineItem(label: String, value: String) {
+private fun BillLineItem(
+    label: String,
+    value: String,
+    primaryText: Color,
+    secondaryText: Color
+) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(label, color = TextMutedSecondary, fontSize = 11.5.sp)
-        Text(value, color = TextWhitePrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+        Text(label, color = secondaryText, fontSize = 11.5.sp)
+        Text(
+            text = value,
+            style = TabularNumeralStyle,
+            color = primaryText,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold
+        )
     }
 }

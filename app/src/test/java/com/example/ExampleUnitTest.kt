@@ -131,7 +131,8 @@ class ExampleUnitTest {
         assertTrue(report.contains("krsmcxofficial@gmail.com"))
         assertTrue(report.contains("KRS GOLD & SILVER - IMMEDIATE ACCOUNT & SIGN-IN REPORT"))
         assertTrue(report.contains("test_admin_check"))
-        assertTrue(report.contains("K.M. Jashwanth"))
+        assertTrue(report.contains("Jashwanth"))
+        assertFalse(report.contains("K.M."))
     }
 
     @Test
@@ -261,11 +262,15 @@ class ExampleUnitTest {
         val mathAnswer = JashxKnowledgeDatabase.queryKnowledgeBase("what is 15% of 145000", feed)
         assertTrue("Calculation should return 21,750", mathAnswer.contains("21,750"))
 
-        // 6. Who created you -> K.M. Jashwanth is the Founder of JASHX AI (without email ID)
+        // 6. Who created you -> Jashwanth is the Founder of JASHX AI (without K.M. or email ID)
         val creatorAnswer = JashxKnowledgeDatabase.queryKnowledgeBase("who created you", feed)
         assertTrue(
-            "Creator answer should state 'K.M. Jashwanth is the Founder of JASHX AI'",
-            creatorAnswer.contains("K.M. Jashwanth is the Founder of JASHX AI")
+            "Creator answer should state 'Jashwanth is the Founder of JASHX AI'",
+            creatorAnswer.contains("Jashwanth is the Founder of JASHX AI")
+        )
+        assertFalse(
+            "Creator answer should not include K.M.",
+            creatorAnswer.contains("K.M.")
         )
         assertFalse(
             "Creator answer should not include email ID",
@@ -280,7 +285,7 @@ class ExampleUnitTest {
         val latestFeedsAnswer = JashxKnowledgeDatabase.queryKnowledgeBase("Give me the latest live feeds", feed)
         assertTrue("Latest feeds should include LIVE BULLION and headlines", latestFeedsAnswer.contains("LIVE BULLION"))
 
-        val cleanSpeech = JashxKnowledgeDatabase.toNaturalSpeechText("✨ **K.M. Jashwanth is the Founder of JASHX AI** • Gold ₹146,040")
+        val cleanSpeech = JashxKnowledgeDatabase.toNaturalSpeechText("✨ **Jashwanth is the Founder of JASHX AI** • Gold ₹146,040")
         assertTrue("Speech text should replace ₹ with Rupees and strip asterisks", cleanSpeech.contains("Rupees") && !cleanSpeech.contains("**"))
         assertTrue("Speech text should pronounce JASHX as one word 'Jashex' and AI as 'AI'", cleanSpeech.contains("Jashex AI"))
     }
@@ -593,12 +598,14 @@ class ExampleUnitTest {
         variants.forEach { query ->
             val ans = JashxKnowledgeDatabase.queryKnowledgeBase(query, feed)
             assertTrue("Query '$query' must identify as JASHX AI: $ans", ans.contains("JASHX AI"))
-            assertTrue("Query '$query' must mention K.M. Jashwanth: $ans", ans.contains("K.M. Jashwanth"))
+            assertTrue("Query '$query' must mention Jashwanth: $ans", ans.contains("Jashwanth"))
+            assertFalse("Query '$query' must not contain K.M.: $ans", ans.contains("K.M."))
             assertFalse("Query '$query' must never mention movie/TV/song: $ans", ans.contains("movie", ignoreCase = true) || ans.contains("television", ignoreCase = true))
         }
 
         val creatorShorthand = JashxKnowledgeDatabase.queryKnowledgeBase("who made u", feed)
-        assertTrue(creatorShorthand.contains("K.M. Jashwanth is the Founder of JASHX AI"))
+        assertTrue(creatorShorthand.contains("Jashwanth is the Founder of JASHX AI"))
+        assertFalse(creatorShorthand.contains("K.M."))
     }
 
     @Test
@@ -704,7 +711,8 @@ class ExampleUnitTest {
         assertTrue("Expected 100 in math answer: $mathAns", mathAns.contains("100"))
 
         val founderAns = JashxKnowledgeDatabase.queryKnowledgeBaseAsync("who created you", feed)
-        assertTrue(founderAns.contains("K.M. Jashwanth"))
+        assertTrue(founderAns.contains("Jashwanth"))
+        assertFalse(founderAns.contains("K.M."))
     }
 
     @Test
@@ -839,29 +847,53 @@ class ExampleUnitTest {
         assertEquals(53.18, retained.spotSilverBid, 0.001)
         assertEquals(94.12, retained.spotInrBid, 0.001)
 
-        // 2. Widget market status info across Open, Post-Midnight Closed, Weekend Closed, and Server Closed
+        // 2. Widget market status info across LIVE MARKET, MARKET CLOSED, and DATA DELAYED
         val wedAfternoon = istCalendar(2026, java.util.Calendar.NOVEMBER, 18, 14, 30)
-        val openInfo = com.example.data.McxRatesRepository.getWidgetMarketStatusInfo(wedAfternoon, serverExplicitlyClosed = false)
+        val openInfo = com.example.data.McxRatesRepository.getWidgetMarketStatusInfo(
+            cal = wedAfternoon,
+            serverExplicitlyClosed = false,
+            lastValidSyncMs = wedAfternoon.timeInMillis,
+            nowMs = wedAfternoon.timeInMillis
+        )
         assertTrue(openInfo.isOpen)
-        assertEquals("OPEN", openInfo.badgeText)
+        assertEquals(com.example.model.MarketStatusMode.LIVE_MARKET, openInfo.mode)
+        assertEquals("LIVE MARKET", openInfo.badgeText)
         assertTrue("Expected 'Closes 12:00 AM' in '${openInfo.nextTransitionShort}'", openInfo.nextTransitionShort.contains("Closes 12:00 AM"))
 
         val tueAfterMidnight = istCalendar(2026, java.util.Calendar.NOVEMBER, 17, 0, 5)
         val midnightInfo = com.example.data.McxRatesRepository.getWidgetMarketStatusInfo(tueAfterMidnight, serverExplicitlyClosed = false)
         assertFalse(midnightInfo.isOpen)
-        assertEquals("CLOSED", midnightInfo.badgeText)
+        assertEquals(com.example.model.MarketStatusMode.MARKET_CLOSED, midnightInfo.mode)
+        assertEquals("MARKET CLOSED", midnightInfo.badgeText)
         assertTrue("Expected 'Opens 9:00 AM' in '${midnightInfo.nextTransitionShort}'", midnightInfo.nextTransitionShort.contains("Opens 9:00 AM"))
 
         val sunAfternoon = istCalendar(2026, java.util.Calendar.NOVEMBER, 22, 14, 0)
-        val weekendInfo = com.example.data.McxRatesRepository.getWidgetMarketStatusInfo(sunAfternoon, serverExplicitlyClosed = false)
+        val weekendInfo = com.example.data.McxRatesRepository.getWidgetMarketStatusInfo(
+            cal = sunAfternoon,
+            serverExplicitlyClosed = false,
+            lastValidSyncMs = sunAfternoon.timeInMillis,
+            nowMs = sunAfternoon.timeInMillis
+        )
         assertFalse(weekendInfo.isOpen)
-        assertEquals("CLOSED", weekendInfo.badgeText)
-        assertEquals("Opens Mon 9:00 AM", weekendInfo.nextTransitionShort)
+        assertEquals(com.example.model.MarketStatusMode.MARKET_CLOSED, weekendInfo.mode)
+        assertEquals("MARKET CLOSED", weekendInfo.badgeText)
+        assertTrue(weekendInfo.nextTransitionShort.contains("Opens Mon 9:00 AM"))
+
+        val delayedInfo = com.example.data.McxRatesRepository.getWidgetMarketStatusInfo(
+            cal = wedAfternoon,
+            serverExplicitlyClosed = false,
+            lastValidSyncMs = wedAfternoon.timeInMillis - 120_000L,
+            nowMs = wedAfternoon.timeInMillis,
+            isLastFetchFailed = true
+        )
+        assertFalse(delayedInfo.isOpen)
+        assertEquals(com.example.model.MarketStatusMode.DATA_DELAYED, delayedInfo.mode)
+        assertEquals("DATA DELAYED", delayedInfo.badgeText)
 
         val friServerClosed = istCalendar(2026, java.util.Calendar.NOVEMBER, 20, 15, 0)
         val serverClosedInfo = com.example.data.McxRatesRepository.getWidgetMarketStatusInfo(friServerClosed, serverExplicitlyClosed = true)
         assertFalse(serverClosedInfo.isOpen)
-        assertEquals("CLOSED", serverClosedInfo.badgeText)
+        assertEquals("MARKET CLOSED", serverClosedInfo.badgeText)
         assertEquals("Opens Mon 9:00 AM", serverClosedInfo.nextTransitionShort)
 
         // 3. Silver widget always displays latest prices when closed (never "CLOSED" in price slots)
@@ -877,7 +909,7 @@ class ExampleUnitTest {
         assertFalse(closedSilverDisplay.mcxSilverPrice.contains("CLOSED", ignoreCase = true))
         assertFalse(closedSilverDisplay.physicalSilver1kgPrice.contains("CLOSED", ignoreCase = true))
         assertFalse(closedSilverDisplay.silverCentPrice.contains("CLOSED", ignoreCase = true))
-        assertEquals("● CLOSED", closedSilverDisplay.marketBadgeText)
+        assertEquals("● MARKET CLOSED", closedSilverDisplay.marketBadgeText)
         assertTrue(closedSilverDisplay.scheduleText.contains("Opens 9:00 AM"))
 
         val openSilverDisplay = com.example.widget.SilverAppWidgetProvider.formatSilverRatesForWidget(
@@ -886,7 +918,7 @@ class ExampleUnitTest {
             physicalOpen = true,
             scheduleNote = openInfo.nextTransitionShort
         )
-        assertEquals("● OPEN", openSilverDisplay.marketBadgeText)
+        assertEquals("● LIVE MARKET", openSilverDisplay.marketBadgeText)
         assertTrue(openSilverDisplay.scheduleText.contains("Closes 12:00 AM"))
     }
 
@@ -939,7 +971,7 @@ class ExampleUnitTest {
         assertEquals(147813.0, merged.mcxSilverLtp, 0.001)
         assertEquals(3537.83, merged.spotGoldBid, 0.001)
         assertEquals(92.66, merged.spotInrBid, 0.001)
-        assertEquals("Vijay Bullion + Ravindran Jewellers", merged.priceSource)
+        assertEquals("KRS Live Feed + Ravindran Jewellers", merged.priceSource)
     }
 
     @Test
@@ -960,7 +992,9 @@ class ExampleUnitTest {
             com.example.ui.components.isRemoteUpdateAvailable(
                 config = v2Config,
                 currentUsername = "trader1",
-                downloadedReleaseKey = null
+                downloadedReleaseKey = null,
+                installedVersionCode = 1L,
+                installedVersionName = "1.0"
             )
         )
 
@@ -970,7 +1004,9 @@ class ExampleUnitTest {
             com.example.ui.components.isRemoteUpdateAvailable(
                 config = v2Config,
                 currentUsername = "trader1",
-                downloadedReleaseKey = downloadedKey
+                downloadedReleaseKey = downloadedKey,
+                installedVersionCode = 1L,
+                installedVersionName = "1.0"
             )
         )
 
@@ -984,7 +1020,9 @@ class ExampleUnitTest {
             com.example.ui.components.isRemoteUpdateAvailable(
                 config = v3Config,
                 currentUsername = "trader1",
-                downloadedReleaseKey = downloadedKey
+                downloadedReleaseKey = downloadedKey,
+                installedVersionCode = 1L,
+                installedVersionName = "1.0"
             )
         )
 
@@ -996,7 +1034,9 @@ class ExampleUnitTest {
             com.example.ui.components.isRemoteUpdateAvailable(
                 config = v2NewLinkConfig,
                 currentUsername = "trader1",
-                downloadedReleaseKey = downloadedKey
+                downloadedReleaseKey = downloadedKey,
+                installedVersionCode = 1L,
+                installedVersionName = "1.0"
             )
         )
     }
@@ -1021,7 +1061,9 @@ class ExampleUnitTest {
                 config = v2Config,
                 currentUsername = "trader1",
                 downloadedReleaseKey = null,
-                completedVersionCode = 2L
+                completedVersionCode = 2L,
+                installedVersionCode = 1L,
+                installedVersionName = "1.0"
             )
         )
 
@@ -1033,7 +1075,9 @@ class ExampleUnitTest {
                 config = v3Config,
                 currentUsername = "trader1",
                 downloadedReleaseKey = v2Config.releaseKey(),
-                completedVersionCode = 2L
+                completedVersionCode = 2L,
+                installedVersionCode = 1L,
+                installedVersionName = "1.0"
             )
         )
     }
@@ -1090,5 +1134,842 @@ class ExampleUnitTest {
         assertTrue(adminInstall.isAdminInstallation())
         assertFalse(regularInstall.isAdminInstallation())
     }
+
+    @Test
+    fun testMarketOpenPriceChangeFormattingAndSessionKeys() {
+        val ist = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+        fun istCal(year: Int, monthZeroBased: Int, day: Int, hour24: Int, min: Int): java.util.Calendar {
+            return java.util.Calendar.getInstance(ist).apply {
+                set(year, monthZeroBased, day, hour24, min, 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }
+        }
+
+        // Before 9:00 AM IST on Tuesday Nov 17 -> stays on Monday Nov 16 session
+        assertEquals(
+            "2026-11-16",
+            com.example.widget.WidgetPriceTracker.getTradingSessionDateKey(istCal(2026, java.util.Calendar.NOVEMBER, 17, 8, 59))
+        )
+        // At 9:00 AM IST on Tuesday Nov 17 -> opens new Nov 17 trading session
+        assertEquals(
+            "2026-11-17",
+            com.example.widget.WidgetPriceTracker.getTradingSessionDateKey(istCal(2026, java.util.Calendar.NOVEMBER, 17, 9, 0))
+        )
+        // Weekend Sunday Nov 22 -> stays on Friday Nov 20 closing session
+        assertEquals(
+            "2026-11-20",
+            com.example.widget.WidgetPriceTracker.getTradingSessionDateKey(istCal(2026, java.util.Calendar.NOVEMBER, 22, 18, 0))
+        )
+
+        // Spot Silver Cent negative drop matching user reference screenshot (-0.89 / -2.07%)
+        val silverCentDrop = com.example.widget.WidgetPriceTracker.computePriceChange(42.15, 43.04)
+        assertTrue(silverCentDrop.isNegative)
+        assertEquals(-0.89, silverCentDrop.change, 0.01)
+        assertEquals(-2.0678, silverCentDrop.changePercent, 0.01)
+        assertEquals(
+            "Chg: -0.89 (-2.07%)",
+            com.example.widget.WidgetPriceTracker.formatChangeLabel(silverCentDrop, twoDecimals = true, includeRupeeSymbol = false)
+        )
+
+        // Silver MCX drop (-2,933 / -2.28%)
+        val mcxDrop = com.example.widget.WidgetPriceTracker.computePriceChange(125659.0, 128592.0)
+        assertTrue(mcxDrop.isNegative)
+        assertEquals(
+            "Chg: -₹2,933 (-2.28%)",
+            com.example.widget.WidgetPriceTracker.formatChangeLabel(mcxDrop, twoDecimals = false, includeRupeeSymbol = true)
+        )
+
+        // Gold 999 positive gain (+1,250 / +1.00%)
+        val goldGain = com.example.widget.WidgetPriceTracker.computePriceChange(126250.0, 125000.0)
+        assertTrue(goldGain.isPositive)
+        assertEquals(
+            "Chg: +₹1,250 (+1.00%)",
+            com.example.widget.WidgetPriceTracker.formatChangeLabel(goldGain, twoDecimals = false, includeRupeeSymbol = true)
+        )
+
+        // Silver widget formats all 3 Chg lines when baselines are provided
+        val baselines = com.example.widget.MarketOpenBaselines(
+            sessionDateKey = "2026-11-24",
+            silver1kg = 190000.0,
+            mcxSilver = 188000.0,
+            spotSilverCent = 52.00
+        )
+        val feed = VijayBullionFeed(
+            silverBarRate1kg = 192480.0,
+            mcxSilverLtp = 187290.0,
+            spotSilverBid = 53.18
+        )
+        val display = com.example.widget.SilverAppWidgetProvider.formatSilverRatesForWidget(
+            feed = feed,
+            marketOpen = true,
+            physicalOpen = true,
+            baselines = baselines
+        )
+        assertEquals("Open: ₹188,000", display.mcxSilverChg)
+        assertEquals("", display.mcxSilverOpenClose)
+        assertTrue(display.mcxChangeMetrics.isNegative)
+        assertEquals("Open: ₹190,000", display.physicalSilver1kgChg)
+        assertEquals("", display.physicalSilverOpen)
+        assertTrue(display.physicalChangeMetrics.isPositive)
+        assertEquals("Open: $52.00", display.silverCentOpenClose)
+        assertEquals("", display.silverCentChg)
+        assertTrue(display.centChangeMetrics.isPositive)
+    }
+
+    @Test
+    fun testCompletedReleaseKeysBlocksDuplicatePopupEvenAcrossSwitches() {
+        val v2Config = com.example.data.repository.CloudAppUpdateConfig(
+            id = "app_update",
+            latestVersionCode = 2L,
+            latestVersionName = "1.1",
+            apkDownloadUrl = "https://example.com/krs_v1.1.apk",
+            isUpdateEnabled = true
+        )
+        val v3Config = v2Config.copy(
+            latestVersionCode = 3L,
+            latestVersionName = "1.2",
+            apkDownloadUrl = "https://example.com/krs_v1.2.apk"
+        )
+
+        // When releaseKey is already present in device-wide completedReleaseKeys set, prompt MUST NOT appear
+        assertFalse(
+            com.example.ui.components.isRemoteUpdateAvailable(
+                config = v2Config,
+                currentUsername = "trader2",
+                downloadedReleaseKey = null,
+                completedVersionCode = 0L,
+                completedReleaseKeys = setOf(v2Config.releaseKey()),
+                installedVersionCode = 1L,
+                installedVersionName = "1.0"
+            )
+        )
+
+        // New release from Admin still triggers immediately
+        assertTrue(
+            com.example.ui.components.isRemoteUpdateAvailable(
+                config = v3Config,
+                currentUsername = "trader2",
+                downloadedReleaseKey = null,
+                completedVersionCode = 0L,
+                completedReleaseKeys = setOf(v2Config.releaseKey()),
+                installedVersionCode = 1L,
+                installedVersionName = "1.0"
+            )
+        )
+    }
+
+    @Test
+    fun testKs95025FullAdminParityAndAllowlist() {
+        assertEquals("ks95025@gmail.com", AppDiagnosticsManager.CO_ADMIN_EMAIL)
+        assertTrue(com.example.data.repository.AdminCloudDatabaseRepository.ADMIN_EMAILS.contains("ks95025@gmail.com"))
+        assertTrue(com.example.data.repository.AdminCloudDatabaseRepository.ADMIN_EMAILS.contains("kmjashwanth01@gmail.com"))
+        assertTrue(com.example.data.repository.AdminCloudDatabaseRepository.ADMIN_EMAILS.contains("krsmcxofficial@gmail.com"))
+        assertTrue(com.example.data.repository.AdminCloudDatabaseRepository.ADMIN_USERNAMES.contains("ks95025"))
+        assertTrue(com.example.data.repository.AdminCloudDatabaseRepository.isAuthorizedAdminUsernameOrEmail("ks95025", ""))
+        assertTrue(com.example.data.repository.AdminCloudDatabaseRepository.isAuthorizedAdminUsernameOrEmail("@KS95025", ""))
+        assertTrue(com.example.data.repository.AdminCloudDatabaseRepository.isAuthorizedAdminUsernameOrEmail("custom_user", "ks95025@gmail.com"))
+        assertFalse(com.example.data.repository.AdminCloudDatabaseRepository.isAuthorizedAdminUsernameOrEmail("random_trader", "trader@example.com"))
+    }
+
+    @Test
+    fun testHoldVerifiedLastTickPreservesExactPrices() {
+        val verified = VijayBullionFeed(
+            goldBarRate10g = 146350.0,
+            silverBarRate1kg = 189800.0,
+            mcxGoldBid = 142510.0,
+            mcxGoldAsk = 142540.0,
+            mcxGoldLtp = 142525.0,
+            mcxSilverBid = 185100.0,
+            mcxSilverAsk = 185145.0,
+            mcxSilverLtp = 185120.0,
+            spotGoldBid = 4072.10,
+            spotSilverBid = 52.14,
+            spotInrBid = 94.05,
+            isBroadcastOpen = true,
+            hasPhysicalBullionQuotes = true,
+            priceSource = "Ravindran Jewellers"
+        )
+        val held = com.example.data.VijayBullionApiClient.holdVerifiedLastTick(verified)
+        assertEquals(verified.goldBarRate10g, held.goldBarRate10g, 0.0001)
+        assertEquals(verified.silverBarRate1kg, held.silverBarRate1kg, 0.0001)
+        assertEquals(verified.mcxGoldBid, held.mcxGoldBid, 0.0001)
+        assertEquals(verified.mcxGoldAsk, held.mcxGoldAsk, 0.0001)
+        assertEquals(verified.mcxSilverLtp, held.mcxSilverLtp, 0.0001)
+        assertEquals(verified.spotGoldBid, held.spotGoldBid, 0.0001)
+        assertEquals(verified.spotSilverBid, held.spotSilverBid, 0.0001)
+        assertEquals(verified.spotInrBid, held.spotInrBid, 0.0001)
+        assertEquals("Ravindran Jewellers", held.priceSource)
+        assertTrue(held.isRealApiConnected)
+        assertFalse(held.isAutoCorrected)
+    }
+
+    @Test
+    fun testAppleCeoAndOneSecondLiveFeedsUpdate() {
+        val feed = VijayBullionFeed(
+            goldBarRate10g = 146350.0,
+            silverBarRate1kg = 189800.0,
+            spotGoldBid = 4072.10,
+            spotSilverBid = 52.14
+        )
+        val appleCeoAns = JashxKnowledgeDatabase.queryKnowledgeBase("who is the ceo of apple", feed)
+        assertTrue("Apple CEO answer must identify John Ternus: $appleCeoAns", appleCeoAns.contains("John Ternus"))
+
+        JashxKnowledgeDatabase.updateLiveTrendingFeedsFromAi(
+            aiItems = listOf(
+                com.example.data.LiveNewsFeedItem(
+                    category = "TECH & APPLE",
+                    title = "Apple CEO John Ternus outlines next-gen silicon roadmap",
+                    source = "Live Tech Desk",
+                    pubDate = "Live • 02:55:01 PM IST"
+                )
+            ),
+            istTime = "02:55:01 PM IST"
+        )
+        JashxKnowledgeDatabase.updateOneSecondLiveFeedTick(
+            feed = feed,
+            isMarketOpen = true,
+            istTime = "02:55:02 PM IST"
+        )
+
+        val feeds = JashxKnowledgeDatabase.liveTrendingFeeds.value
+        assertEquals("02:55:02 PM IST", JashxKnowledgeDatabase.lastFeedSyncTimestamp.value)
+        assertTrue("First card must be 1s live bullion pulse", feeds.first().category == "BULLION LIVE 1s")
+        assertTrue("First card must show latest 1s IST timestamp", feeds.first().pubDate.contains("02:55:02 PM IST"))
+        assertTrue("Gemini feed card must remain preserved alongside 1s tick", feeds.any { it.title.contains("John Ternus") })
+    }
+
+    @Test
+    fun testBroadcastCurrentUpdateWithCacheBypassToAllUsers() {
+        // 1. Simulates an old phone (running v1.0 or v2.0) that had previously latched completedVersionCode = 3
+        // and downloadedReleaseKey = "3.0_3", which caused old checks to say "You are up to date".
+        val oldLatchedConfig = com.example.data.repository.CloudAppUpdateConfig(
+            id = "app_update",
+            latestVersionCode = 3L,
+            latestVersionName = "3.0",
+            apkDownloadUrl = "https://drive.google.com/file/d/1_mUOUpnr9esxs9QD-M1YAROpnmZTch9b/view?usp=drivesdk",
+            isForceUpdate = false,
+            isUpdateEnabled = true,
+            targetUsername = ""
+        )
+        val oldLatchedReleaseKey = oldLatchedConfig.releaseKey()
+
+        // Verify that under the old database record, this phone was stuck and suppressed
+        assertFalse(
+            "Old latched phone was suppressed when db remained at build 3",
+            com.example.ui.components.isRemoteUpdateAvailable(
+                config = oldLatchedConfig,
+                currentUsername = "user_on_v1",
+                downloadedReleaseKey = oldLatchedReleaseKey,
+                completedVersionCode = 3L,
+                installedVersionCode = 1L,
+                installedVersionName = "1.0"
+            )
+        )
+
+        // 2. Admin pushes v3.0 with cache-bypass enabled -> latestVersionCode becomes 4L, isForceUpdate = true,
+        // versionName remains "3.0", APK link remains the Google Drive v3.0 APK link.
+        val broadcastBypassConfig = oldLatchedConfig.copy(
+            latestVersionCode = 4L,
+            isForceUpdate = true
+        )
+        val newBroadcastKey = broadcastBypassConfig.releaseKey()
+
+        // 3. The exact same phone checks again -> the cache lock is instantly bypassed and update appears!
+        assertTrue(
+            "Cache-bypass broadcast unlocks old v1.0/v2.0 phones and shows v3.0 update popup immediately!",
+            com.example.ui.components.isRemoteUpdateAvailable(
+                config = broadcastBypassConfig,
+                currentUsername = "user_on_v1",
+                downloadedReleaseKey = oldLatchedReleaseKey,
+                completedVersionCode = 3L,
+                installedVersionCode = 1L,
+                installedVersionName = "1.0"
+            )
+        )
+
+        // 4. Once user installs v3.0 (Build 4), the device records completion and does not loop
+        assertFalse(
+            "After completing the v3.0 upgrade, device does not repeat update prompts",
+            com.example.ui.components.isRemoteUpdateAvailable(
+                config = broadcastBypassConfig,
+                currentUsername = "user_on_v1",
+                downloadedReleaseKey = newBroadcastKey,
+                completedVersionCode = 4L,
+                completedReleaseKeys = setOf(newBroadcastKey),
+                installedVersionCode = 1L,
+                installedVersionName = "1.0"
+            )
+        )
+    }
+
+    @Test
+    fun testCrashlyticsManagerSafeMonitoringDuringForceUpdate() {
+        val manager = com.example.util.AppCrashlyticsManager
+
+        // Verify user identification and custom keys
+        manager.setUserId("trader_crashlytics_test")
+        manager.setCustomKey("test_key", "test_val")
+        manager.setCustomKey("test_num", 42L)
+        manager.setCustomKey("test_bool", true)
+
+        // Verify update check logging
+        manager.logUpdateCheck(
+            currentVersionCode = 1L,
+            currentVersionName = "1.0",
+            targetVersionCode = 4L,
+            targetVersionName = "4.0",
+            isForceUpdate = true,
+            isAvailable = true,
+            username = "trader_crashlytics_test"
+        )
+
+        // Verify download lifecycle logging
+        manager.logUpdateDownloadStart("4.0", "https://example.com/krs_v4.apk", isForce = true)
+        manager.logUpdateDownloadProgress(50, "15.0 MB", "30.0 MB")
+        manager.logUpdateDownloadSuccess("4.0", 31457280L, isZipValid = true)
+
+        // Verify install launch and result logging
+        manager.logUpdateInstallLaunch("KRS_Gold_Silver_v4.0.apk", canRequestPackageInstalls = true)
+        manager.logUpdateInstallResult("KRS_Gold_Silver_v4.0.apk", success = true)
+
+        // Verify error reporting
+        val testEx = java.io.IOException("Simulated network timeout during force-update")
+        manager.logUpdateError("test_download", testEx, "url=https://example.com/krs_v4.apk")
+        manager.recordException(testEx, "Simulated update exception")
+
+        // Verify broadcast logging
+        manager.logUpdateBroadcast(
+            adminEmail = "kmjashwanth01@gmail.com",
+            targetVersionName = "4.0",
+            targetVersionCode = 4L,
+            totalUsers = 15,
+            bypassCache = true
+        )
+
+        assertTrue("Crashlytics monitoring calls must execute without throwing", true)
+    }
+
+    @Test
+    fun testPriceReviewGuardsFixBidAskAndPhysicalInversionsAndHighLowOrder() {
+        val invertedFeed = VijayBullionFeed(
+            goldBarRate10g = 146350.0,
+            goldBarBuy10g = 146900.0, // Inverted: buy > sell
+            silverBarRate1kg = 189440.0,
+            silverBarBuy1kg = 190100.0, // Inverted: buy > sell
+            mcxGoldBid = 142550.0,
+            mcxGoldAsk = 142510.0, // Inverted: ask < bid
+            mcxGoldHigh = 142400.0, // Stale low high
+            mcxGoldLow = 142600.0,  // Stale high low
+            mcxGoldLtp = 142530.0,
+            mcxSilverBid = 185200.0,
+            mcxSilverAsk = 185100.0, // Inverted
+            mcxSilverHigh = 185000.0,
+            mcxSilverLow = 185300.0,
+            mcxSilverLtp = 185150.0,
+            spotGoldBid = 4072.10,
+            spotGoldAsk = 4071.50, // Inverted
+            spotGoldHigh = 4070.00,
+            spotGoldLow = 4073.00,
+            spotSilverBid = 52.14,
+            spotSilverAsk = 52.05, // Inverted
+            spotSilverHigh = 52.00,
+            spotSilverLow = 52.20,
+            spotInrBid = 94.08,
+            spotInrAsk = 94.02, // Inverted
+            spotInrHigh = 94.00,
+            spotInrLow = 94.15
+        )
+        val validated = com.example.data.VijayBullionApiClient.autoCorrectAndValidateFeed(
+            parsed = invertedFeed,
+            fallback = VijayBullionFeed()
+        )
+        assertTrue(validated.isAutoCorrected)
+        assertTrue("Physical gold buy must never exceed sell", validated.goldBarBuy10g <= validated.goldBarRate10g)
+        assertTrue("Physical silver buy must never exceed sell", validated.silverBarBuy1kg <= validated.silverBarRate1kg)
+        assertTrue("MCX Gold ask >= bid", validated.mcxGoldAsk >= validated.mcxGoldBid)
+        assertTrue("MCX Gold high >= ask/ltp", validated.mcxGoldHigh >= maxOf(validated.mcxGoldLtp, validated.mcxGoldAsk))
+        assertTrue("MCX Gold low <= bid/ltp", validated.mcxGoldLow <= minOf(validated.mcxGoldLtp, validated.mcxGoldBid))
+        assertTrue("MCX Silver ask >= bid", validated.mcxSilverAsk >= validated.mcxSilverBid)
+        assertTrue("Spot Gold ask >= bid", validated.spotGoldAsk >= validated.spotGoldBid)
+        assertTrue("Spot Gold high >= low", validated.spotGoldHigh >= validated.spotGoldLow)
+        assertTrue("Spot Silver ask >= bid", validated.spotSilverAsk >= validated.spotSilverBid)
+        assertTrue("Spot Silver high >= low", validated.spotSilverHigh >= validated.spotSilverLow)
+        assertTrue("USD/INR ask >= bid", validated.spotInrAsk >= validated.spotInrBid)
+        assertTrue("USD/INR high >= low", validated.spotInrHigh >= validated.spotInrLow)
+    }
+
+    @Test
+    fun testSemanticVersionComparisonAndV6RolloutForUsersAndAdmins() {
+        assertTrue(com.example.ui.components.compareSemanticVersions("6.0", "5.0") > 0)
+        assertEquals(0, com.example.ui.components.compareSemanticVersions("v6.0", "6.0"))
+        assertTrue(com.example.ui.components.compareSemanticVersions("6.1", "6.0") > 0)
+
+        assertEquals(6L, com.example.data.repository.AdminCloudDatabaseRepository.CURRENT_RELEASE_VERSION_CODE)
+        assertEquals("6.0", com.example.data.repository.AdminCloudDatabaseRepository.CURRENT_RELEASE_VERSION_NAME)
+        assertTrue(com.example.data.repository.AdminCloudDatabaseRepository.ADMIN_USERNAMES.containsAll(listOf("kmjashwanth01", "krsmcxofficial", "ks95025")))
+
+        val v6CloudConfig = com.example.data.repository.CloudAppUpdateConfig(
+            id = "app_update",
+            latestVersionCode = 6L,
+            latestVersionName = "6.0",
+            apkDownloadUrl = "https://drive.google.com/file/d/1_mUOUpnr9esxs9QD-M1YAROpnmZTch9b/view?usp=drivesdk",
+            releaseNotes = com.example.data.repository.AdminCloudDatabaseRepository.V6_RELEASE_NOTES,
+            isForceUpdate = true,
+            isUpdateEnabled = true,
+            targetUsername = ""
+        )
+
+        // Every Admin and regular user on v1.0-v5.0 receives v6.0
+        listOf("regular_trader", "kmjashwanth01", "krsmcxofficial", "ks95025").forEach { account ->
+            assertTrue(
+                "Account $account on v5.0 must receive v6.0 update",
+                com.example.ui.components.isRemoteUpdateAvailable(
+                    config = v6CloudConfig,
+                    currentUsername = account,
+                    downloadedReleaseKey = "5.0_5",
+                    completedVersionCode = 5L,
+                    completedVersionName = "5.0",
+                    installedVersionCode = 5L,
+                    installedVersionName = "5.0"
+                )
+            )
+            // Once running the v6.0 APK (Build 6, "6.0"), user/admin is NOT prompted repeatedly
+            assertFalse(
+                "Account $account already on v6.0 APK must not be prompted again",
+                com.example.ui.components.isRemoteUpdateAvailable(
+                    config = v6CloudConfig,
+                    currentUsername = account,
+                    installedVersionCode = 6L,
+                    installedVersionName = "6.0"
+                )
+            )
+        }
+    }
+
+    @Test
+    fun testBuildIndicativeRatesFromVijayAndRavindranFeed() {
+        val baseFeed = com.example.data.VijayBullionFeed(
+            goldBarRate10g = 128500.0,
+            goldBarBuy10g = 128100.0,
+            silverBarRate1kg = 156200.0,
+            silverBarBuy1kg = 155700.0,
+            mcxGoldBid = 124100.0,
+            mcxGoldAsk = 124180.0,
+            mcxGoldLtp = 124140.0,
+            mcxSilverBid = 151000.0,
+            mcxSilverAsk = 151120.0,
+            mcxSilverLtp = 151050.0,
+            spotGoldBid = 3510.00,
+            spotGoldAsk = 3511.20,
+            spotSilverBid = 41.10,
+            spotSilverAsk = 41.20,
+            spotInrBid = 84.50,
+            spotInrAsk = 84.55,
+            priceSource = "KRS Live Feed"
+        )
+        val indicative = com.example.data.VijayBullionApiClient.buildIndicativeRatesFromFeed(baseFeed)
+        assertNotNull(indicative)
+        assertEquals(3510.00, indicative!!.xauUsd, 0.001)
+        assertEquals(41.10, indicative.xagUsd, 0.001)
+        assertEquals(84.50, indicative.usdInr, 0.001)
+        assertEquals("KRS Live Feed", indicative.sourceLabel)
+        assertTrue(indicative.indicativeGold10gInr > 90000.0)
+        assertTrue(indicative.indicativeSilver1kgInr > 100000.0)
+    }
+
+    @Test
+    fun testDailyMovementPositiveNegativeZeroAndOpenIndependence() {
+        // Positive movement matches prompt example: 134,150 vs prev close 132,240 -> +1,910 (+1.44%)
+        val pos = com.example.widget.WidgetPriceTracker.computePriceChange(134150.0, 132240.0)
+        assertTrue(pos.isPositive)
+        assertEquals(1910.0, pos.change, 0.001)
+        assertEquals(1.44434, pos.changePercent, 0.001)
+        assertEquals(
+            "▲ +₹1,910 (+1.44%)",
+            com.example.widget.WidgetPriceTracker.formatMovementLine(pos, twoDecimals = false, currencySymbol = "₹")
+        )
+
+        // Negative movement
+        val neg = com.example.widget.WidgetPriceTracker.computePriceChange(165800.0, 166650.0)
+        assertTrue(neg.isNegative)
+        assertEquals(-850.0, neg.change, 0.001)
+        assertEquals(
+            "▼ -₹850 (-0.51%)",
+            com.example.widget.WidgetPriceTracker.formatMovementLine(neg, twoDecimals = false, currencySymbol = "₹")
+        )
+
+        // Zero movement -> grey dot + 0 (0.00%)
+        val zero = com.example.widget.WidgetPriceTracker.computePriceChange(52.00, 52.00)
+        assertTrue(zero.isZero)
+        assertEquals(
+            "• $0.00 (0.00%)",
+            com.example.widget.WidgetPriceTracker.formatMovementLine(zero, twoDecimals = true, currencySymbol = "$")
+        )
+        assertEquals(
+            com.example.widget.WidgetPriceTracker.SUB_COLOR_NEUTRAL,
+            com.example.widget.WidgetPriceTracker.changeColorInt(zero)
+        )
+    }
+
+    @Test
+    fun testWeekendIndicativeInrFormulaCalculations() {
+        val gold10gInr = com.example.data.VijayBullionApiClient.computeIndicativeGold10gInr(2650.50, 84.50)
+        val silver1kgInr = com.example.data.VijayBullionApiClient.computeIndicativeSilver1kgInr(31.25, 84.50)
+        assertEquals(kotlin.math.round((2650.50 / 31.1034768) * 10.0 * 84.50), gold10gInr, 0.01)
+        assertEquals(kotlin.math.round((31.25 / 31.1034768) * 1000.0 * 84.50), silver1kgInr, 0.01)
+        assertEquals(0.0, com.example.data.VijayBullionApiClient.computeIndicativeGold10gInr(0.0, 84.50), 0.001)
+        assertEquals(0.0, com.example.data.VijayBullionApiClient.computeIndicativeSilver1kgInr(31.25, 0.0), 0.001)
+    }
+
+    @Test
+    fun testDuckDuckGoHtmlParsingAndEntityDecoding() {
+        val decoded = JashxKnowledgeDatabase.decodeHtmlEntities("Gold &amp; Silver &quot;2026&quot; &#39;Spot&#39; &#8377;146,300")
+        assertEquals("Gold & Silver \"2026\" 'Spot' ₹146,300", decoded)
+
+        val sampleHtml = """
+            <div class="result results_links">
+                <a class="result__a" href="https://example.com/gold-news">Spot Gold &amp; MCX Silver Rise Today</a>
+                <a class="result__snippet" href="https://example.com/gold-news">MCX &amp; global bullion demand climbs &quot;2.4%&quot; amid USD/INR moves.</a>
+            </div>
+            <div class="result results_links">
+                <a class="result__a" href="https://example.com/ai-news">Latest AI Ecosystem Update</a>
+                <div class="result__snippet">Open-source reasoning benchmarks accelerate in 2026.</div>
+            </div>
+        """.trimIndent()
+
+        val results = JashxKnowledgeDatabase.parseDuckDuckGoHtmlResults(sampleHtml, limit = 4)
+        assertEquals(2, results.size)
+        assertEquals("Spot Gold & MCX Silver Rise Today", results[0].title)
+        assertTrue(results[0].snippet.contains("MCX & global bullion demand climbs \"2.4%\""))
+        assertEquals("https://example.com/gold-news", results[0].url)
+        assertEquals("Latest AI Ecosystem Update", results[1].title)
+    }
+
+    @Test
+    fun testJashxAiTierQuotaCooldownAndDetection() {
+        JashxAiEngine.clearTierCooldowns()
+        try {
+            val baseMs = 1_700_000_000_000L
+            assertTrue(JashxAiEngine.isTierAvailable(com.example.data.AiTier.GROUNDED_PRO, baseMs))
+            assertTrue(JashxAiEngine.isTierAvailable(com.example.data.AiTier.LITE, baseMs))
+
+            JashxAiEngine.markTierQuotaCooldown(
+                tier = com.example.data.AiTier.GROUNDED_PRO,
+                durationMs = 120_000L,
+                nowMs = baseMs
+            )
+            assertFalse(
+                "GROUNDED_PRO should be in cooldown right after quota hit",
+                JashxAiEngine.isTierAvailable(com.example.data.AiTier.GROUNDED_PRO, baseMs + 30_000L)
+            )
+            assertTrue(
+                "Other tiers must stay immediately available for failover",
+                JashxAiEngine.isTierAvailable(com.example.data.AiTier.GROUNDED_LITE, baseMs + 30_000L)
+            )
+            assertTrue(
+                "GROUNDED_PRO should recover automatically once cooldown expires",
+                JashxAiEngine.isTierAvailable(com.example.data.AiTier.GROUNDED_PRO, baseMs + 120_000L)
+            )
+
+            assertTrue(JashxAiEngine.isQuotaOrRateLimitFailure(RuntimeException("HTTP 429 RESOURCE_EXHAUSTED")))
+            assertTrue(JashxAiEngine.isQuotaOrRateLimitFailure(RuntimeException("Quota exceeded for requests")))
+            assertFalse(JashxAiEngine.isQuotaOrRateLimitFailure(RuntimeException("Socket timeout connecting to host")))
+        } finally {
+            JashxAiEngine.clearTierCooldowns()
+        }
+    }
+
+    @Test
+    fun testRavindranBackupParserAndCentMovementMath() {
+        val ravindranPayload = "5816\tGOLD $\t2640.20\t2640.80\t2650.00\t2625.00\n" +
+            "5817\tSILVER $\t30.91\t30.95\t31.40\t30.82\n" +
+            "5818\tINR\t84.60\t84.64\t84.70\t84.50\n" +
+            "5819\tGOLD FUTURE\t142450\t142490\t142700\t142100\n" +
+            "6183\tSILVER FUTURE\t185050\t185120\t185400\t184900\n" +
+            "5824\tGOLD RTGS 99.9\t14620\t14630\t14650\t14590\n" +
+            "6093\tSILVER RTGS\t189300\t189440\t189800\t189000"
+        val ravindranFeed = com.example.data.VijayBullionApiClient.parseRavindranBroadcast(ravindranPayload)
+        assertEquals(2640.20, ravindranFeed.spotGoldBid, 0.001)
+        assertEquals(30.91, ravindranFeed.spotSilverBid, 0.001)
+        assertEquals(30.95, ravindranFeed.spotSilverAsk, 0.001)
+        assertEquals(84.60, ravindranFeed.spotInrBid, 0.001)
+        assertEquals(146300.0, ravindranFeed.goldBarRate10g, 0.01)
+        assertEquals(189440.0, ravindranFeed.silverBarRate1kg, 0.01)
+        assertEquals("Ravindran Jewellers", ravindranFeed.priceSource)
+
+        // Silver Cent previous close $31.40 moved to $30.90 -> -$0.50 (-1.59%)
+        val delta = com.example.widget.WidgetPriceTracker.computePriceChange(30.90, 31.40)
+        assertTrue(delta.isNegative)
+        assertEquals(-0.50, delta.change, 0.001)
+        assertEquals(
+            "▼ -$0.50 (-1.59%)",
+            com.example.widget.WidgetPriceTracker.formatMovementLine(delta, twoDecimals = true, currencySymbol = "$")
+        )
+    }
+
+    @Test
+    fun testMergeWithRavindranBackupAndSpotCentIntegrity() {
+        val vijayClosedPartial = VijayBullionFeed(
+            goldBarRate10g = 0.0,
+            silverBarRate1kg = 0.0,
+            mcxGoldBid = 142468.0,
+            mcxGoldAsk = 142500.0,
+            mcxGoldLtp = 142480.0,
+            mcxSilverBid = 185085.0,
+            mcxSilverAsk = 185139.0,
+            mcxSilverLtp = 185100.0,
+            spotGoldBid = 4069.99,
+            spotGoldAsk = 4070.55,
+            spotSilverBid = 51.90,
+            spotSilverAsk = 51.97,
+            spotInrBid = 94.09,
+            spotInrAsk = 94.12,
+            isBroadcastOpen = false,
+            hasPhysicalBullionQuotes = false,
+            isServerExplicitlyClosed = true,
+            priceSource = "KRS Live Feed"
+        )
+        val ravindranLive = VijayBullionFeed(
+            goldBarRate10g = 146300.0,
+            silverBarRate1kg = 189440.0,
+            mcxGoldBid = 142490.0,
+            mcxSilverBid = 185120.0,
+            spotGoldBid = 4075.00,
+            spotGoldAsk = 4076.00,
+            spotSilverBid = 52.50,
+            spotSilverAsk = 52.55,
+            spotInrBid = 94.20,
+            spotInrAsk = 94.25,
+            isBroadcastOpen = true,
+            hasPhysicalBullionQuotes = true,
+            isServerExplicitlyClosed = false,
+            priceSource = "Ravindran Jewellers"
+        )
+
+        val merged = com.example.data.VijayBullionApiClient.mergeWithRavindranBackup(vijayClosedPartial, ravindranLive)
+        assertTrue("Ravindran backup must keep broadcast open when supplying live physical desk", merged.isBroadcastOpen)
+        assertFalse("Stale Vijay closed flag must clear when Ravindran provides live desk", merged.isServerExplicitlyClosed)
+        assertEquals(146300.0, merged.goldBarRate10g, 0.01)
+        assertEquals(189440.0, merged.silverBarRate1kg, 0.01)
+        // Existing live Vijay Spot Cent prices must NOT be overwritten
+        assertEquals(4069.99, merged.spotGoldBid, 0.001)
+        assertEquals(51.90, merged.spotSilverBid, 0.001)
+        assertEquals(94.09, merged.spotInrBid, 0.001)
+
+        // Fresh Bid with missing Ask (0.0) must align to fresh Bid, NOT fall back to old session Ask ($60.00)
+        val priorFeed = VijayBullionFeed(spotSilverBid = 59.95, spotSilverAsk = 60.00)
+        val freshBidOnly = VijayBullionFeed(spotSilverBid = 51.90, spotSilverAsk = 0.0)
+        val validated = com.example.data.VijayBullionApiClient.autoCorrectAndValidateFeed(freshBidOnly, priorFeed)
+        assertEquals(51.90, validated.spotSilverBid, 0.001)
+        assertEquals(51.90, validated.spotSilverAsk, 0.001)
+    }
+
+    @Test
+    fun testApkInstallerDriveFallbackArchiveValidationAndAppleWebAppHelper() {
+        val driveId = com.example.util.AppUpdateInstaller.extractGoogleDriveFileId(
+            "https://drive.google.com/file/d/1XyZ_987abc/view?usp=sharing"
+        )
+        assertEquals("1XyZ_987abc", driveId)
+        assertEquals(
+            "https://drive.usercontent.google.com/download?id=1XyZ_987abc&export=download&confirm=t",
+            com.example.util.AppUpdateInstaller.buildDriveUserContentFallbackUrl(driveId!!)
+        )
+        assertEquals(
+            "idFromQuery",
+            com.example.util.AppUpdateInstaller.extractGoogleDriveFileId(
+                "https://drive.google.com/uc?export=download&id=idFromQuery"
+            )
+        )
+
+        val tempDir = java.nio.file.Files.createTempDirectory("krs_apk_test").toFile()
+        try {
+            val htmlFile = java.io.File(tempDir, "warning.apk")
+            htmlFile.writeText("<html><body>Google Drive virus scan warning</body></html>")
+            assertFalse("HTML warning page must be rejected by ZIP magic check", com.example.util.AppUpdateInstaller.hasZipMagicHeader(htmlFile))
+
+            val zipStubFile = java.io.File(tempDir, "valid_stub.apk")
+            java.io.FileOutputStream(zipStubFile).use { out ->
+                out.write(byteArrayOf(0x50, 0x4B, 0x03, 0x04))
+                out.write(ByteArray(60_000))
+            }
+            assertTrue("Valid PK archive must pass ZIP magic check", com.example.util.AppUpdateInstaller.hasZipMagicHeader(zipStubFile))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+
+        val defaultShareMsg = com.example.util.AppleWebAppHelper.buildIosShareMessage()
+        assertTrue(defaultShareMsg.contains("Safari"))
+        assertTrue(defaultShareMsg.contains("Add to Home Screen"))
+        assertTrue(defaultShareMsg.contains(com.example.util.AppleWebAppHelper.SHARE_IOS_WEB_APP_FILENAME))
+        assertFalse(defaultShareMsg.contains(".run.app/ios"))
+        assertFalse(com.example.util.AppleWebAppHelper.isValidPublicIosUrl("https://ais-pre-3gtygrehcfqjkigndmg7ri-628057474569.asia-east1.run.app/ios/"))
+        assertTrue(com.example.util.AppleWebAppHelper.isValidPublicIosUrl("https://krsbullion.example.com/ios/"))
+        val customShareMsg = com.example.util.AppleWebAppHelper.buildIosShareMessage("https://krsbullion.example.com/ios/")
+        assertTrue(customShareMsg.contains("https://krsbullion.example.com/ios/"))
+    }
+
+    @Test
+    fun testRavindranOfflineViewIgnoredAnd35YearExpiryAndDeletedUserRevocation() {
+        val offlineOnlyPayload = """
+            	5816	GOLD (${'$'})	3537.89	3538.06	3538.06	3538.06	
+            	5817	SILVER (${'$'})	41.22	41.28	43.23	40.75	
+            	5818	INR ₹	92.675	92.685	93.200	92.528	
+            	5821	GOLD ${'$'} offline view	0	12687	31037	30545	
+            	5874	Silver ${'$'} Offline View 	-	153171	166171	166171	
+        """.trimIndent()
+
+        val parsed = com.example.data.VijayBullionApiClient.parseRavindranBroadcast(offlineOnlyPayload)
+        assertFalse("Offline market must remain disabled", parsed.isOfflineFeedActive)
+        assertEquals(0.0, parsed.goldBarRate10g, 0.001)
+        assertEquals(0.0, parsed.silverBarRate1kg, 0.001)
+        // International Spot Gold / Silver / INR quotes remain intact
+        assertEquals(3537.89, parsed.spotGoldBid, 0.001)
+        assertEquals(41.22, parsed.spotSilverBid, 0.001)
+        assertEquals(92.675, parsed.spotInrBid, 0.001)
+
+        // 35-year future-proof MCX contract expiry rollover (2026 through 2061+)
+        fun istCal(year: Int, month: Int, day: Int, hour: Int, minute: Int): java.util.Calendar {
+            return java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("Asia/Kolkata")).apply {
+                set(year, month, day, hour, minute, 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }
+        }
+        assertEquals(
+            "05 FEB 2027",
+            com.example.data.McxRatesRepository.resolveDynamicMcxExpiryLabel(
+                isSilver = false,
+                cal = istCal(2026, java.util.Calendar.DECEMBER, 10, 12, 0)
+            )
+        )
+        assertEquals(
+            "05 MAR 2027",
+            com.example.data.McxRatesRepository.resolveDynamicMcxExpiryLabel(
+                isSilver = true,
+                cal = istCal(2026, java.util.Calendar.DECEMBER, 10, 12, 0)
+            )
+        )
+        assertEquals(
+            "05 APR 2045",
+            com.example.data.McxRatesRepository.resolveDynamicMcxExpiryLabel(
+                isSilver = false,
+                cal = istCal(2045, java.util.Calendar.APRIL, 3, 10, 0)
+            )
+        )
+        assertEquals(
+            "05 FEB 2062",
+            com.example.data.McxRatesRepository.resolveDynamicMcxExpiryLabel(
+                isSilver = false,
+                cal = istCal(2061, java.util.Calendar.DECEMBER, 15, 10, 0)
+            )
+        )
+        assertEquals(
+            "05 MAR 2062",
+            com.example.data.McxRatesRepository.resolveDynamicMcxExpiryLabel(
+                isSilver = true,
+                cal = istCal(2061, java.util.Calendar.DECEMBER, 15, 10, 0)
+            )
+        )
+
+        // Deleted user revocation immediately signs out, purges registry, and blocks re-sign-in
+        val testUser = com.example.util.UserAccountManager.createAccount(
+            username = "temp_revoked_trader",
+            name = "Temp Trader",
+            email = "temp_revoked@example.com",
+            phone = "9876543210",
+            city = "Coimbatore",
+            role = "Bullion Trader"
+        )
+        assertEquals("temp_revoked_trader", testUser.username)
+        assertEquals("temp_revoked_trader", com.example.util.UserAccountManager.currentUser.value?.username)
+
+        com.example.util.UserAccountManager.enforceDeletedUserRevocation(
+            username = "temp_revoked_trader",
+            email = "temp_revoked@example.com"
+        )
+        assertTrue(com.example.util.UserAccountManager.isUserLocallyBlockedAsDeleted("temp_revoked_trader", "temp_revoked@example.com"))
+        assertEquals(null, com.example.util.UserAccountManager.currentUser.value)
+        assertTrue(com.example.util.UserAccountManager.revokedAccountMessage.value.orEmpty().contains("permanently deleted"))
+        val retrySignIn = com.example.util.UserAccountManager.signIn("temp_revoked_trader")
+        assertFalse(retrySignIn.first)
+        com.example.util.UserAccountManager.clearRevokedAccountMessage()
+    }
+
+    @Test
+    fun testStrictContractFilteringAndNoSyntheticSpreadsAndDirectionalResolution() {
+        val mixedBroadcast = """
+            3	101	GOLD 22K 916	134000	134500	135000	133500
+            3	102	GOLD 999 10GM BAR	146120	146450	146800	145900
+            3	103	SILVER 100G BAR	19200	19350	19500	19100
+            3	104	SILVER 1KG BAR 999	188900	189350	190100	188200
+            2	201	GOLDMCX	142100	142180	142400	141900	142150
+            2	202	GOLDM	138000	138050	138200	137900	138020
+            2	203	SILVERMCX	184200	184320	184700	183800	184260
+            2	204	SILVERM	181000	181100	181400	180700	181050
+            1	301	GOLD $	4070.50	4071.20	4080.00	4060.00
+            1	302	SILVER $	52.10	52.18	52.50	51.80
+            1	303	INR	93.85	93.90	94.05	93.70
+        """.trimIndent()
+
+        val parsed = com.example.data.VijayBullionApiClient.parseBroadcast(mixedBroadcast)
+        assertEquals(146450.0, parsed.goldBarRate10g, 0.01)
+        assertEquals(189350.0, parsed.silverBarRate1kg, 0.01)
+        assertEquals(142150.0, parsed.mcxGoldLtp, 0.01)
+        assertEquals(142100.0, parsed.mcxGoldBid, 0.01)
+        assertEquals(142180.0, parsed.mcxGoldAsk, 0.01)
+        assertEquals(184260.0, parsed.mcxSilverLtp, 0.01)
+
+        // When ask equals bid (no synthetic +31/+43 markup should be injected)
+        val flatSpreadFeed = VijayBullionFeed(
+            goldBarRate10g = 146450.0,
+            goldBarBuy10g = 146120.0,
+            silverBarRate1kg = 189350.0,
+            silverBarBuy1kg = 188900.0,
+            mcxGoldBid = 142100.0,
+            mcxGoldAsk = 142100.0,
+            mcxGoldLtp = 142100.0,
+            mcxSilverBid = 184200.0,
+            mcxSilverAsk = 184200.0,
+            mcxSilverLtp = 184200.0,
+            spotGoldBid = 4070.50,
+            spotGoldAsk = 4070.50,
+            spotSilverBid = 52.10,
+            spotSilverAsk = 52.10,
+            spotInrBid = 93.85,
+            spotInrAsk = 93.85
+        )
+        val validated = com.example.data.VijayBullionApiClient.autoCorrectAndValidateFeed(
+            parsed = flatSpreadFeed,
+            fallback = VijayBullionFeed()
+        )
+        assertEquals(142100.0, validated.mcxGoldAsk, 0.01)
+        assertEquals(184200.0, validated.mcxSilverAsk, 0.01)
+
+        // Directional resolver never leaves prices white/UNCHANGED
+        assertEquals(
+            com.example.model.PriceTickDirection.DOWN,
+            com.example.widget.WidgetPriceTracker.resolveDisplayDirection(
+                tickDir = com.example.model.PriceTickDirection.DOWN,
+                currentPrice = 142200.0,
+                previousClosePrice = 142000.0
+            )
+        )
+        assertEquals(
+            com.example.model.PriceTickDirection.DOWN,
+            com.example.widget.WidgetPriceTracker.resolveDisplayDirection(
+                tickDir = com.example.model.PriceTickDirection.UNCHANGED,
+                currentPrice = 141800.0,
+                previousClosePrice = 142100.0
+            )
+        )
+        assertEquals(
+            com.example.model.PriceTickDirection.UP,
+            com.example.widget.WidgetPriceTracker.resolveDisplayDirection(
+                tickDir = com.example.model.PriceTickDirection.UNCHANGED,
+                currentPrice = 142100.0,
+                previousClosePrice = 142100.0
+            )
+        )
+    }
 }
+
 

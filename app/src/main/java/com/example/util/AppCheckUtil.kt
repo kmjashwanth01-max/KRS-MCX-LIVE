@@ -1,5 +1,6 @@
 package com.example.util
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.util.Log
@@ -18,6 +19,7 @@ private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_S
 private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 
 object AppCheckUtil {
+    @SuppressLint("ApplySharedPref")
     fun configureAppCheck(context: Context, intent: Intent?) {
         try {
             // 1. Ensure FirebaseApp is initialized

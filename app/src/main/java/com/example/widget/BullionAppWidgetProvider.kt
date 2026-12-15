@@ -7,14 +7,17 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.view.View
 import android.widget.RemoteViews
 import com.example.MainActivity
 import com.example.R
 import com.example.data.McxRatesRepository
 import com.example.data.VijayBullionApiClient
 import com.example.data.VijayBullionFeed
+import com.example.model.IndicativeInrRates
+import com.example.model.MarketStatusMode
+import com.example.model.PriceTickDirection
 import kotlinx.coroutines.*
-import java.text.SimpleDateFormat
 import java.util.*
 
 class BullionAppWidgetProvider : AppWidgetProvider() {
@@ -24,11 +27,7 @@ class BullionAppWidgetProvider : AppWidgetProvider() {
         const val ACTION_START_TICKER = "com.example.widget.ACTION_START_TICKER"
 
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        private val timeSecondsFormat = SimpleDateFormat("hh:mm:ss a", Locale.ENGLISH).apply {
-            timeZone = TimeZone.getTimeZone("Asia/Kolkata")
-        }
 
-        // Cached latest feed so cold widget updates have instant accurate values
         @Volatile
         private var lastKnownFeed: VijayBullionFeed = VijayBullionFeed()
 
@@ -41,55 +40,92 @@ class BullionAppWidgetProvider : AppWidgetProvider() {
         @Volatile
         private var lastDirections: WidgetTickDirections = WidgetTickDirections()
 
-        private var tickerJob: Job? = null
-
-        fun isMcxMarketOpen(): Boolean {
-            val cal = Calendar.getInstance(TimeZone.getTimeZone("Asia/Kolkata"))
-            return McxRatesRepository.isMcxMarketOpenForCalendar(cal)
-        }
-
-        fun getMarketReopenLabel(serverExplicitlyClosed: Boolean = false): String {
-            val cal = Calendar.getInstance(TimeZone.getTimeZone("Asia/Kolkata"))
-            return McxRatesRepository.getCompactReopenLabel(cal, serverExplicitlyClosed)
-        }
-
         fun startOneSecondWidgetTicker(context: Context) {
-            val appContext = context.applicationContext
-            WidgetLiveTickerService.ensureRunning(appContext)
-            if (tickerJob?.isActive == true) return
+            WidgetLiveTickerService.startSharedWidgetTicker(context.applicationContext)
+        }
 
-            lastKnownFeed = WidgetPriceTracker.loadLastFeed(appContext)
-            hasReceivedRealApiResponse = hasReceivedRealApiResponse || WidgetPriceTracker.hasReceivedRealResponse(appContext)
+        internal suspend fun pollAndRefreshWidgets(appContext: Context, forceManual: Boolean) {
+            WidgetLiveTickerService.pollOnceAndBroadcastWidgets(appContext, forceManual = forceManual)
+        }
 
-            tickerJob = scope.launch {
-                while (isActive) {
-                    val cycleStartMs = System.currentTimeMillis()
-                    if (!WidgetPriceTracker.hasActiveWidgets(appContext)) {
-                        delay(2000L)
-                        continue
-                    }
-                    try {
-                        if (WidgetPriceTracker.shouldBackgroundServicePoll()) {
-                            val persisted = WidgetPriceTracker.loadLastFeed(appContext)
-                            lastKnownFeed = persisted
-                            val rawFeed = withTimeoutOrNull(2500L) {
-                                VijayBullionApiClient.fetchLatestBroadcast()
-                            }
-                            if (rawFeed != null) {
-                                val validated = VijayBullionApiClient.autoCorrectAndValidateFeed(rawFeed, lastKnownFeed)
-                                updateAllWidgets(appContext, validated, markSynced = true)
-                            } else {
-                                updateAllWidgets(appContext, lastKnownFeed, markSynced = hasReceivedRealApiResponse)
-                            }
-                        }
-                    } catch (_: Exception) {
-                        updateAllWidgets(appContext, lastKnownFeed, markSynced = hasReceivedRealApiResponse)
-                    }
-                    val elapsed = System.currentTimeMillis() - cycleStartMs
-                    val sleepMs = (1000L - elapsed).coerceIn(150L, 1000L)
-                    delay(sleepMs) // Strict 1-second continuous live update
+        fun formatBullionRatesForWidget(
+            feed: VijayBullionFeed,
+            marketOpen: Boolean,
+            directions: WidgetTickDirections = WidgetTickDirections(),
+            scheduleNote: String = if (marketOpen) "Closes 12:00 AM" else "Opens 9:00 AM",
+            baselines: MarketOpenBaselines? = null,
+            sessionOpens: SessionOpenPrices? = null,
+            statusMode: MarketStatusMode = if (marketOpen) MarketStatusMode.LIVE_MARKET else MarketStatusMode.MARKET_CLOSED,
+            indicativeRates: IndicativeInrRates? = null,
+            lastValidSyncMs: Long = 0L
+        ): BullionWidgetDisplay {
+            // Daily movement vs Previous Trading Day Close; Open shows current trading session's opening price
+            val prevCloseGold = baselines?.gold999?.takeIf { it > 0.0 } ?: feed.goldBarRate10g
+            val prevCloseSilver = baselines?.silver1kg?.takeIf { it > 0.0 } ?: feed.silverBarRate1kg
+
+            val openGold = sessionOpens?.gold999?.takeIf { it > 0.0 } ?: prevCloseGold
+            val openSilver = sessionOpens?.silver1kg?.takeIf { it > 0.0 } ?: prevCloseSilver
+            val openGoldCent = sessionOpens?.spotGoldCent?.takeIf { it > 0.0 }
+                ?: baselines?.spotGoldCent?.takeIf { it > 0.0 }
+                ?: feed.spotGoldBid
+            val openSilverCent = sessionOpens?.spotSilverCent?.takeIf { it > 0.0 }
+                ?: baselines?.spotSilverCent?.takeIf { it > 0.0 }
+                ?: feed.spotSilverBid
+            val openInr = sessionOpens?.spotInr?.takeIf { it > 0.0 }
+                ?: baselines?.spotInr?.takeIf { it > 0.0 }
+                ?: feed.spotInrBid
+
+            val prevCloseGoldCent = (baselines?.spotGoldCent ?: 0.0).takeIf { it > 0.0 } ?: openGoldCent
+            val prevCloseSilverCent = (baselines?.spotSilverCent ?: 0.0).takeIf { it > 0.0 } ?: openSilverCent
+            val prevCloseInr = (baselines?.spotInr ?: 0.0).takeIf { it > 0.0 } ?: openInr
+
+            val goldChg = WidgetPriceTracker.computePriceChange(feed.goldBarRate10g, prevCloseGold)
+            val silverChg = WidgetPriceTracker.computePriceChange(feed.silverBarRate1kg, prevCloseSilver)
+            val goldCentChg = WidgetPriceTracker.computePriceChange(feed.spotGoldBid, prevCloseGoldCent)
+            val silverCentChg = WidgetPriceTracker.computePriceChange(feed.spotSilverBid, prevCloseSilverCent)
+            val inrChg = WidgetPriceTracker.computePriceChange(feed.spotInrBid, prevCloseInr)
+
+            val openGoldStr = String.format(Locale.US, "%,.0f", openGold)
+            val openSilverStr = String.format(Locale.US, "%,.0f", openSilver)
+            val openGoldCentStr = String.format(Locale.US, "%,.2f", openGoldCent)
+            val openSilverCentStr = String.format(Locale.US, "%,.2f", openSilverCent)
+
+            val compactTime = WidgetPriceTracker.formatCompactIstTime(lastValidSyncMs)
+            val statusStr = when (statusMode) {
+                MarketStatusMode.DATA_DELAYED -> {
+                    if (compactTime.isNotBlank()) "Last valid $compactTime • $scheduleNote"
+                    else "Data Delayed • $scheduleNote"
+                }
+                MarketStatusMode.MARKET_CLOSED -> {
+                    if (compactTime.isNotBlank()) "Last MCX $compactTime • $scheduleNote"
+                    else "MCX Official Close • $scheduleNote"
+                }
+                MarketStatusMode.LIVE_MARKET -> {
+                    if (compactTime.isNotBlank()) "$scheduleNote • Synced $compactTime"
+                    else "$scheduleNote • Live MCX"
                 }
             }
+
+            val inrRate = feed.spotInrBid
+            val footerStr = "USD/INR ₹${String.format(Locale.US, "%.2f", inrRate)} • Open: ₹${String.format(Locale.US, "%.2f", openInr)}"
+
+            return BullionWidgetDisplay(
+                statusText = statusStr,
+                goldSubText = "",
+                silverSubText = "",
+                goldCentSubText = "",
+                silverCentSubText = "",
+                goldChgText = "Open: ₹$openGoldStr",
+                silverChgText = "Open: ₹$openSilverStr",
+                goldCentChgText = "Open: \$$openGoldCentStr",
+                silverCentChgText = "Open: \$$openSilverCentStr",
+                goldMetrics = goldChg,
+                silverMetrics = silverChg,
+                goldCentMetrics = goldCentChg,
+                silverCentMetrics = silverCentChg,
+                inrMetrics = inrChg,
+                footerSpotText = footerStr
+            )
         }
 
         fun updateWidgetViews(
@@ -101,107 +137,136 @@ class BullionAppWidgetProvider : AppWidgetProvider() {
         ) {
             val views = RemoteViews(context.packageName, R.layout.widget_bullion_rates)
 
-            val timeStr = timeSecondsFormat.format(Date())
             val realResponseSeen = hasReceivedRealApiResponse || WidgetPriceTracker.hasReceivedRealResponse(context)
             val serverClosed = realResponseSeen && feed.isServerExplicitlyClosed
+            val lastValidSyncMs = WidgetPriceTracker.getLastValidSyncMs(context)
+            val isLastSyncFailed = WidgetPriceTracker.isLastSyncFailed(context) || !isLastFetchSuccessful
             val marketStatus = McxRatesRepository.getWidgetMarketStatusInfo(
                 cal = McxRatesRepository.getIstCalendar(),
-                serverExplicitlyClosed = serverClosed
+                serverExplicitlyClosed = serverClosed,
+                lastValidSyncMs = lastValidSyncMs,
+                isLastFetchFailed = isLastSyncFailed
             )
             val marketOpen = marketStatus.isOpen
+            val mode = marketStatus.mode
 
-            // Always show the latest / lastly updated prices (never replace prices with "CLOSED")
-            val gold10gStr = "₹${String.format("%,.0f", feed.goldBarRate10g)}"
-            val silver1kgStr = "₹${String.format("%,.0f", feed.silverBarRate1kg)}"
-            val goldCentStr = "$${String.format("%.2f", feed.spotGoldBid)}"
-            val silverCentStr = "$${String.format("%.2f", feed.spotSilverBid)}"
+            val baselines = WidgetPriceTracker.loadSessionBaselines(context)
+            val sessionOpens = WidgetPriceTracker.loadSessionOpenPrices(context)
+            val indicativeRates = WidgetPriceTracker.loadIndicativeRates(context)
 
-            val inrArrow = WidgetPriceTracker.arrowForDirection(directions.spotInr)
-            val spotStr = if (marketOpen) {
-                "USD/INR ₹${String.format("%.2f", feed.spotInrBid)} $inrArrow • Live 1s"
-            } else {
-                "USD/INR ₹${String.format("%.2f", feed.spotInrBid)} • Last Rate"
+            val gold10gStr = "₹${String.format(Locale.US, "%,.0f", feed.goldBarRate10g)}"
+            val silver1kgStr = "₹${String.format(Locale.US, "%,.0f", feed.silverBarRate1kg)}"
+            val goldCentStr = "$${String.format(Locale.US, "%,.2f", feed.spotGoldBid)}"
+            val silverCentStr = "$${String.format(Locale.US, "%,.2f", feed.spotSilverBid)}"
+
+            val badgeBgRes = when (mode) {
+                MarketStatusMode.LIVE_MARKET -> R.drawable.bg_widget_market_open
+                MarketStatusMode.MARKET_CLOSED -> R.drawable.bg_widget_market_closed
+                MarketStatusMode.DATA_DELAYED -> R.drawable.bg_widget_market_delayed
+            }
+            val badgeTextColor = when (mode) {
+                MarketStatusMode.LIVE_MARKET -> Color.parseColor("#00E676")
+                MarketStatusMode.MARKET_CLOSED -> Color.parseColor("#FF5252")
+                MarketStatusMode.DATA_DELAYED -> Color.parseColor("#FF9800")
             }
 
-            // Compact Market Open/Closed pill badge + when it opens or closes again
             views.setTextViewText(R.id.widget_market_badge, "● ${marketStatus.badgeText}")
-            views.setInt(
-                R.id.widget_market_badge,
-                "setBackgroundResource",
-                if (marketOpen) R.drawable.bg_widget_market_open else R.drawable.bg_widget_market_closed
-            )
-            views.setTextColor(
-                R.id.widget_market_badge,
-                if (marketOpen) Color.parseColor("#00E676") else Color.parseColor("#FF5252")
+            views.setInt(R.id.widget_market_badge, "setBackgroundResource", badgeBgRes)
+            views.setTextColor(R.id.widget_market_badge, badgeTextColor)
+
+            val display = formatBullionRatesForWidget(
+                feed = feed,
+                marketOpen = marketOpen,
+                directions = directions,
+                scheduleNote = marketStatus.nextTransitionShort,
+                baselines = baselines,
+                sessionOpens = sessionOpens,
+                statusMode = mode,
+                indicativeRates = indicativeRates,
+                lastValidSyncMs = lastValidSyncMs
             )
 
-            val statusStr = "${marketStatus.nextTransitionShort} • $timeStr"
-            val statusColor = when {
-                !marketOpen -> Color.parseColor("#FF8A80")
-                isLastFetchSuccessful || realResponseSeen -> Color.parseColor("#69F0AE")
-                else -> Color.parseColor("#FFD700")
+            val statusColor = when (mode) {
+                MarketStatusMode.LIVE_MARKET -> Color.parseColor("#69F0AE")
+                MarketStatusMode.MARKET_CLOSED -> Color.parseColor("#FF8A80")
+                MarketStatusMode.DATA_DELAYED -> Color.parseColor("#FFB74D")
             }
+            val goldDisplayDir = WidgetPriceTracker.resolveDisplayDirection(
+                directions.gold999,
+                feed.goldBarRate10g,
+                baselines.gold999,
+                sessionOpens.gold999
+            )
+            val silverDisplayDir = WidgetPriceTracker.resolveDisplayDirection(
+                directions.silver1kg,
+                feed.silverBarRate1kg,
+                baselines.silver1kg,
+                sessionOpens.silver1kg
+            )
+            val spotGoldDisplayDir = WidgetPriceTracker.resolveDisplayDirection(
+                directions.spotGoldCent,
+                feed.spotGoldBid,
+                baselines.spotGoldCent,
+                sessionOpens.spotGoldCent
+            )
+            val spotSilverDisplayDir = WidgetPriceTracker.resolveDisplayDirection(
+                directions.spotSilverCent,
+                feed.spotSilverBid,
+                baselines.spotSilverCent,
+                sessionOpens.spotSilverCent
+            )
 
-            // Gold 999 (10g) - always shows latest price
+            // Card 1: GOLD 999 (10g) — Live Price + Market Open Only
+            views.setTextViewText(R.id.widget_gold_label, "GOLD 999 (10g)")
             views.setTextViewText(R.id.widget_gold_price, gold10gStr)
-            views.setTextColor(R.id.widget_gold_price, WidgetPriceTracker.colorForDirection(directions.gold999))
-            views.setTextViewText(
-                R.id.widget_gold_sub,
-                if (marketOpen) "Physical ${WidgetPriceTracker.arrowForDirection(directions.gold999)}" else "Last Updated"
-            )
             views.setTextColor(
-                R.id.widget_gold_sub,
-                if (marketOpen) WidgetPriceTracker.subColorForDirection(directions.gold999) else Color.parseColor("#B0B8C4")
+                R.id.widget_gold_price,
+                WidgetPriceTracker.colorForDirection(goldDisplayDir)
             )
+            views.setViewVisibility(R.id.widget_gold_move, View.GONE)
+            views.setTextViewText(R.id.widget_gold_chg, display.goldChgText)
+            views.setTextColor(R.id.widget_gold_chg, Color.parseColor("#CBD5E1"))
+            views.setViewVisibility(R.id.widget_gold_sub, View.GONE)
 
-            // Silver 1kg - always shows latest price
+            // Card 2: SILVER 1KG — Live Price + Market Open Only
+            views.setTextViewText(R.id.widget_silver_label, "SILVER 1KG")
             views.setTextViewText(R.id.widget_silver_price, silver1kgStr)
-            views.setTextColor(R.id.widget_silver_price, WidgetPriceTracker.colorForDirection(directions.silver1kg))
-            views.setTextViewText(
-                R.id.widget_silver_sub,
-                if (marketOpen) "Physical ${WidgetPriceTracker.arrowForDirection(directions.silver1kg)}" else "Last Updated"
-            )
             views.setTextColor(
-                R.id.widget_silver_sub,
-                if (marketOpen) WidgetPriceTracker.subColorForDirection(directions.silver1kg) else Color.parseColor("#B0B8C4")
+                R.id.widget_silver_price,
+                WidgetPriceTracker.colorForDirection(silverDisplayDir)
             )
+            views.setViewVisibility(R.id.widget_silver_move, View.GONE)
+            views.setTextViewText(R.id.widget_silver_chg, display.silverChgText)
+            views.setTextColor(R.id.widget_silver_chg, Color.parseColor("#CBD5E1"))
+            views.setViewVisibility(R.id.widget_silver_sub, View.GONE)
 
-            // Gold Cent ($) - always shows latest price
+            // Card 3: GOLD CENT ($) — Live Price + Market Open Only
             views.setTextViewText(R.id.widget_mcx_gold_label, "GOLD CENT ($)")
             views.setTextViewText(R.id.widget_mcx_gold_price, goldCentStr)
-            views.setTextColor(R.id.widget_mcx_gold_price, WidgetPriceTracker.colorForDirection(directions.spotGoldCent))
-            views.setTextViewText(
-                R.id.widget_mcx_gold_sub,
-                if (marketOpen) "Spot Cent/Oz ${WidgetPriceTracker.arrowForDirection(directions.spotGoldCent)}" else "Spot • Last Rate"
-            )
             views.setTextColor(
-                R.id.widget_mcx_gold_sub,
-                if (marketOpen) WidgetPriceTracker.subColorForDirection(directions.spotGoldCent) else Color.parseColor("#B0B8C4")
+                R.id.widget_mcx_gold_price,
+                WidgetPriceTracker.colorForDirection(spotGoldDisplayDir)
             )
+            views.setViewVisibility(R.id.widget_mcx_gold_move, View.GONE)
+            views.setTextViewText(R.id.widget_mcx_gold_chg, display.goldCentChgText)
+            views.setTextColor(R.id.widget_mcx_gold_chg, Color.parseColor("#CBD5E1"))
+            views.setViewVisibility(R.id.widget_mcx_gold_sub, View.GONE)
 
-            // Silver Cent ($) - always shows latest price
+            // Card 4: SILVER CENT ($) — Live Price + Market Open Only
             views.setTextViewText(R.id.widget_mcx_silver_label, "SILVER CENT ($)")
             views.setTextViewText(R.id.widget_mcx_silver_price, silverCentStr)
-            views.setTextColor(R.id.widget_mcx_silver_price, WidgetPriceTracker.colorForDirection(directions.spotSilverCent))
-            views.setTextViewText(
-                R.id.widget_mcx_silver_sub,
-                if (marketOpen) "Spot Cent/Oz ${WidgetPriceTracker.arrowForDirection(directions.spotSilverCent)}" else "Spot • Last Rate"
-            )
             views.setTextColor(
-                R.id.widget_mcx_silver_sub,
-                if (marketOpen) WidgetPriceTracker.subColorForDirection(directions.spotSilverCent) else Color.parseColor("#B0B8C4")
+                R.id.widget_mcx_silver_price,
+                WidgetPriceTracker.colorForDirection(spotSilverDisplayDir)
             )
+            views.setViewVisibility(R.id.widget_mcx_silver_move, View.GONE)
+            views.setTextViewText(R.id.widget_mcx_silver_chg, display.silverCentChgText)
+            views.setTextColor(R.id.widget_mcx_silver_chg, Color.parseColor("#CBD5E1"))
+            views.setViewVisibility(R.id.widget_mcx_silver_sub, View.GONE)
 
-            views.setTextViewText(R.id.widget_spot_summary, spotStr)
-            views.setTextColor(
-                R.id.widget_spot_summary,
-                when {
-                    !marketOpen -> Color.parseColor("#CBD5E1")
-                    directions.spotInr == com.example.model.PriceTickDirection.UNCHANGED -> Color.parseColor("#9E9EA8")
-                    else -> WidgetPriceTracker.subColorForDirection(directions.spotInr)
-                }
-            )
-            views.setTextViewText(R.id.widget_status, statusStr)
+            views.setTextViewText(R.id.widget_spot_summary, display.footerSpotText)
+            views.setTextColor(R.id.widget_spot_summary, Color.parseColor("#CBD5E1"))
+            views.setTextViewText(R.id.widget_status, display.statusText)
             views.setTextColor(R.id.widget_status, statusColor)
 
             // Click entire widget body or any rate card -> Opens full App (MainActivity)
@@ -220,7 +285,7 @@ class BullionAppWidgetProvider : AppWidgetProvider() {
             views.setOnClickPendingIntent(R.id.widget_mcx_gold_box, pendingLaunch)
             views.setOnClickPendingIntent(R.id.widget_mcx_silver_box, pendingLaunch)
 
-            // Click refresh icon -> Immediate live rate sync
+            // Click refresh icon -> Immediate rate sync
             val refreshIntent = Intent(context, BullionAppWidgetProvider::class.java).apply {
                 action = ACTION_REFRESH_RATES
                 putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, intArrayOf(appWidgetId))
@@ -242,28 +307,39 @@ class BullionAppWidgetProvider : AppWidgetProvider() {
             markSynced: Boolean? = null
         ) {
             try {
-                lastKnownFeed = feed
-                if (markSynced == true) {
-                    isLastFetchSuccessful = true
-                    hasReceivedRealApiResponse = true
-                } else if (markSynced == false && !hasReceivedRealApiResponse) {
-                    isLastFetchSuccessful = false
-                }
                 val dirs = WidgetPriceTracker.updateWithFeed(
                     context = context,
                     newFeed = feed,
                     markRealApi = (markSynced == true)
                 )
-                lastDirections = dirs
+                updateAllWidgetsWithDirections(context, feed, dirs, markSynced)
+            } catch (_: Throwable) {}
+        }
+
+        fun updateAllWidgetsWithDirections(
+            context: Context,
+            feed: VijayBullionFeed,
+            directions: WidgetTickDirections,
+            markSynced: Boolean? = null
+        ) {
+            try {
+                lastKnownFeed = feed
+                lastDirections = directions
+                if (markSynced == true) {
+                    isLastFetchSuccessful = true
+                    hasReceivedRealApiResponse = true
+                } else if (markSynced == false) {
+                    isLastFetchSuccessful = false
+                }
                 val appWidgetManager = AppWidgetManager.getInstance(context) ?: return
                 val thisWidget = ComponentName(context, BullionAppWidgetProvider::class.java)
                 val allWidgetIds = appWidgetManager.getAppWidgetIds(thisWidget)
-                if (allWidgetIds != null && allWidgetIds.isNotEmpty()) {
-                    for (id in allWidgetIds) {
-                        try {
-                            updateWidgetViews(context, appWidgetManager, id, feed, dirs)
-                        } catch (_: Throwable) {}
-                    }
+                if (allWidgetIds == null || allWidgetIds.isEmpty()) return
+
+                for (id in allWidgetIds) {
+                    try {
+                        updateWidgetViews(context, appWidgetManager, id, feed, directions)
+                    } catch (_: Throwable) {}
                 }
             } catch (_: Throwable) {}
         }
@@ -271,7 +347,10 @@ class BullionAppWidgetProvider : AppWidgetProvider() {
 
     override fun onEnabled(context: Context) {
         super.onEnabled(context)
-        startOneSecondWidgetTicker(context)
+        runCatching {
+            WidgetPriceTracker.invalidateActiveWidgetsCache()
+            startOneSecondWidgetTicker(context)
+        }
     }
 
     override fun onUpdate(
@@ -279,43 +358,68 @@ class BullionAppWidgetProvider : AppWidgetProvider() {
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray
     ) {
-        lastKnownFeed = WidgetPriceTracker.loadLastFeed(context)
-        val dirs = WidgetPriceTracker.updateWithFeed(context, lastKnownFeed)
-        lastDirections = dirs
-        startOneSecondWidgetTicker(context)
-        for (appWidgetId in appWidgetIds) {
-            updateWidgetViews(context, appWidgetManager, appWidgetId, lastKnownFeed, dirs)
+        runCatching {
+            WidgetPriceTracker.invalidateActiveWidgetsCache()
+            lastKnownFeed = WidgetPriceTracker.loadLastFeed(context)
+            val dirs = WidgetPriceTracker.updateWithFeed(context, lastKnownFeed)
+            lastDirections = dirs
+            startOneSecondWidgetTicker(context)
+            for (appWidgetId in appWidgetIds) {
+                runCatching {
+                    updateWidgetViews(context, appWidgetManager, appWidgetId, lastKnownFeed, dirs)
+                }
+            }
         }
     }
 
     override fun onDisabled(context: Context) {
         super.onDisabled(context)
-        tickerJob?.cancel()
-        tickerJob = null
-        WidgetLiveTickerService.stopIfNoWidgets(context)
+        runCatching {
+            WidgetPriceTracker.invalidateActiveWidgetsCache()
+            WidgetLiveTickerService.stopSharedTickerIfNoWidgets(context)
+        }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
-        startOneSecondWidgetTicker(context)
-        if (intent.action == ACTION_REFRESH_RATES) {
-            scope.launch {
-                try {
-                    val persisted = WidgetPriceTracker.loadLastFeed(context)
-                    lastKnownFeed = persisted
-                    val liveFeed = withTimeoutOrNull(2500L) {
-                        VijayBullionApiClient.fetchLatestBroadcast()
+        runCatching {
+            startOneSecondWidgetTicker(context)
+            if (intent.action == ACTION_REFRESH_RATES) {
+                val appContext = context.applicationContext
+                val pendingResult = goAsync()
+                scope.launch {
+                    try {
+                        withTimeoutOrNull(8_000L) {
+                            WidgetLiveTickerService.pollOnceAndBroadcastWidgets(appContext, forceManual = true)
+                        }
+                    } catch (_: Exception) {
+                        WidgetPriceTracker.recordSyncFailure(appContext)
+                        updateAllWidgets(appContext, lastKnownFeed, markSynced = false)
+                    } finally {
+                        runCatching { pendingResult.finish() }
                     }
-                    if (liveFeed != null) {
-                        val validated = VijayBullionApiClient.autoCorrectAndValidateFeed(liveFeed, lastKnownFeed)
-                        updateAllWidgets(context, validated, markSynced = true)
-                    } else {
-                        updateAllWidgets(context, lastKnownFeed, markSynced = hasReceivedRealApiResponse)
-                    }
-                } catch (_: Exception) {
-                    updateAllWidgets(context, lastKnownFeed, markSynced = hasReceivedRealApiResponse)
                 }
             }
         }
     }
 }
+
+data class BullionWidgetDisplay(
+    val statusText: String,
+    val goldSubText: String,
+    val silverSubText: String,
+    val goldCentSubText: String,
+    val silverCentSubText: String,
+    val goldChgText: String = "Open: ₹0",
+    val silverChgText: String = "Open: ₹0",
+    val goldCentChgText: String = "Open: $0.00",
+    val silverCentChgText: String = "Open: $0.00",
+    val goldMetrics: PriceChangeMetrics = PriceChangeMetrics(),
+    val silverMetrics: PriceChangeMetrics = PriceChangeMetrics(),
+    val goldCentMetrics: PriceChangeMetrics = PriceChangeMetrics(),
+    val silverCentMetrics: PriceChangeMetrics = PriceChangeMetrics(),
+    val inrMetrics: PriceChangeMetrics = PriceChangeMetrics(),
+    val footerSpotText: String = "USD/INR ₹93.90 • Open: ₹93.90"
+)
+
+

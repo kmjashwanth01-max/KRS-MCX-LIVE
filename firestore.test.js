@@ -492,3 +492,349 @@ test("ONLY Admin can publish releases to /updates collection while app users can
   await assertSucceeds(ksAdminDb.collection("update_downloads").doc("kmjashwanth01_v2").delete());
 });
 
+test("Public singleton /live_rates/current allows unauth get and signed-in bounded write, denies list, unauth write, wrong doc ID, and invalid rates", async () => {
+  const pastNow = new Date(Date.now() - 1000);
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const adminDb = testEnv
+    .authenticatedContext(ADMIN_UID, {
+      email: ADMIN_EMAIL,
+      email_verified: true,
+    })
+    .firestore();
+
+  const validSnapshot = {
+    goldBarRate10g: 126650.0,
+    silverBarRate1kg: 153611.0,
+    mcxGoldBid: 121800.0,
+    mcxGoldAsk: 121950.0,
+    mcxGoldLtp: 121778.0,
+    mcxGoldHigh: 123975.0,
+    mcxGoldLow: 121424.0,
+    mcxSilverBid: 148900.0,
+    mcxSilverAsk: 148911.0,
+    mcxSilverLtp: 147813.0,
+    mcxSilverHigh: 153100.0,
+    mcxSilverLow: 146868.0,
+    spotGoldBid: 3537.83,
+    spotGoldAsk: 3539.3,
+    spotSilverBid: 41.22,
+    spotSilverAsk: 41.24,
+    spotInrBid: 92.66,
+    spotInrAsk: 92.71,
+    priceSource: "Vijay Bullion",
+    statusMode: "LIVE_MARKET",
+    serverTime: "14:22:05",
+    isBroadcastOpen: true,
+    isOfflineFeedActive: false,
+    updatedAt: pastNow,
+  };
+
+  // Unauthenticated client cannot write or list, nor get arbitrary ID
+  await assertFails(unauthDb.collection("live_rates").doc("current").set(validSnapshot));
+  await assertFails(unauthDb.collection("live_rates").get());
+  await assertFails(unauthDb.collection("live_rates").doc("other").get());
+
+  // Signed-in client cannot write arbitrary docId or list collection
+  await assertFails(aliceDb.collection("live_rates").doc("other").set(validSnapshot));
+  await assertFails(aliceDb.collection("live_rates").get());
+
+  // Signed-in client CAN publish valid bounded /live_rates/current snapshot (including 35-year higher bullion values)
+  await assertSucceeds(
+    aliceDb.collection("live_rates").doc("current").set({
+      ...validSnapshot,
+      goldBarRate10g: 2500000.0,
+      silverBarRate1kg: 4500000.0,
+    })
+  );
+  await assertSucceeds(aliceDb.collection("live_rates").doc("current").set(validSnapshot));
+
+  // Unauthenticated Safari web client CAN read /live_rates/current
+  await assertSucceeds(unauthDb.collection("live_rates").doc("current").get());
+
+  // Out-of-bounds, future timestamp, or extra unknown keys fail
+  await assertFails(
+    aliceDb.collection("live_rates").doc("current").set({
+      ...validSnapshot,
+      goldBarRate10g: -50,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("live_rates").doc("current").set({
+      ...validSnapshot,
+      goldBarRate10g: 6000000,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("live_rates").doc("current").set({
+      ...validSnapshot,
+      updatedAt: new Date(Date.now() + 60000),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("live_rates").doc("current").set({
+      ...validSnapshot,
+      unexpectedField: "hack",
+    })
+  );
+
+  // Regular user cannot delete, Admin can delete
+  await assertFails(aliceDb.collection("live_rates").doc("current").delete());
+  await assertSucceeds(adminDb.collection("live_rates").doc("current").delete());
+});
+
+test("Deleted user tombstones (/deleted_users) prevent deleted accounts from recreating /user_accounts, /user_files, /app_installations, or /login_events", async () => {
+  const now = new Date();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const adminDb = testEnv
+    .authenticatedContext(ADMIN_UID, {
+      email: ADMIN_EMAIL,
+      email_verified: true,
+    })
+    .firestore();
+
+  const tombstone = {
+    accountId: "alice_revoked",
+    username: "alice_revoked",
+    deletedBy: ADMIN_EMAIL,
+    reason: "Removed permanently by administrator",
+    deletedAt: now,
+  };
+
+  // Non-admin cannot create or list tombstones
+  await assertFails(aliceDb.collection("deleted_users").doc("alice_revoked").set(tombstone));
+  await assertFails(aliceDb.collection("deleted_users").get());
+
+  // Admin writes tombstone
+  await assertSucceeds(adminDb.collection("deleted_users").doc("alice_revoked").set(tombstone));
+  await assertSucceeds(aliceDb.collection("deleted_users").doc("alice_revoked").get());
+  await assertSucceeds(adminDb.collection("deleted_users").get());
+
+  // Non-admin cannot delete or alter tombstone
+  await assertFails(aliceDb.collection("deleted_users").doc("alice_revoked").delete());
+
+  // Once tombstoned, client writes across user collections are blocked
+  await assertFails(
+    aliceDb.collection("user_accounts").doc("alice_revoked").set({
+      userId: "alice_revoked",
+      fileName: "alice_revoked.txt",
+      userTextFile: "User: alice_revoked",
+      username: "alice_revoked",
+      name: "Alice Revoked",
+      email: "alice@example.com",
+      phone: "9999999999",
+      city: "Chennai",
+      role: "Bullion Trader",
+      pin4Digit: "1234",
+      isDarkMode: true,
+      isAppLockEnabled: false,
+      isBiometricEnabled: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("user_files").doc("alice_revoked").set({
+      fileName: "alice_revoked.txt",
+      userInfoText: "alice_revoked",
+      fileContentText: "alice_revoked",
+      username: "alice_revoked",
+      name: "Alice Revoked",
+      pin4Digit: "1234",
+      city: "Chennai",
+      role: "Bullion Trader",
+      email: "alice@example.com",
+      phone: "9999999999",
+      themeMode: "Dark",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("app_installations").doc("alice_revoked").set({
+      username: "alice_revoked",
+      versionCode: 2,
+      versionName: "2.0.0",
+      deviceModel: "Pixel 9",
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("login_events").doc("alice_revoked_evt").set({
+      userId: "alice_revoked",
+      username: "alice_revoked",
+      name: "Alice Revoked",
+      eventType: "USER SIGN-IN ALERT",
+      savedTheme: "Dark",
+      totalAccountsCount: 1,
+      createdAt: now,
+    })
+  );
+
+  // Admin can delete tombstone during cleanup
+  await assertSucceeds(adminDb.collection("deleted_users").doc("alice_revoked").delete());
+});
+
+test("Admin can edit announcements in /announcements while non-admin updates and authorId tampering fail", async () => {
+  const now = new Date();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const adminDb = testEnv
+    .authenticatedContext(ADMIN_UID, {
+      email: ADMIN_EMAIL,
+      email_verified: true,
+    })
+    .firestore();
+
+  const noticeRef = adminDb.collection("announcements").doc("notice_edit_test");
+  await assertSucceeds(
+    noticeRef.set({
+      authorId: ADMIN_UID,
+      title: "Initial Bullion Notice",
+      message: "Desk opens at 09:00 AM IST.",
+      priority: "normal",
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Admin update of editable fields succeeds
+  await assertSucceeds(
+    noticeRef.update({
+      title: "Updated Bullion Notice",
+      message: "Desk hours extended until 11:59 PM IST.",
+      priority: "high",
+      isActive: true,
+      updatedAt: new Date(Date.now() + 1000),
+    })
+  );
+
+  // Regular user cannot update or delete announcement
+  await assertFails(
+    aliceDb.collection("announcements").doc("notice_edit_test").update({
+      title: "Tampered",
+      updatedAt: new Date(Date.now() + 2000),
+    })
+  );
+  await assertFails(aliceDb.collection("announcements").doc("notice_edit_test").delete());
+
+  // Admin cannot mutate authorId
+  await assertFails(
+    noticeRef.update({
+      authorId: ALICE_UID,
+      title: "Invalid Author Change",
+      updatedAt: new Date(Date.now() + 2000),
+    })
+  );
+
+  await assertSucceeds(noticeRef.delete());
+});
+
+test("Client write to user_files/jashwanth and login_events succeeds for active user and is blocked once tombstoned in /deleted_users", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const adminDb = testEnv
+    .authenticatedContext(ADMIN_UID, {
+      email: ADMIN_EMAIL,
+      email_verified: true,
+    })
+    .firestore();
+  const now = new Date();
+
+  await assertSucceeds(
+    unauthDb.collection("user_files").doc("jashwanth").set({
+      fileName: "jashwanth.txt",
+      userInfoText: "FILE: jashwanth.txt | USERNAME: @jashwanth | PIN: 1234",
+      fileContentText: "USERNAME: jashwanth",
+      username: "jashwanth",
+      name: "Jashwanth",
+      pin4Digit: "1234",
+      city: "Coimbatore",
+      role: "Bullion Trader",
+      email: "",
+      phone: "",
+      themeMode: "Dark Titanium Mode",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    unauthDb.collection("login_events").doc("evt_jash_1").set({
+      userId: "jashwanth",
+      username: "jashwanth",
+      name: "Jashwanth",
+      eventType: "USER SIGN-IN ALERT",
+      savedTheme: "Dark Titanium Mode",
+      totalAccountsCount: 1,
+      createdAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    unauthDb.collection("login_events").doc("cFwYlEjM49D3GVGVsmvc").set({
+      userId: "kmjashwanth01",
+      username: "kmjashwanth01",
+      name: "K.M. Jashwanth",
+      eventType: "DATABASE INITIALIZED & USER TEXT FILES SYNCED",
+      savedTheme: "Dark Titanium Mode",
+      totalAccountsCount: 1,
+      createdAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    adminDb.collection("deleted_users").doc("jashwanth").set({
+      accountId: "jashwanth",
+      username: "jashwanth",
+      deletedBy: ADMIN_EMAIL,
+      reason: "Deleted by Admin",
+      deletedAt: now,
+    })
+  );
+
+  await assertFails(
+    unauthDb.collection("user_files").doc("jashwanth").set({
+      fileName: "jashwanth.txt",
+      userInfoText: "FILE: jashwanth.txt | USERNAME: @jashwanth | PIN: 1234",
+      fileContentText: "USERNAME: jashwanth",
+      username: "jashwanth",
+      name: "Jashwanth",
+      pin4Digit: "1234",
+      city: "Coimbatore",
+      role: "Bullion Trader",
+      email: "",
+      phone: "",
+      themeMode: "Dark Titanium Mode",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertFails(
+    unauthDb.collection("login_events").doc("evt_jash_2").set({
+      userId: "jashwanth",
+      username: "jashwanth",
+      name: "Jashwanth",
+      eventType: "USER SIGN-IN ALERT",
+      savedTheme: "Dark Titanium Mode",
+      totalAccountsCount: 1,
+      createdAt: now,
+    })
+  );
+
+  // Authorized Admin handles cannot be tombstoned in /deleted_users
+  await assertFails(
+    adminDb.collection("deleted_users").doc("kmjashwanth01").set({
+      accountId: "kmjashwanth01",
+      username: "kmjashwanth01",
+      deletedBy: ADMIN_EMAIL,
+      reason: "Accidental deletion",
+      deletedAt: now,
+    })
+  );
+});
+
+
+
+
+

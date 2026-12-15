@@ -19,12 +19,14 @@ import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -35,7 +37,7 @@ import com.example.ui.theme.*
 
 /**
  * Two-tier continuous live market status and floating marquee advertisement banner.
- * Synchronized in real time with the Vijay Bullion 1-second data feed and live market open/close detector.
+ * Synchronized in real time with the KRS live 1-second bullion data feed and backup detector.
  */
 @Composable
 fun FloatingAdvertisementBanner(
@@ -51,81 +53,119 @@ fun FloatingAdvertisementBanner(
     spotSilverUsd: Double = 0.0,
     spotInr: Double = 0.0,
     isPhysicalBullionOpen: Boolean = isMarketOpen,
+    marketStatusMode: com.example.model.MarketStatusMode = if (isMarketOpen) com.example.model.MarketStatusMode.LIVE_MARKET else com.example.model.MarketStatusMode.MARKET_CLOSED,
+    indicativeRates: com.example.model.IndicativeInrRates? = null,
+    lastValidSyncMs: Long = 0L,
+    priceSource: String = "KRS Live Feed",
+    liveIstClockProvider: (@Composable () -> String)? = null,
+    hazeState: dev.chrisbanes.haze.HazeState? = com.example.ui.theme.LocalLiquidHazeState.current,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val contactEmail = "krsmcxofficial@gmail.com"
+    val isRavindranBackup = priceSource.contains("Ravindran", ignoreCase = true)
+    val sourceShort = if (isRavindranBackup) "Ravindran Backup" else "KRS Live Feed"
 
-    val infiniteTransition = rememberInfiniteTransition(label = "advertisementPulse")
-    val pulseAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.4f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(600, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "adPulse"
-    )
-
-    val topBarBg = if (isMarketOpen) {
-        Brush.horizontalGradient(
-            listOf(
-                Color(0xFF0F2E1A),
-                Color(0xFF164226),
-                Color(0xFF0F2E1A)
+    val isDark = LocalIsDarkTheme.current
+    val topBarBg = remember(marketStatusMode, isDark) {
+        when (marketStatusMode) {
+            com.example.model.MarketStatusMode.LIVE_MARKET -> Brush.horizontalGradient(
+                if (isDark) listOf(Color(0x52082816), Color(0x660D3B21), Color(0x52082816))
+                else listOf(Color(0x88ECFDF5), Color(0x99D1FAE5), Color(0x88ECFDF5))
             )
-        )
-    } else {
-        Brush.horizontalGradient(
-            listOf(
-                Color(0xFF380B0B),
-                Color(0xFF521111),
-                Color(0xFF380B0B)
+            com.example.model.MarketStatusMode.DATA_DELAYED -> Brush.horizontalGradient(
+                if (isDark) listOf(Color(0x522E1806), Color(0x6644240B), Color(0x522E1806))
+                else listOf(Color(0x88FFFBEB), Color(0x99FEF3C7), Color(0x88FFFBEB))
             )
-        )
+            com.example.model.MarketStatusMode.MARKET_CLOSED -> Brush.horizontalGradient(
+                if (isDark) listOf(Color(0x5232090D), Color(0x664B0E14), Color(0x5232090D))
+                else listOf(Color(0x88FEF2F2), Color(0x99FEE2E2), Color(0x88FEF2F2))
+            )
+        }
     }
 
-    val topBarBorder = if (isMarketOpen) {
-        MarketGreen.copy(alpha = 0.65f)
-    } else {
-        Color(0xFFFF5252).copy(alpha = 0.6f)
+    val accentColor = when (marketStatusMode) {
+        com.example.model.MarketStatusMode.LIVE_MARKET -> MarketGreen
+        com.example.model.MarketStatusMode.DATA_DELAYED -> Color(0xFFFF9800)
+        com.example.model.MarketStatusMode.MARKET_CLOSED -> MarketRed
     }
 
-    val marqueeBg = if (isMarketOpen) {
-        Brush.horizontalGradient(
-            listOf(
-                Color(0xFF2B313B),
-                Color(0xFF373F4D),
-                Color(0xFF2B313B)
+    val pillBgColor = when (marketStatusMode) {
+        com.example.model.MarketStatusMode.LIVE_MARKET -> Color(0xCC0D5426)
+        com.example.model.MarketStatusMode.DATA_DELAYED -> Color(0xCC66330A)
+        com.example.model.MarketStatusMode.MARKET_CLOSED -> Color(0xCC8B1212)
+    }
+
+    val marqueeBg = remember(marketStatusMode, isDark) {
+        when (marketStatusMode) {
+            com.example.model.MarketStatusMode.LIVE_MARKET -> Brush.horizontalGradient(
+                if (isDark) listOf(Color(0x4D072112), Color(0x5E0B311B), Color(0x4D072112))
+                else listOf(Color(0x78DCFCE7), Color(0x8ABBF7D0), Color(0x78DCFCE7))
             )
-        )
-    } else {
-        Brush.horizontalGradient(
-            listOf(
-                Color(0xFF2E1E0F),
-                Color(0xFF3E2914),
-                Color(0xFF2E1E0F)
+            else -> Brush.horizontalGradient(
+                if (isDark) listOf(Color(0x4D26070B), Color(0x5E3B0B11), Color(0x4D26070B))
+                else listOf(Color(0x78FEE2E2), Color(0x8AFECACA), Color(0x78FEE2E2))
             )
-        )
+        }
     }
 
-    val closedNote = marketSessionDetail.ifBlank { "Reopens Today at 09:00 AM IST" }
-    val goldStr = if (goldRate10g > 0) "Gold 999 (10g): ₹${String.format("%,.0f", goldRate10g)}" else "Gold 999 (10g): --"
-    val silverStr = if (silverRate1kg > 0) "Silver 1kg: ₹${String.format("%,.0f", silverRate1kg)}" else "Silver 1kg: --"
-    val mcxGoldStr = if (mcxGoldLtp > 0) "GoldMCX: ₹${String.format("%,.0f", mcxGoldLtp)}" else "GoldMCX: --"
-    val mcxSilverStr = if (mcxSilverLtp > 0) "SilverMCX: ₹${String.format("%,.0f", mcxSilverLtp)}" else "SilverMCX: --"
-    val spotStr = if (spotGoldUsd > 0) "Spot Gold: $${String.format("%.2f", spotGoldUsd)} | Spot Silver: $${String.format("%.2f", spotSilverUsd)} | INR: ₹${String.format("%.2f", spotInr)}" else "Spot Rates: --"
-
-    val singleMarqueeLoop = if (isMarketOpen) {
-        "🟢 MARKET OPEN (LIVE 1s FEED) • $goldStr • $silverStr • $mcxGoldStr • $mcxSilverStr • $spotStr • Direct 1-Second Live Stream • Support: $contactEmail • "
-    } else {
-        "📌 LAST UPDATED RATES • $goldStr • $silverStr • $mcxGoldStr • $mcxSilverStr • $spotStr • $closedNote • Support: $contactEmail • "
+    val marqueeAccentColor = when (marketStatusMode) {
+        com.example.model.MarketStatusMode.LIVE_MARKET -> MarketGreen
+        com.example.model.MarketStatusMode.DATA_DELAYED -> Color(0xFFFFB74D)
+        com.example.model.MarketStatusMode.MARKET_CLOSED -> Color(0xFFFF8A96)
     }
-    val marqueeContent = singleMarqueeLoop + singleMarqueeLoop
+
+    val closedNote = marketSessionDetail.ifBlank { "Reopens at 09:00 AM IST" }
+    val validTimeNote = remember(lastValidSyncMs / 60_000L) {
+        com.example.widget.WidgetPriceTracker.formatCompactIstTime(lastValidSyncMs)
+    }
+    val marqueeContent = remember(
+        marketStatusMode,
+        sourceShort,
+        goldRate10g,
+        silverRate1kg,
+        mcxGoldLtp,
+        mcxSilverLtp,
+        spotGoldUsd,
+        spotSilverUsd,
+        spotInr,
+        closedNote,
+        validTimeNote
+    ) {
+        val goldStr = if (goldRate10g > 0) "Gold 999 (10g): ₹${String.format("%,.0f", goldRate10g)}" else "Gold 999 (10g): --"
+        val silverStr = if (silverRate1kg > 0) "Silver 1kg: ₹${String.format("%,.0f", silverRate1kg)}" else "Silver 1kg: --"
+        val mcxGoldStr = if (mcxGoldLtp > 0) "GoldMCX: ₹${String.format("%,.0f", mcxGoldLtp)}" else "GoldMCX: --"
+        val mcxSilverStr = if (mcxSilverLtp > 0) "SilverMCX: ₹${String.format("%,.0f", mcxSilverLtp)}" else "SilverMCX: --"
+        val spotStr = if (spotGoldUsd > 0) "Spot Gold: $${String.format("%.2f", spotGoldUsd)} | Spot Silver: $${String.format("%.2f", spotSilverUsd)} | USD/INR: ₹${String.format("%.2f", spotInr)}" else "Spot Rates: --"
+        val singleMarqueeLoop = when (marketStatusMode) {
+            com.example.model.MarketStatusMode.LIVE_MARKET ->
+                "$sourceShort 1s • $goldStr • $silverStr • $mcxGoldStr • $mcxSilverStr • $spotStr • Support: $contactEmail   •   "
+            com.example.model.MarketStatusMode.DATA_DELAYED ->
+                "Last Valid ${validTimeNote.ifBlank { "pending" }} • $goldStr • $silverStr • $spotStr • Support: $contactEmail   •   "
+            com.example.model.MarketStatusMode.MARKET_CLOSED ->
+                "Market Closed (Last MCX Session) • $goldStr • $silverStr • $mcxGoldStr • $mcxSilverStr • $spotStr • $closedNote • Support: $contactEmail   •   "
+        }
+        singleMarqueeLoop + singleMarqueeLoop
+    }
+    val sessionDetailLineText = when {
+        marketStatusMode == com.example.model.MarketStatusMode.DATA_DELAYED && validTimeNote.isNotBlank() ->
+            "Last valid $validTimeNote • ${marketSessionDetail.ifBlank { marketStatusText }}"
+        marketSessionDetail.isNotBlank() -> marketSessionDetail
+        else -> marketStatusText
+    }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .padding(horizontal = 8.dp)
+            .liquidGlassSurface(
+                shape = RoundedCornerShape(16.dp),
+                isDarkMode = isDark,
+                accentTint = accentColor,
+                elevated = true,
+                borderWidth = 0.85.dp,
+                hazeState = hazeState
+            )
             .clickable {
                 try {
                     val intent = Intent(Intent.ACTION_SENDTO).apply {
@@ -141,140 +181,174 @@ fun FloatingAdvertisementBanner(
             }
             .testTag("floating_advertisement_ticker")
     ) {
-        // =================================================================
-        // TIER 1: LIVE MARKET OPEN / CLOSED STATUS RIBBON (ON TOP OF AD LINES)
-        // =================================================================
-        Row(
+        // Row 1: Status Pill (Left) + Active 1s Source Badge (Right)
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(topBarBg)
-                .border(width = 1.dp, color = topBarBorder)
-                .padding(horizontal = 10.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
-            // Left: Glowing Market Status Pill
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(if (isMarketOpen) Color(0xFF0D5426) else Color(0xFF8B1212))
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (isMarketOpen) MarketGreen.copy(alpha = pulseAlpha)
-                            else Color(0xFFFF5252).copy(alpha = pulseAlpha)
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val stackHeader = maxWidth < 260.dp
+                val statusPill: @Composable () -> Unit = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(pillBgColor)
+                            .border(0.7.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(accentColor)
                         )
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = if (isMarketOpen) "MARKET OPEN" else "MARKET CLOSED",
-                    color = Color.White,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = 0.5.sp
-                )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = marketStatusMode.label,
+                            color = Color.White,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 0.3.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+                val sourceBadgePill: @Composable () -> Unit = {
+                    val currentClock = if (marketStatusMode == com.example.model.MarketStatusMode.MARKET_CLOSED) {
+                        liveIstClockProvider?.invoke() ?: liveIstClock
+                    } else {
+                        ""
+                    }
+                    val rightSourceBadgeText = when (marketStatusMode) {
+                        com.example.model.MarketStatusMode.LIVE_MARKET -> "1s $sourceShort"
+                        com.example.model.MarketStatusMode.DATA_DELAYED ->
+                            if (validTimeNote.isNotBlank()) "Sync $validTimeNote" else sourceShort
+                        com.example.model.MarketStatusMode.MARKET_CLOSED ->
+                            currentClock.ifBlank { sourceShort }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.Black.copy(alpha = 0.28f))
+                            .border(0.6.dp, accentColor.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Schedule,
+                            contentDescription = "Live Feed Source",
+                            tint = accentColor,
+                            modifier = Modifier.size(11.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = rightSourceBadgeText,
+                            color = Color.White.copy(alpha = 0.94f),
+                            style = TabularNumeralStyle,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+                if (stackHeader) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        statusPill()
+                        sourceBadgePill()
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        statusPill()
+                        sourceBadgePill()
+                    }
+                }
             }
 
-            // Center: Live Feed Session & Rate Summary
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+            // Row 2: Dedicated full-width wrapping line so closing countdown & session status never truncate
+            Text(
+                text = sessionDetailLineText,
+                color = when (marketStatusMode) {
+                    com.example.model.MarketStatusMode.LIVE_MARKET -> Color(0xFF69F0AE)
+                    else -> accentColor.copy(alpha = 0.96f)
+                },
+                fontSize = 10.5.sp,
+                lineHeight = 13.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
                 modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 8.dp)
-            ) {
-                Text(
-                    text = if (marketSessionDetail.isNotBlank()) marketSessionDetail else "Live 1s Stream",
-                    color = if (isMarketOpen) BullionYellow else Color(0xFFFFC5C5),
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            // Right: 1-Second Live Clock & Parity Indicator
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Default.Schedule,
-                    contentDescription = "IST Time",
-                    tint = if (isMarketOpen) MarketGreen else Color(0xFFFF8A80),
-                    modifier = Modifier.size(13.dp)
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = if (liveIstClock.isNotBlank()) liveIstClock else "Live IST",
-                    color = Color.White,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
+                    .fillMaxWidth()
+                    .testTag("banner_session_detail_text")
+            )
         }
 
-        // =================================================================
-        // TIER 2: CONTINUOUS RUNNING MARQUEE ADVERTISEMENT LINE
-        // =================================================================
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(marqueeBg)
-                .border(width = 0.5.dp, color = BullionYellow.copy(alpha = 0.55f))
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .border(width = 0.6.dp, color = accentColor.copy(alpha = 0.38f))
+                .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Live 1s / Closed Badge
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(
-                        if (isMarketOpen) MarketGreen.copy(alpha = 0.2f)
-                        else Color(0xFF8B1212)
-                    )
-                    .border(
-                        0.8.dp,
-                        if (isMarketOpen) MarketGreen else Color(0xFFFF5252),
-                        RoundedCornerShape(4.dp)
-                    )
-                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(accentColor.copy(alpha = 0.18f))
+                    .border(0.8.dp, accentColor, RoundedCornerShape(5.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
             ) {
                 Text(
-                    text = if (isMarketOpen) "LIVE 1s" else "CLOSED",
-                    color = if (isMarketOpen) MarketGreen else Color(0xFFFFC5C5),
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Bold
+                    text = when (marketStatusMode) {
+                        com.example.model.MarketStatusMode.LIVE_MARKET -> "LIVE"
+                        com.example.model.MarketStatusMode.DATA_DELAYED -> "DELAYED"
+                        com.example.model.MarketStatusMode.MARKET_CLOSED -> "CLOSED"
+                    },
+                    color = accentColor,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.ExtraBold
                 )
             }
 
-            Spacer(modifier = Modifier.width(8.dp))
-
-            // Running Marquee line
-            Text(
-                text = marqueeContent,
-                color = BullionYellow,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
+            // Clipped viewport keeps scrolling marquee glyphs from ever colliding with side badge/icon
+            Box(
                 modifier = Modifier
                     .weight(1f)
-                    .basicMarquee(
-                        iterations = Int.MAX_VALUE,
-                        velocity = 45.dp,
-                        repeatDelayMillis = 0,
-                        initialDelayMillis = 0
-                    )
-            )
-
-            Spacer(modifier = Modifier.width(6.dp))
+                    .padding(horizontal = 6.dp)
+                    .clipToBounds(),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Text(
+                    text = marqueeContent,
+                    color = marqueeAccentColor,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Clip,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .basicMarquee(
+                            iterations = Int.MAX_VALUE,
+                            velocity = 42.dp,
+                            repeatDelayMillis = 0,
+                            initialDelayMillis = 450
+                        )
+                )
+            }
 
             Icon(
                 imageVector = Icons.Default.Email,
                 contentDescription = "Contact krsmcxofficial@gmail.com",
-                tint = BullionYellow,
+                tint = marqueeAccentColor,
                 modifier = Modifier.size(14.dp)
             )
         }

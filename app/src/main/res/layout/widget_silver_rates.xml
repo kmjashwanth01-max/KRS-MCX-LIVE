@@ -5,7 +5,7 @@
     android:layout_height="match_parent"
     android:background="@drawable/bg_widget_titanium"
     android:orientation="vertical"
-    android:padding="10dp">
+    android:padding="8dp">
 
     <!-- Top Header Bar -->
     <LinearLayout
@@ -25,7 +25,7 @@
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
+            android:layout_marginStart="6dp"
             android:layout_marginEnd="4dp"
             android:layout_weight="1"
             android:orientation="vertical">
@@ -41,24 +41,26 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:ellipsize="end"
+                    android:includeFontPadding="false"
                     android:maxLines="1"
                     android:text="K.R.S. Silver Live"
                     android:textColor="#E2E8F0"
-                    android:textSize="11.5sp"
+                    android:textSize="13.5sp"
                     android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/silver_widget_market_badge"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="5dp"
+                    android:layout_marginStart="6dp"
                     android:background="@drawable/bg_widget_market_open"
+                    android:includeFontPadding="false"
                     android:maxLines="1"
-                    android:paddingHorizontal="5dp"
-                    android:paddingVertical="1dp"
-                    android:text="● OPEN"
+                    android:paddingHorizontal="7dp"
+                    android:paddingVertical="2dp"
+                    android:text="● LIVE MARKET"
                     android:textColor="#00E676"
-                    android:textSize="7.5sp"
+                    android:textSize="10.5sp"
                     android:textStyle="bold" />
             </LinearLayout>
 
@@ -66,21 +68,24 @@
                 android:id="@+id/silver_widget_status"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="1dp"
                 android:ellipsize="end"
+                android:includeFontPadding="false"
                 android:maxLines="1"
-                android:text="Closes 12:00 AM • Live 1s"
+                android:text="Closes 12:00 AM • Live MCX"
                 android:textColor="#69F0AE"
-                android:textSize="8.5sp" />
+                android:textSize="10sp"
+                android:textStyle="bold" />
         </LinearLayout>
 
         <!-- Tap to Refresh Button -->
         <ImageView
             android:id="@+id/silver_widget_btn_refresh"
-            android:layout_width="28dp"
-            android:layout_height="28dp"
+            android:layout_width="26dp"
+            android:layout_height="26dp"
             android:background="@drawable/bg_widget_refresh_btn"
             android:contentDescription="Refresh Silver Rates"
-            android:padding="5dp"
+            android:padding="4dp"
             android:src="@drawable/ic_widget_refresh" />
     </LinearLayout>
 
@@ -88,8 +93,8 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginTop="5dp"
-        android:layout_marginBottom="4dp"
+        android:layout_marginTop="3dp"
+        android:layout_marginBottom="3dp"
         android:layout_weight="1"
         android:baselineAligned="false"
         android:orientation="horizontal">
@@ -104,15 +109,17 @@
             android:background="@drawable/bg_widget_rate_card"
             android:gravity="center"
             android:orientation="vertical"
-            android:padding="4dp">
+            android:padding="2dp">
 
             <TextView
                 android:id="@+id/silver_widget_mcx_label"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:includeFontPadding="false"
+                android:maxLines="1"
                 android:text="SILVER MCX (1kg)"
-                android:textColor="#93C5FD"
-                android:textSize="9sp"
+                android:textColor="#DCE4F0"
+                android:textSize="10.5sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -120,19 +127,50 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="1dp"
+                android:includeFontPadding="false"
+                android:maxLines="1"
                 android:text="₹1,85,139"
                 android:textColor="#FFFFFF"
-                android:textSize="15.5sp"
+                android:textSize="16.5sp"
                 android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/silver_widget_mcx_move"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/silver_widget_mcx_chg"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:text="Open: ₹1,85,139"
+                android:textColor="#CBD5E1"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/silver_widget_mcx_open_close"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:visibility="gone" />
 
             <TextView
                 android:id="@+id/silver_widget_mcx_sub"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="1dp"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
+                android:maxLines="1"
                 android:text="B:₹185,085 • A:₹185,139"
                 android:textColor="#94A3B8"
-                android:textSize="8sp" />
+                android:textSize="9sp"
+                android:textStyle="bold" />
         </LinearLayout>
 
         <!-- Box 2: 1 KG SILVER (Physical) -->
@@ -145,15 +183,17 @@
             android:background="@drawable/bg_widget_rate_card"
             android:gravity="center"
             android:orientation="vertical"
-            android:padding="4dp">
+            android:padding="2dp">
 
             <TextView
                 android:id="@+id/silver_widget_physical_label"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:includeFontPadding="false"
+                android:maxLines="1"
                 android:text="SILVER 1KG"
-                android:textColor="#E2E8F0"
-                android:textSize="9sp"
+                android:textColor="#DCE4F0"
+                android:textSize="10.5sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -161,19 +201,50 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="1dp"
+                android:includeFontPadding="false"
+                android:maxLines="1"
                 android:text="₹1,89,440"
                 android:textColor="#FFFFFF"
-                android:textSize="15.5sp"
+                android:textSize="16.5sp"
                 android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/silver_widget_physical_move"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/silver_widget_physical_chg"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:text="Open: ₹1,89,440"
+                android:textColor="#CBD5E1"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/silver_widget_physical_open"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:visibility="gone" />
 
             <TextView
                 android:id="@+id/silver_widget_physical_sub"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="1dp"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
+                android:maxLines="1"
                 android:text="Physical Bar"
                 android:textColor="#81C784"
-                android:textSize="8sp" />
+                android:textSize="9sp"
+                android:textStyle="bold" />
         </LinearLayout>
     </LinearLayout>
 
@@ -182,14 +253,14 @@
         android:id="@+id/silver_widget_cent_box"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginBottom="4dp"
-        android:layout_weight="0.82"
+        android:layout_marginBottom="3dp"
+        android:layout_weight="0.78"
         android:background="@drawable/bg_widget_rate_card"
         android:gravity="center_vertical"
-        android:minHeight="44dp"
+        android:minHeight="40dp"
         android:orientation="horizontal"
-        android:paddingHorizontal="12dp"
-        android:paddingVertical="6dp">
+        android:paddingHorizontal="8dp"
+        android:paddingVertical="3dp">
 
         <LinearLayout
             android:layout_width="0dp"
@@ -201,9 +272,11 @@
                 android:id="@+id/silver_widget_cent_label"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:includeFontPadding="false"
+                android:maxLines="1"
                 android:text="SILVER CENT ($)"
-                android:textColor="#E2E8F0"
-                android:textSize="10.5sp"
+                android:textColor="#DCE4F0"
+                android:textSize="12sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -211,22 +284,57 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="1dp"
-                android:text="Spot Cent/Oz • 1s Live"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:text="Spot Cent/Oz • Live"
                 android:textColor="#81C784"
+                android:textSize="9.5sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/silver_widget_cent_open_close"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="1dp"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:text="Open: $52.01"
+                android:textColor="#CBD5E1"
                 android:textSize="9.5sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
-        <TextView
-            android:id="@+id/silver_widget_cent_price"
+        <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:gravity="end|center_vertical"
-            android:singleLine="true"
-            android:text="$52.01"
-            android:textColor="#FFFFFF"
-            android:textSize="21sp"
-            android:textStyle="bold" />
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/silver_widget_cent_price"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="end|center_vertical"
+                android:includeFontPadding="false"
+                android:singleLine="true"
+                android:text="$52.01"
+                android:textColor="#FFFFFF"
+                android:textSize="20sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/silver_widget_cent_move"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/silver_widget_cent_chg"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:visibility="gone" />
+        </LinearLayout>
     </LinearLayout>
 
     <!-- Footer Strip -->
@@ -242,18 +350,21 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:ellipsize="end"
+            android:includeFontPadding="false"
             android:maxLines="1"
             android:text="Silver MCX + 1kg + Cent ($) • 1s Live"
-            android:textColor="#94A3B8"
-            android:textSize="8sp" />
+            android:textColor="#CBD5E1"
+            android:textSize="10.5sp"
+            android:textStyle="bold" />
 
         <TextView
             android:id="@+id/silver_widget_creator"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="By K.M. Jashwanth"
-            android:textColor="#CCFFD700"
-            android:textSize="8sp"
+            android:includeFontPadding="false"
+            android:text="By Jashwanth"
+            android:textColor="#D9E8C15A"
+            android:textSize="10.5sp"
             android:textStyle="bold" />
     </LinearLayout>
 

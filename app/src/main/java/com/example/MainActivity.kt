@@ -8,57 +8,77 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import android.widget.Toast
 import com.example.model.*
 import com.example.ui.components.*
 import com.example.ui.theme.*
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
+import com.example.util.AndroidOemCompatibility
 import com.example.util.AppCheckUtil
 import com.example.util.BiometricAuthManager
 import com.example.util.NotificationHelper
 import com.example.viewmodel.McxViewModel
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
 class MainActivity : androidx.appcompat.app.AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        AndroidOemCompatibility.applyUniversalEdgeToEdge(this, isDarkMode = true)
 
         // STEP 1: Configure App Check with launch intent before any UI, ViewModels, or Firebase operations
-        try {
-            com.example.util.configureAppCheck(this, intent)
-        } catch (t: Throwable) {
-            android.util.Log.w("MainActivity", "AppCheck init skipped: ${t.message}")
-        }
+        com.example.util.configureAppCheck(this, intent)
 
         // Global crash guard to log and prevent uncaught process termination
         try {
@@ -102,8 +122,15 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
                 factory = McxViewModel.provideFactory(application)
             )
             val isDarkMode by viewModel.isDarkMode.collectAsState()
-            KrsBullionTheme(darkTheme = isDarkMode) {
-                MainAppScreen(
+            val supportsHardwareBlur = remember(context) {
+                AndroidOemCompatibility.isHardwareBlurSupported(context)
+            }
+            SideEffect {
+                AndroidOemCompatibility.applyUniversalEdgeToEdge(this@MainActivity, isDarkMode)
+            }
+            CompositionLocalProvider(LocalLiquidBlurSupported provides supportsHardwareBlur) {
+                KrsBullionTheme(darkTheme = isDarkMode) {
+                    MainAppScreen(
                     viewModel = viewModel,
                     onRequestLocationPermission = {
                         try {
@@ -121,8 +148,10 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
                     },
                     onRequestStartupPermissions = {
                         try {
-                            com.example.util.LocationServiceManager.refreshLocation(context)
                             val hasLocationPerm = com.example.util.LocationServiceManager.hasLocationPermission(context)
+                            if (hasLocationPerm) {
+                                com.example.util.LocationServiceManager.refreshLocation(context)
+                            }
                             if (!hasLocationPerm) {
                                 locationPermissionLauncher.launch(
                                     arrayOf(
@@ -141,6 +170,7 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
                         } catch (_: Throwable) {}
                     }
                 )
+                }
             }
         }
     }
@@ -148,16 +178,33 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         try {
-            com.example.widget.BullionAppWidgetProvider.startOneSecondWidgetTicker(this)
-            com.example.widget.SilverAppWidgetProvider.startOneSecondWidgetTicker(this)
-            com.example.util.AppDiagnosticsManager.checkAndTriggerAutomaticDailySummary(this)
-            androidx.lifecycle.ViewModelProvider(
+            val vm = androidx.lifecycle.ViewModelProvider(
                 this,
                 McxViewModel.provideFactory(application)
-            )[McxViewModel::class.java].onAppForegrounded()
+            )[McxViewModel::class.java]
+            vm.onAppForegrounded()
+            vm.recordAppOpen()
+            val appCtx = applicationContext
+            lifecycleScope.launch(Dispatchers.IO) {
+                try {
+                    com.example.widget.WidgetLiveTickerService.startSharedWidgetTicker(
+                        appCtx,
+                        fromForeground = false
+                    )
+                    com.example.util.AppDiagnosticsManager.checkAndTriggerAutomaticDailySummary(appCtx)
+                } catch (t: Throwable) {
+                    android.util.Log.e("MainActivity", "Background resume sync failed", t)
+                }
+            }
         } catch (t: Throwable) {
             android.util.Log.e("MainActivity", "onResume failed", t)
         }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        com.example.util.configureAppCheck(this, intent)
     }
 }
 
@@ -170,56 +217,40 @@ fun MainAppScreen(
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val activity = context as? androidx.fragment.app.FragmentActivity
-    val locationState by com.example.util.LocationServiceManager.locationState.collectAsState()
 
     val isDarkMode by viewModel.isDarkMode.collectAsState()
-    var selectedTab by remember { mutableStateOf(0) }
+    var selectedTab by remember { mutableIntStateOf(0) }
     var showAlertModal by remember { mutableStateOf(false) }
     var chartRange by remember { mutableStateOf("1s LIVE") }
     var showSettingsModal by remember { mutableStateOf(false) }
     var showCreateAccountFromLock by remember { mutableStateOf(false) }
-
-    val priceAlerts by viewModel.priceAlerts.collectAsState()
+    var showCreateAccountFromTools by remember { mutableStateOf(false) }
+    var toolsSubTab by remember { mutableIntStateOf(0) }
+    var marketDepthContractId by remember { mutableStateOf<String?>(null) }
 
     val currentUser by com.example.util.UserAccountManager.currentUser.collectAsState()
-    val isAppLocked by com.example.util.UserAccountManager.isAppLocked.collectAsState()
-
-    val contracts by viewModel.contracts.collectAsState()
-    val activeFeed by viewModel.activeVijayFeed.collectAsState()
-    val selectedContract by viewModel.selectedContract.collectAsState()
-    val selectedContractId by viewModel.selectedContractId.collectAsState()
-    val historyMap by viewModel.historyMap.collectAsState()
-    val orderBook by viewModel.orderBook.collectAsState()
-    val cityRates by viewModel.cityRates.collectAsState()
-    val isMarketOpen by viewModel.isMarketOpen.collectAsState()
-    val isPhysicalBullionOpen by viewModel.isPhysicalBullionOpen.collectAsState()
-    val marketStatusText by viewModel.marketStatusText.collectAsState()
-    val liveIstClock by viewModel.liveIstClock.collectAsState()
-    val marketSessionDetail by viewModel.marketSessionDetail.collectAsState()
 
     val appUpdateConfig by viewModel.appUpdateConfig.collectAsState()
     val updatesHistory by viewModel.updatesHistory.collectAsState()
-    val appInstallations by viewModel.appInstallations.collectAsState()
-    val updateDownloads by viewModel.updateDownloads.collectAsState()
     val downloadedUpdateKey by viewModel.downloadedUpdateKey.collectAsState()
     val completedUpdateVersionCode by viewModel.completedUpdateVersionCode.collectAsState()
     val completedUpdateVersionName by viewModel.completedUpdateVersionName.collectAsState()
+    val completedReleaseKeys by viewModel.completedReleaseKeys.collectAsState()
     val isCheckingForUpdate by viewModel.isCheckingForUpdate.collectAsState()
     val updateCheckMessage by viewModel.updateCheckMessage.collectAsState()
     val isPublishingUpdate by viewModel.isPublishingUpdate.collectAsState()
     val updatePublishMessage by viewModel.updatePublishMessage.collectAsState()
     val updateDismissedForSession by viewModel.updateDismissedForSession.collectAsState()
     val showUpdateDialogExplicitly by viewModel.showUpdateDialogExplicitly.collectAsState()
+    val isPreviewingUpdateDialog by viewModel.isPreviewingUpdateDialog.collectAsState()
+    val showAdminV4PublishPrompt by viewModel.showAdminV4PublishPrompt.collectAsState()
+    val adminV4PublishError by viewModel.adminV4PublishError.collectAsState()
 
-    val aiAnalysisText by viewModel.aiAnalysisText.collectAsState()
-    val isGeneratingAi by viewModel.isGeneratingAi.collectAsState()
-    val aiErrorMessage by viewModel.aiErrorMessage.collectAsState()
-    val livePrediction by viewModel.livePrediction.collectAsState()
-    val chatMessages by viewModel.chatMessages.collectAsState()
-    val liveVoiceState by viewModel.liveVoiceState.collectAsState()
     val announcements by viewModel.announcements.collectAsState()
+    val launchPopupAnnouncements by viewModel.launchPopupAnnouncements.collectAsState()
     val isRefreshingAnnouncements by viewModel.isRefreshingAnnouncements.collectAsState()
     val isDeletingAnnouncement by viewModel.isDeletingAnnouncement.collectAsState()
+    val isMutatingAnnouncement by viewModel.isMutatingAnnouncement.collectAsState()
     val announcementActionMessage by viewModel.announcementActionMessage.collectAsState()
     val showAnnouncementLaunchDialog by viewModel.showAnnouncementLaunchDialog.collectAsState()
 
@@ -250,8 +281,86 @@ fun MainAppScreen(
         }
     }
 
+    val tabRefreshTimestamps = remember { LongArray(3) }
+    var lastVerifiedAdminForTabLoad by remember { mutableStateOf(false) }
+    LaunchedEffect(selectedTab, toolsSubTab, isAdminAccount, isVerifiedCloudAdmin) {
+        val now = System.currentTimeMillis()
+        when (selectedTab) {
+            1 -> {
+                if (announcements.isEmpty() || (now - tabRefreshTimestamps[0]) >= 20_000L) {
+                    tabRefreshTimestamps[0] = now
+                    viewModel.refreshAnnouncements()
+                }
+            }
+            4 -> {
+                if ((now - tabRefreshTimestamps[1]) >= 20_000L) {
+                    tabRefreshTimestamps[1] = now
+                    com.example.util.UserAccountManager.syncAllAccountsToCloudNow(force = false)
+                }
+                if (toolsSubTab == 0 && (isAdminAccount || isVerifiedCloudAdmin)) {
+                    val adminJustVerified = isVerifiedCloudAdmin && !lastVerifiedAdminForTabLoad
+                    if (adminJustVerified || (now - tabRefreshTimestamps[2]) >= 20_000L) {
+                        lastVerifiedAdminForTabLoad = isVerifiedCloudAdmin
+                        tabRefreshTimestamps[2] = now
+                        viewModel.loadCloudUserAccountsForAdmin()
+                        viewModel.loadAppInstallationsForAdmin()
+                        viewModel.loadUpdateDownloadsForAdmin()
+                        viewModel.loadLoginEventsForAdmin()
+                    }
+                }
+            }
+        }
+    }
+
+    var attemptedAutoSignInForUser by remember { mutableStateOf("") }
+    LaunchedEffect(isAdminAccount, isVerifiedCloudAdmin, firebaseAuthEmail, currentUser?.username) {
+        val activeUser = currentUser ?: return@LaunchedEffect
+        val needsCloudLink = firebaseAuthEmail.isBlank() || (isAdminAccount && !isVerifiedCloudAdmin)
+        val shouldAttempt = needsCloudLink &&
+            !com.example.util.UserAccountManager.isExplicitlyLoggedOut() &&
+            (isAdminAccount || attemptedAutoSignInForUser != activeUser.username)
+        if (shouldAttempt) {
+            attemptedAutoSignInForUser = activeUser.username
+            try {
+                val cm = androidx.credentials.CredentialManager.create(context)
+                com.example.util.GoogleAuthManager.attemptAutoSignIn(
+                    context = context,
+                    credentialManager = cm,
+                    onAuthSuccess = { user ->
+                        this@LaunchedEffect.launch {
+                            val signedEmail = user.email.orEmpty()
+                            val handle = signedEmail.substringBefore("@").ifBlank { user.uid }
+                            if (com.example.util.UserAccountManager.checkAccountDeletedInCloud(context, handle, signedEmail)) {
+                                runCatching { com.google.firebase.Firebase.auth.signOut() }
+                                firebaseAuthEmail = ""
+                                return@launch
+                            }
+                            firebaseAuthEmail = signedEmail
+                            com.example.util.UserAccountManager.onGoogleSignIn(
+                                uid = user.uid,
+                                email = user.email,
+                                displayName = user.displayName
+                            )
+                            if (com.example.data.repository.AdminCloudDatabaseRepository.isAuthorizedAdminEmail(signedEmail)) {
+                                viewModel.onAdminAuthVerified()
+                            } else {
+                                viewModel.onAppForegrounded()
+                            }
+                        }
+                    },
+                    onUnauthenticated = {},
+                    scope = this
+                )
+            } catch (_: Throwable) {
+                // Credential Manager silent sign-in unavailable (e.g., Robolectric or no saved credential)
+            }
+        }
+    }
+
     var showBannerDeleteConfirm by remember { mutableStateOf(false) }
     var showMainAdminVerifyDialog by remember { mutableStateOf(false) }
+    var pendingDeleteUserForTools by remember { mutableStateOf<String?>(null) }
+    var confirmedToolsDeleteUser by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(announcementActionMessage) {
         val msg = announcementActionMessage
@@ -263,28 +372,30 @@ fun MainAppScreen(
 
     LaunchedEffect(updatePublishMessage) {
         val msg = updatePublishMessage
-        if (!msg.isNullOrBlank() && !showSettingsModal) {
+        if (!msg.isNullOrBlank()) {
             Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
         }
     }
 
-    val gold999 = contracts.firstOrNull { it.id == "gold_999" }
-    val silver1kg = contracts.firstOrNull { it.id == "silver_1kg" }
-    val mcxGold = contracts.firstOrNull { it.id == "mcx_gold" }
-    val mcxSilver = contracts.firstOrNull { it.id == "mcx_silver" }
-
-    // Bottom Spot Contracts from 1-second live contracts list with real tick directions
-    val spotGold = contracts.firstOrNull { it.id == "spot_gold" }
-    val spotSilver = contracts.firstOrNull { it.id == "spot_silver" }
-    val spotInr = contracts.firstOrNull { it.id == "spot_inr" }
     val requiresOnboarding by com.example.util.UserAccountManager.requiresOnboarding.collectAsState()
 
     val remoteUpdate = appUpdateConfig
-    val shouldShowUpdateModal = remoteUpdate != null &&
-        isRemoteUpdateAvailable(remoteUpdate, currentUser?.username, downloadedUpdateKey, completedUpdateVersionCode) &&
-        (remoteUpdate.isForceUpdate || showUpdateDialogExplicitly || !updateDismissedForSession)
+    val isUpdateAvailable = isRemoteUpdateAvailable(
+        config = remoteUpdate,
+        currentUsername = currentUser?.username,
+        downloadedReleaseKey = downloadedUpdateKey,
+        completedVersionCode = completedUpdateVersionCode,
+        completedReleaseKeys = completedReleaseKeys,
+        completedVersionName = completedUpdateVersionName
+    )
+    val shouldShowUpdateModal = remoteUpdate != null && (
+        (isPreviewingUpdateDialog && showUpdateDialogExplicitly) ||
+            (remoteUpdate.isUpdateEnabled && isUpdateAvailable &&
+                (showUpdateDialogExplicitly || remoteUpdate.isForceUpdate || !updateDismissedForSession))
+        )
 
     // 1. If newly downloaded or no personal account registered, open Sign In / Create Account page FIRST!
+    // Never show an update popup before sign-in completes so Cloud Firestore completion state is verified first.
     if (requiresOnboarding || currentUser == null) {
         Box(modifier = Modifier.fillMaxSize()) {
             AccountAuthScreen(
@@ -292,19 +403,19 @@ fun MainAppScreen(
                     // Successfully authenticated
                 }
             )
-            if (shouldShowUpdateModal && remoteUpdate != null) {
-                AppUpdateDialog(
-                    config = remoteUpdate,
-                    onDismiss = { viewModel.dismissUpdateDialog() },
-                    isAdmin = isVerifiedCloudAdmin,
-                    isDeletingUpdate = isPublishingUpdate,
-                    onAdminDeleteUpdate = if (isVerifiedCloudAdmin) {
-                        { viewModel.deleteAllReleasedUpdatesAsAdmin() }
-                    } else null,
-                    onUpdateDownloaded = { cfg, method ->
-                        viewModel.recordUserUpdateDownload(cfg, method)
-                    }
-                )
+            if (shouldShowUpdateModal) {
+                remoteUpdate?.let { cfg ->
+                    AppUpdateDialog(
+                        config = cfg,
+                        onDismiss = { viewModel.dismissUpdateDialog() },
+                        isAdmin = false,
+                        isDeletingUpdate = false,
+                        onAdminDeleteUpdate = null,
+                        onUpdateDownloaded = { downloadedCfg, method ->
+                            viewModel.recordUserUpdateDownload(downloadedCfg, method)
+                        }
+                    )
+                }
             }
         }
         return
@@ -319,868 +430,676 @@ fun MainAppScreen(
         selectedTab = 0
     }
 
-    Scaffold(
-        topBar = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(if (isDarkMode) TitaniumDarkSurface else Color(0xFFFFFFFF))
-                    .statusBarsPadding()
-            ) {
-                // 1. TOP BRAND & JASHX AI HEADER ROW
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    // Left Brand: K.R.S. Gold & Silver x JASHX AI Logo + Title
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.testTag("app_brand_header")
-                    ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.ic_krs_app_logo),
-                            contentDescription = "K.R.S. Gold & Silver Logo",
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .border(1.dp, GoldPrimary, RoundedCornerShape(8.dp))
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column {
-                            Text(
-                                text = "K.R.S.",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = if (isDarkMode) GoldPrimary else Color(0xFFB45309),
-                                fontSize = 17.sp,
-                                letterSpacing = 0.5.sp
-                            )
-                            Text(
-                                text = "Live MCX Bullion",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isDarkMode) Color.LightGray else Color(0xFF475569),
-                                fontSize = 10.sp
-                            )
-                        }
-                    }
+    val hazeState = rememberHazeState()
+    val density = LocalDensity.current
+    var topChromeHeightDp by remember { mutableStateOf(168.dp) }
+    var bottomDockHeightDp by remember { mutableStateOf(88.dp) }
 
-                    // Right: " Powered By JASHX AI " badge with logo
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = if (isDarkMode) GoldPrimary.copy(alpha = 0.15f) else Color(0xFFFEF3C7),
-                        border = androidx.compose.foundation.BorderStroke(
-                            1.dp,
-                            if (isDarkMode) GoldPrimary.copy(alpha = 0.6f) else Color(0xFFF59E0B)
-                        ),
-                        modifier = Modifier
-                            .clickable { selectedTab = 2 }
-                            .testTag("top_powered_by_jashx_ai")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.ic_jashx_ai_logo),
-                                contentDescription = "JASHX AI Logo",
-                                modifier = Modifier
-                                    .size(18.dp)
-                                    .clip(CircleShape)
-                            )
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = " Powered By JASHX AI ",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isDarkMode) GoldPrimary else Color(0xFF92400E),
-                                fontSize = 10.5.sp
-                            )
-                        }
-                    }
-                }
-
-                // 2. SUB-HEADER ACTION RIBBON (Stream Status & Guaranteed High-Visibility Buttons)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    // Left: Live 1-Second Pulse Indicator + Live Detected Location & Weather
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable { onRequestLocationPermission() }
-                            .testTag("header_location_weather_button")
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isMarketOpen) MarketGreen else Color(0xFFFF5252))
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (isMarketOpen) {
-                                    "MARKET OPEN • 1s Live • $liveIstClock"
-                                } else {
-                                    "MARKET CLOSED • 1s Sync • $liveIstClock"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isMarketOpen) {
-                                    if (isDarkMode) MarketGreen else Color(0xFF15803D)
-                                } else {
-                                    if (isDarkMode) Color(0xFFFF5252) else Color(0xFFB91C1C)
-                                },
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Default.LocationOn,
-                                contentDescription = "Live Location & Weather",
-                                tint = if (isDarkMode) GoldPrimary else Color(0xFFB45309),
-                                modifier = Modifier.size(11.dp)
-                            )
-                            Spacer(modifier = Modifier.width(3.dp))
-                            Text(
-                                text = "${locationState.city}: ${String.format("%.1f", locationState.temperatureC)}°C • ${locationState.weatherCondition}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isDarkMode) GoldLight else Color(0xFF334155),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                    }
-
-                    // Right: Price Alerts, Theme Toggle & Settings Buttons
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        // 1. Price Alerts Bell Button (with active count badge!)
-                        val activeAlertsCount = priceAlerts.count { !it.isTriggered }
-                        IconButton(
-                            onClick = { showAlertModal = true },
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(if (isDarkMode) TitaniumCardBg else Color(0xFFF1F5F9))
-                                .border(1.dp, if (isDarkMode) TitaniumBorder else Color(0xFFCBD5E1), CircleShape)
-                                .testTag("alert_bell_button")
-                        ) {
-                            BadgedBox(
-                                badge = {
-                                    if (activeAlertsCount > 0) {
-                                        Badge(
-                                            containerColor = GoldPrimary,
-                                            contentColor = Color.Black
-                                        ) {
-                                            Text("$activeAlertsCount", fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                    }
-                                }
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.NotificationsActive,
-                                    contentDescription = "Price Alerts",
-                                    tint = if (isDarkMode) GoldPrimary else Color(0xFFB45309),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-
-                        // 2. Theme Toggle Button (Dark / Light Mode)
-                        IconButton(
-                            onClick = { viewModel.toggleTheme() },
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(if (isDarkMode) TitaniumCardBg else Color(0xFFF1F5F9))
-                                .border(1.dp, if (isDarkMode) TitaniumBorder else Color(0xFFCBD5E1), CircleShape)
-                                .testTag("theme_toggle_button")
-                        ) {
-                            Icon(
-                                imageVector = if (isDarkMode) Icons.Default.LightMode else Icons.Default.DarkMode,
-                                contentDescription = if (isDarkMode) "Switch to Light Mode" else "Switch to Dark Mode",
-                                tint = if (isDarkMode) GoldPrimary else Color(0xFFB45309),
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-
-                        // 3. Settings & App Lock Button
-                        IconButton(
-                            onClick = { showSettingsModal = true },
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(if (isDarkMode) TitaniumCardBg else Color(0xFFF1F5F9))
-                                .border(1.dp, if (isDarkMode) TitaniumBorder else Color(0xFFCBD5E1), CircleShape)
-                                .testTag("top_settings_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Settings,
-                                contentDescription = "Settings & App Lock",
-                                tint = if (isDarkMode) GoldPrimary else Color(0xFFB45309),
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                }
-
-                // Real-Time Market Status on Top of Running Advertisement Lines (Synced with Vijay Bullion)
-                val physicalOpen = isMarketOpen && isPhysicalBullionOpen
-                FloatingAdvertisementBanner(
-                    isMarketOpen = isMarketOpen,
-                    marketStatusText = marketStatusText,
-                    liveIstClock = liveIstClock,
-                    marketSessionDetail = marketSessionDetail,
-                    goldRate10g = gold999?.ltp ?: activeFeed.goldBarRate10g,
-                    silverRate1kg = silver1kg?.ltp ?: activeFeed.silverBarRate1kg,
-                    mcxGoldLtp = mcxGold?.ltp ?: activeFeed.mcxGoldLtp,
-                    mcxSilverLtp = mcxSilver?.ltp ?: activeFeed.mcxSilverLtp,
-                    spotGoldUsd = spotGold?.ltp ?: activeFeed.spotGoldBid,
-                    spotSilverUsd = spotSilver?.ltp ?: activeFeed.spotSilverBid,
-                    spotInr = spotInr?.ltp ?: activeFeed.spotInrBid,
-                    isPhysicalBullionOpen = physicalOpen
-                )
-            }
-        },
-        bottomBar = {
-            Column(modifier = Modifier.fillMaxWidth().background(if (isDarkMode) TitaniumDarkSurface else Color(0xFFFFFFFF))) {
-                // Persistent Creator Attribution Footer
-                Text(
-                    text = "This app was build by K.M. Jashwanth",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (isDarkMode) Color.Gray.copy(alpha = 0.8f) else Color(0xFF64748B),
-                    textAlign = TextAlign.Center,
-                    fontSize = 10.sp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 3.dp)
-                        .testTag("footer_attribution")
+    LiquidGlassBackdrop(
+        isDarkMode = isDarkMode,
+        backdropHazeState = hazeState
+    ) {
+        CompositionLocalProvider(LocalLiquidHazeState provides hazeState) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                val dynamicContentPadding = PaddingValues(
+                    start = 12.dp,
+                    end = 12.dp,
+                    top = topChromeHeightDp + 8.dp,
+                    bottom = bottomDockHeightDp + 12.dp
                 )
 
-                val navItemColors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = if (isDarkMode) Color.Black else Color.White,
-                    selectedTextColor = if (isDarkMode) GoldPrimary else Color(0xFFB45309),
-                    indicatorColor = if (isDarkMode) GoldPrimary else Color(0xFFB45309),
-                    unselectedIconColor = if (isDarkMode) Color.LightGray else Color(0xFF64748B),
-                    unselectedTextColor = if (isDarkMode) Color.LightGray else Color(0xFF64748B)
-                )
-
-                NavigationBar(
-                    containerColor = if (isDarkMode) TitaniumDarkSurface else Color(0xFFFFFFFF),
-                    contentColor = if (isDarkMode) Color.White else Color(0xFF0F172A),
-                    tonalElevation = 8.dp,
-                    modifier = Modifier.height(64.dp)
+                // 1. FULL-BLEED SCROLLABLE CONTENT LAYER (feeds live Haze backdrop blur behind header & dock)
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .hazeSource(hazeState)
+                        .clipToBounds()
                 ) {
-                    NavigationBarItem(
-                        selected = selectedTab == 0,
-                        onClick = { selectedTab = 0 },
-                        icon = { Icon(Icons.AutoMirrored.Filled.ShowChart, contentDescription = "Live") },
-                        label = { Text("Live", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) },
-                        colors = navItemColors,
-                        modifier = Modifier.testTag("tab_live")
-                    )
-
-                    NavigationBarItem(
-                        selected = selectedTab == 1,
-                        onClick = { selectedTab = 1 },
-                        icon = {
-                            BadgedBox(
-                                badge = {
-                                    if (announcements.isNotEmpty()) {
-                                        Badge(
-                                            containerColor = Color(0xFFFF5252),
-                                            contentColor = Color.White
-                                        ) {
-                                            Text("${announcements.size}", fontSize = 8.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                    }
-                                }
-                            ) {
-                                Icon(Icons.Default.Campaign, contentDescription = "Announcements")
-                            }
-                        },
-                        label = { Text("Notices", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) },
-                        colors = navItemColors,
-                        modifier = Modifier.testTag("tab_announcements")
-                    )
-
-                    NavigationBarItem(
-                        selected = selectedTab == 2,
-                        onClick = { selectedTab = 2 },
-                        icon = {
-                            Image(
-                                painter = painterResource(id = R.drawable.ic_jashx_ai_logo),
-                                contentDescription = "JASHX AI Logo",
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .clip(CircleShape)
+                    val tabStateHolder = rememberSaveableStateHolder()
+                    tabStateHolder.SaveableStateProvider(key = selectedTab) {
+                        when (selectedTab) {
+                            0 -> LiveDashboardTabContent(
+                                viewModel = viewModel,
+                                isActiveTab = true,
+                                isDarkMode = isDarkMode,
+                                chartRange = chartRange,
+                                onChartRangeChange = { chartRange = it },
+                                appUpdateConfig = appUpdateConfig,
+                                currentUsername = currentUser?.username,
+                                downloadedUpdateKey = downloadedUpdateKey,
+                                completedUpdateVersionCode = completedUpdateVersionCode,
+                                completedReleaseKeys = completedReleaseKeys,
+                                completedUpdateVersionName = completedUpdateVersionName,
+                                isAdminAccount = isAdminAccount,
+                                isVerifiedCloudAdmin = isVerifiedCloudAdmin,
+                                announcements = announcements,
+                                contentPadding = dynamicContentPadding,
+                                onOpenNoticesTab = { selectedTab = 1 },
+                                onOpenMarketDepth = { contractId -> marketDepthContractId = contractId },
+                                onRequestAdminVerify = { showMainAdminVerifyDialog = true },
+                                onRequestBannerDeleteConfirm = { showBannerDeleteConfirm = true }
                             )
-                        },
-                        label = { Text("JASHX AI", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) },
-                        colors = navItemColors,
-                        modifier = Modifier.testTag("tab_jashx_ai")
-                    )
 
-                    NavigationBarItem(
-                        selected = selectedTab == 3,
-                        onClick = { selectedTab = 3 },
-                        icon = { Icon(Icons.Default.CandlestickChart, contentDescription = "Charts") },
-                        label = { Text("Charts", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) },
-                        colors = navItemColors,
-                        modifier = Modifier.testTag("tab_charts")
-                    )
-
-                    NavigationBarItem(
-                        selected = selectedTab == 4,
-                        onClick = { selectedTab = 4 },
-                        icon = { Icon(Icons.Default.Widgets, contentDescription = "Tools") },
-                        label = { Text("Tools", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) },
-                        colors = navItemColors,
-                        modifier = Modifier.testTag("tab_tools")
-                    )
-                }
-            }
-        },
-        containerColor = if (isDarkMode) TitaniumBackground else TitaniumLightBackground
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
-            when (selectedTab) {
-                0 -> {
-                    // LIVE TAB: Physical Bullion, MCX Futures, Spot Matrix, Hero Card, Widget Promo, Vijay Board, Ticker Chart, Order Book, Cities
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        val activeUpdateConfig = appUpdateConfig
-                        if (activeUpdateConfig != null && isRemoteUpdateAvailable(activeUpdateConfig, currentUser?.username, downloadedUpdateKey, completedUpdateVersionCode)) {
-                            AppUpdateBanner(
-                                config = activeUpdateConfig,
-                                onOpenDialog = { viewModel.openUpdateDialog() },
+                            1 -> AnnouncementsTabView(
+                                announcements = announcements,
+                                isDarkMode = isDarkMode,
+                                isRefreshing = isRefreshingAnnouncements,
+                                onRefresh = { viewModel.refreshAnnouncements() },
                                 isAdmin = isAdminAccount,
-                                onAdminDeleteUpdate = if (isAdminAccount) {
-                                    {
+                                isDeleting = isDeletingAnnouncement,
+                                isMutating = isMutatingAnnouncement,
+                                onCreateAnnouncement = if (isAdminAccount) {
+                                    { title, message, priority ->
                                         if (!isVerifiedCloudAdmin) {
                                             showMainAdminVerifyDialog = true
                                         } else {
-                                            showBannerDeleteConfirm = true
+                                            viewModel.createAnnouncementAsAdmin(title, message, priority)
                                         }
                                     }
-                                } else null
+                                } else null,
+                                onUpdateAnnouncement = if (isAdminAccount) {
+                                    { item, title, message, priority, isActive ->
+                                        if (!isVerifiedCloudAdmin) {
+                                            showMainAdminVerifyDialog = true
+                                        } else {
+                                            viewModel.updateAnnouncementAsAdmin(
+                                                announcementId = item.id,
+                                                title = title,
+                                                message = message,
+                                                priority = priority,
+                                                isActive = isActive
+                                            )
+                                        }
+                                    }
+                                } else null,
+                                onDeleteAnnouncement = if (isAdminAccount) {
+                                    { item ->
+                                        if (!isVerifiedCloudAdmin) {
+                                            showMainAdminVerifyDialog = true
+                                        } else {
+                                            viewModel.deleteAnnouncementAsAdmin(item)
+                                        }
+                                    }
+                                } else null,
+                                contentPadding = dynamicContentPadding
+                            )
+
+                            2 -> JashxAiTabContent(
+                                viewModel = viewModel,
+                                isActiveTab = true,
+                                contentPadding = dynamicContentPadding
+                            )
+
+                            3 -> ChartsTabContent(
+                                viewModel = viewModel,
+                                isActiveTab = true,
+                                contentPadding = dynamicContentPadding
+                            )
+
+                            else -> {
+                                // TOOLS TAB: Organized into Account & Profile, App Settings, and Bullion Tools
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(
+                                            start = 12.dp,
+                                            end = 12.dp,
+                                            top = topChromeHeightDp + 8.dp
+                                        )
+                                ) {
+                                    // Top Segmented Liquid Glass Sub-Tab Selector
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 2.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        listOf(
+                                            Triple(0, "Account & Profile", Icons.Default.Person),
+                                            Triple(1, "App Settings", Icons.Default.Settings),
+                                            Triple(2, "Bullion Tools", Icons.Default.Widgets)
+                                        ).forEach { (idx, title, icon) ->
+                                            val isSelected = toolsSubTab == idx
+                                            LiquidGlassPill(
+                                                selected = isSelected,
+                                                onClick = { toolsSubTab = idx },
+                                                isDarkMode = isDarkMode,
+                                                accentColor = GoldPrimary,
+                                                shape = RoundedCornerShape(18.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 36.dp)
+                                                    .testTag("tools_subtab_$idx")
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                                    horizontalArrangement = Arrangement.Center,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Icon(
+                                                        imageVector = icon,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(14.dp),
+                                                        tint = if (isSelected) (if (isDarkMode) GoldLight else Color.Black) else GoldPrimary
+                                                    )
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text(
+                                                        text = title,
+                                                        fontSize = 10.sp,
+                                                        color = if (isSelected) (if (isDarkMode) GoldLight else Color.Black) else if (isDarkMode) Color.White else Color(0xFF0F172A),
+                                                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.height(4.dp))
+
+                                    val toolsSubTabHolder = rememberSaveableStateHolder()
+                                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                        toolsSubTabHolder.SaveableStateProvider(key = toolsSubTab) {
+                                            when (toolsSubTab) {
+                                                0 -> ToolsAccountSubTabContent(
+                                                    viewModel = viewModel,
+                                                    currentUser = currentUser,
+                                                    appUpdateConfig = appUpdateConfig,
+                                                    isDarkMode = isDarkMode,
+                                                    isAdminAccount = isAdminAccount,
+                                                    isVerifiedCloudAdmin = isVerifiedCloudAdmin,
+                                                    confirmedToolsDeleteUser = confirmedToolsDeleteUser,
+                                                    onConsumeConfirmedToolsDelete = { confirmedToolsDeleteUser = null },
+                                                    onOpenSettingsModal = { showSettingsModal = true },
+                                                    onOpenCreateAccountModal = { showCreateAccountFromTools = true },
+                                                    onRequestAdminVerifyForDelete = { targetUsername ->
+                                                        pendingDeleteUserForTools = targetUsername
+                                                        showMainAdminVerifyDialog = true
+                                                    },
+                                                    onFirebaseEmailUpdated = { firebaseAuthEmail = it },
+                                                    bottomPadding = bottomDockHeightDp + 12.dp
+                                                )
+
+                                                1 -> ToolsSettingsSubTabContent(
+                                                    viewModel = viewModel,
+                                                    isDarkMode = isDarkMode,
+                                                    onOpenAlertsModal = { showAlertModal = true },
+                                                    bottomPadding = bottomDockHeightDp + 12.dp
+                                                )
+
+                                                else -> ToolsBullionSubTabContent(
+                                                    viewModel = viewModel,
+                                                    isActiveTab = true,
+                                                    bottomPadding = bottomDockHeightDp + 12.dp
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 2. FLOATING FROSTED TOP CHROME: JASHX AI Rights, K.R.S. Header, Clock/Weather & Market Status Banner
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .zIndex(2f)
+                        .onSizeChanged { size ->
+                            val measured = with(density) { size.height.toDp() }
+                            if (measured > 40.dp && measured != topChromeHeightDp) {
+                                topChromeHeightDp = measured
+                            }
+                        }
+                        .testTag("pinned_top_chrome"),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    val topBlurEnabled = LocalLiquidBlurSupported.current
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .liquidGlassSurface(
+                                shape = RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp),
+                                isDarkMode = isDarkMode,
+                                elevated = true,
+                                borderWidth = 0.85.dp,
+                                hazeState = hazeState,
+                                blurEnabled = topBlurEnabled
+                            )
+                            .statusBarsPadding()
+                    ) {
+                        // Top-Most Legal Attribution Strip
+                        Text(
+                            text = stringResource(id = R.string.all_rights_reserved_jashx_ai),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isDarkMode) GoldLight else Color(0xFF78350F),
+                            fontSize = 9.5.sp,
+                            lineHeight = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 0.45.sp,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 3.dp, bottom = 1.dp, start = 14.dp, end = 14.dp)
+                                .testTag("top_all_rights_reserved_jashx_ai")
+                        )
+
+                        // 1. TOP BRAND & JASHX AI HEADER ROW
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 2.5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            // Left Brand: K.R.S. Gold & Silver x JASHX AI Logo + Title
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.testTag("app_brand_header")
+                            ) {
+                                Image(
+                                    painter = painterResource(id = R.drawable.ic_krs_app_logo),
+                                    contentDescription = "K.R.S. Gold & Silver Logo",
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .border(0.9.dp, GoldPrimary.copy(alpha = 0.85f), RoundedCornerShape(9.dp))
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column {
+                                    Text(
+                                        text = "K.R.S.",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = if (isDarkMode) GoldPrimary else GoldLightMode,
+                                        fontSize = 16.sp,
+                                        lineHeight = 18.sp,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        letterSpacing = (-0.2).sp
+                                    )
+                                    Text(
+                                        text = "Live MCX Bullion",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isDarkMode) SilverPrimary.copy(alpha = 0.85f) else TitaniumLightTextSecondary,
+                                        fontSize = 9.5.sp,
+                                        lineHeight = 11.sp,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+
+                            // Right: "Powered By JASHX AI" Liquid Glass Pill
+                            LiquidGlassPill(
+                                selected = selectedTab == 2,
+                                onClick = { selectedTab = 2 },
+                                isDarkMode = isDarkMode,
+                                accentColor = GoldPrimary,
+                                shape = RoundedCornerShape(20.dp),
+                                modifier = Modifier.testTag("top_powered_by_jashx_ai")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Image(
+                                        painter = painterResource(id = R.drawable.ic_jashx_ai_logo),
+                                        contentDescription = "JASHX AI Logo",
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .clip(CircleShape)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "Powered By JASHX AI",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isDarkMode) GoldPrimary else Color(0xFF78350F),
+                                        fontSize = 10.sp,
+                                        lineHeight = 12.sp,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+
+                        // 2. SUB-HEADER ACTION RIBBON (Scoped 1-second clock & alert badge to avoid root recomposition)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            TopMarketClockWeatherBadge(
+                                viewModel = viewModel,
+                                isDarkMode = isDarkMode,
+                                onRequestLocationPermission = onRequestLocationPermission,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                            )
+
+                            // Right: Liquid Glass Circular Action Buttons (Alerts, Theme, Settings)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                TopAlertBellButton(
+                                    viewModel = viewModel,
+                                    isDarkMode = isDarkMode,
+                                    onClick = { showAlertModal = true }
+                                )
+
+                                LiquidGlassHeaderIconButton(
+                                    onClick = { viewModel.toggleTheme() },
+                                    isDarkMode = isDarkMode,
+                                    testTag = "theme_toggle_button"
+                                ) {
+                                    Icon(
+                                        imageVector = if (isDarkMode) Icons.Default.LightMode else Icons.Default.DarkMode,
+                                        contentDescription = if (isDarkMode) "Switch to Light Mode" else "Switch to Dark Mode",
+                                        tint = if (isDarkMode) GoldPrimary else Color(0xFFB45309),
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+
+                                LiquidGlassHeaderIconButton(
+                                    onClick = { showSettingsModal = true },
+                                    isDarkMode = isDarkMode,
+                                    testTag = "top_settings_button"
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Settings,
+                                        contentDescription = "Settings & App Lock",
+                                        tint = if (isDarkMode) GoldPrimary else Color(0xFFB45309),
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Real-Time Market Status & Running Advertisement Banner floating over blurred viewport
+                    FloatingAdvertisementBannerHost(viewModel = viewModel, hazeState = hazeState)
+                    HorizontalDivider(
+                        color = if (isDarkMode) Color.White.copy(alpha = 0.14f) else Color(0xFF0F172A).copy(alpha = 0.10f),
+                        thickness = 0.8.dp
+                    )
+                }
+
+                // 3. FLOATING FROSTED BOTTOM DOCK: Creator Attribution & Liquid Glass Navigation Dock
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .zIndex(2f)
+                        .onSizeChanged { size ->
+                            val measured = with(density) { size.height.toDp() }
+                            if (measured > 40.dp && measured != bottomDockHeightDp) {
+                                bottomDockHeightDp = measured
+                            }
+                        }
+                        .navigationBarsPadding()
+                        .padding(horizontal = 10.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = "This app was developed by Jashwanth",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isDarkMode) Color.White.copy(alpha = 0.72f) else Color(0xFF334155),
+                        textAlign = TextAlign.Center,
+                        fontSize = 9.5.sp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 2.dp)
+                            .testTag("footer_attribution")
+                    )
+
+                    val dockBlurEnabled = LocalLiquidBlurSupported.current
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 58.dp)
+                            .liquidGlassSurface(
+                                shape = RoundedCornerShape(30.dp),
+                                isDarkMode = isDarkMode,
+                                elevated = true,
+                                borderWidth = 0.95.dp,
+                                hazeState = hazeState,
+                                blurEnabled = dockBlurEnabled
+                            )
+                            .padding(horizontal = 5.dp, vertical = 4.dp)
+                    ) {
+                        val slotWidth = maxWidth / 5f
+                        val lensOffset by androidx.compose.animation.core.animateDpAsState(
+                            targetValue = slotWidth * selectedTab.coerceIn(0, 4),
+                            animationSpec = liquidGlassSpring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMedium),
+                            label = "navDockLensOffset"
+                        )
+
+                        val lensFillBrush = remember(isDarkMode) {
+                            Brush.verticalGradient(
+                                colors = if (isDarkMode) {
+                                    listOf(
+                                        GoldLight.copy(alpha = 0.28f),
+                                        GoldPrimary.copy(alpha = 0.14f)
+                                    )
+                                } else {
+                                    listOf(
+                                        GoldPrimary.copy(alpha = 0.34f),
+                                        GoldDark.copy(alpha = 0.20f)
+                                    )
+                                }
+                            )
+                        }
+                        val lensBorderBrush = remember(isDarkMode) {
+                            Brush.linearGradient(
+                                listOf(
+                                    Color.White.copy(alpha = if (isDarkMode) 0.65f else 0.9f),
+                                    GoldPrimary.copy(alpha = 0.55f),
+                                    Color.White.copy(alpha = 0.20f)
+                                )
                             )
                         }
 
-                        // Official Announcements Banner controlled exclusively by Admin from separate Cloud Database
-                        if (announcements.isNotEmpty()) {
-                            Card(
-                                shape = RoundedCornerShape(14.dp),
-                                colors = CardDefaults.cardColors(
-                                    containerColor = if (isDarkMode) Color(0xFF1F190E) else Color(0xFFFEF3C7)
-                                ),
-                                border = androidx.compose.foundation.BorderStroke(1.2.dp, GoldPrimary),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { selectedTab = 1 }
-                                    .testTag("admin_official_announcements_card")
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(
-                                                imageVector = Icons.Default.Campaign,
-                                                contentDescription = "Official Announcement",
-                                                tint = GoldPrimary,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text(
-                                                text = "LATEST KRS ANNOUNCEMENT",
-                                                color = GoldPrimary,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.ExtraBold
-                                            )
-                                        }
-                                        Text(
-                                            text = "View All (${announcements.size}) >",
-                                            color = if (isDarkMode) GoldLight else Color(0xFFB45309),
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                    val latestItem = announcements.first()
-                                    Column(modifier = Modifier.fillMaxWidth()) {
-                                        Text(
-                                            text = latestItem.title,
-                                            color = if (isDarkMode) Color.White else Color(0xFF0F172A),
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Text(
-                                            text = latestItem.message,
-                                            color = if (isDarkMode) Color.LightGray else Color(0xFF334155),
-                                            fontSize = 11.sp,
-                                            lineHeight = 15.sp
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // 1. Physical Bullion (Gold 999 10g & Silver 1kg) - closes automatically when market/physical desk is closed
-                        val physicalOpenLive = isMarketOpen && isPhysicalBullionOpen
-                        PhysicalBullionTableView(
-                            physicalGold = gold999,
-                            physicalSilver = silver1kg,
-                            isPhysicalBullionOpen = physicalOpenLive,
-                            marketSessionDetail = marketSessionDetail,
-                            liveIstClock = liveIstClock
-                        )
-
-                        // 2. MCX Futures (GoldMCX & SilverMCX) with maroon red header
-                        McxFuturesTableView(
-                            mcxGold = mcxGold,
-                            mcxSilver = mcxSilver,
-                            isMarketOpen = isMarketOpen,
-                            marketSessionDetail = marketSessionDetail,
-                            liveIstClock = liveIstClock
-                        )
-
-                        // 3. International Spot Rates & Forex (Gold $, Silver $, INR ₹)
-                        SpotRatesCentTableView(
-                            spotGold = spotGold,
-                            spotSilver = spotSilver,
-                            spotInr = spotInr,
-                            isMarketOpen = isMarketOpen,
-                            marketSessionDetail = marketSessionDetail,
-                            liveIstClock = liveIstClock
-                        )
-
-                        // 4. Home Screen Widgets Promo Card (4-rate Gold/Silver Widget + Silver-Only Widget: MCX & 1kg)
-                        HomeScreenWidgetPromoCard(
-                            goldContract = gold999,
-                            silverContract = silver1kg,
-                            mcxSilverContract = mcxSilver,
-                            spotGoldContract = spotGold,
-                            spotSilverContract = spotSilver,
-                            isMarketOpen = isMarketOpen,
-                            isPhysicalBullionOpen = physicalOpenLive,
-                            liveIstClock = liveIstClock,
-                            marketSessionDetail = marketSessionDetail
-                        )
-
-                        // 6. Direct 1-Second Vijay Bullion Stream Rate Board
-                        VijayBullionRateBoard(
-                            contracts = contracts,
-                            selectedContractId = selectedContractId,
-                            onSelectContract = { viewModel.selectContract(it) },
-                            isMarketOpen = isMarketOpen,
-                            isPhysicalBullionOpen = physicalOpenLive,
-                            marketSessionDetail = marketSessionDetail
-                        )
-
-                        // 7. Live Tick Canvas Chart for selected contract
-                        val historyPoints = historyMap[selectedContractId] ?: emptyList()
-                        LiveTickChart(
-                            contract = selectedContract,
-                            selectedRange = chartRange,
-                            onSelectRange = { chartRange = it },
-                            isMarketOpen = isMarketOpen,
-                            marketSessionDetail = marketSessionDetail
-                        )
-
-                        // 8. Order Book Market Depth
-                        OrderBookDepthView(
-                            contract = selectedContract,
-                            isMarketOpen = isMarketOpen,
-                            marketSessionDetail = marketSessionDetail
-                        )
-
-                        // 9. Indian Regional City Rates
-                        CityRatesView(
-                            cityRates = cityRates,
-                            isMarketOpen = isMarketOpen,
-                            marketSessionDetail = marketSessionDetail
-                        )
-
-                        Spacer(modifier = Modifier.height(16.dp))
-                    }
-                }
-
-                1 -> {
-                    // NOTICES TAB: Real-time Cloud Firestore Official Announcements (latest first)
-                    AnnouncementsTabView(
-                        announcements = announcements,
-                        isDarkMode = isDarkMode,
-                        isRefreshing = isRefreshingAnnouncements,
-                        onRefresh = { viewModel.refreshAnnouncements() },
-                        isAdmin = isAdminAccount,
-                        isDeleting = isDeletingAnnouncement,
-                        onDeleteAnnouncement = if (isAdminAccount) {
-                            { item ->
-                                if (!isVerifiedCloudAdmin) {
-                                    showMainAdminVerifyDialog = true
-                                } else {
-                                    viewModel.deleteAnnouncementAsAdmin(item)
-                                }
-                            }
-                        } else null
-                    )
-                }
-
-                2 -> {
-                    // JASHX AI TAB: Autonomous Bullion Intelligence, Live Voice & Live Market Predictions
-                    JashxAiMarketAnalystView(
-                        gold999 = gold999,
-                        silver1kg = silver1kg,
-                        mcxGold = mcxGold,
-                        mcxSilver = mcxSilver,
-                        spotGold = spotGold,
-                        spotInr = spotInr,
-                        isMarketOpen = isMarketOpen,
-                        aiAnalysisText = aiAnalysisText,
-                        isGenerating = isGeneratingAi,
-                        errorMessage = aiErrorMessage,
-                        prediction = livePrediction,
-                        chatMessages = chatMessages,
-                        liveVoiceState = liveVoiceState,
-                        onStartLiveVoice = { viewModel.startLiveVoice(openModal = true) },
-                        onStopLiveVoice = { viewModel.closeVoiceModal() },
-                        onSelectVoicePersona = { persona -> viewModel.selectVoicePersona(persona) },
-                        onClearVoiceError = { viewModel.clearLiveVoiceError() },
-                        onGenerateAnalysis = { viewModel.requestAiAnalysis() },
-                        onRefreshPrediction = { viewModel.refreshPrediction() },
-                        onAskQuestion = { query -> viewModel.askAiQuestion(query) },
-                        modifier = Modifier.padding(12.dp)
-                    )
-                }
-
-                3 -> {
-                    // CHARTS TAB: Real-Time 1-Second Updating Graphs for Gold 999, Silver 1kg, MCX Futures, Spot Cent ($), Forex
-                    val physicalOpenCharts = isMarketOpen && isPhysicalBullionOpen
-                    LiveChartsDashboardView(
-                        contracts = contracts,
-                        historyMap = historyMap,
-                        isMarketOpen = isMarketOpen,
-                        isPhysicalBullionOpen = physicalOpenCharts,
-                        liveIstClock = liveIstClock,
-                        marketSessionDetail = marketSessionDetail
-                    )
-                }
-
-                4 -> {
-                    // TOOLS TAB: Home Screen Widget Promo, City Rates & Support Info
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        // Security, Accounts & 4-Digit App Lock Quick Access Card
-                        Card(
-                            shape = RoundedCornerShape(14.dp),
-                            colors = CardDefaults.cardColors(containerColor = if (isDarkMode) TitaniumDarkSurface else Color.White),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, GoldPrimary.copy(alpha = 0.5f)),
+                        Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showSettingsModal = true }
-                                .testTag("tools_settings_card")
+                                .offset(x = lensOffset)
+                                .width(slotWidth)
+                                .height(50.dp)
+                                .padding(horizontal = 2.dp, vertical = 1.dp)
+                                .clip(RoundedCornerShape(24.dp))
+                                .background(lensFillBrush)
+                                .border(
+                                    width = 0.85.dp,
+                                    brush = lensBorderBrush,
+                                    shape = RoundedCornerShape(24.dp)
+                                )
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(38.dp)
-                                            .clip(CircleShape)
-                                            .background(GoldPrimary.copy(alpha = 0.2f))
-                                            .border(1.dp, GoldPrimary, CircleShape),
-                                        contentAlignment = Alignment.Center
+                            LiquidGlassNavDockItem(
+                                selected = selectedTab == 0,
+                                label = "Live",
+                                isDarkMode = isDarkMode,
+                                onClick = { selectedTab = 0 },
+                                modifier = Modifier.weight(1f).testTag("tab_live"),
+                                icon = { tint ->
+                                    Icon(Icons.AutoMirrored.Filled.ShowChart, contentDescription = "Live", tint = tint, modifier = Modifier.size(20.dp))
+                                }
+                            )
+
+                            LiquidGlassNavDockItem(
+                                selected = selectedTab == 1,
+                                label = "Notices",
+                                isDarkMode = isDarkMode,
+                                onClick = { selectedTab = 1 },
+                                modifier = Modifier.weight(1f).testTag("tab_announcements"),
+                                icon = { tint ->
+                                    BadgedBox(
+                                        badge = {
+                                            if (announcements.isNotEmpty()) {
+                                                Badge(
+                                                    containerColor = MarketRed,
+                                                    contentColor = Color.White
+                                                ) {
+                                                    Text("${announcements.size}", fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                        }
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Security,
-                                            contentDescription = null,
-                                            tint = GoldPrimary,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Column {
-                                        Text(
-                                            text = "Settings & Accounts",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (isDarkMode) Color.White else Color(0xFF0F172A)
-                                        )
-                                        Text(
-                                            text = "Account: ${currentUser?.name ?: "K.M. Jashwanth"} • @${currentUser?.username ?: "jashwanth"} • ${currentUser?.city ?: "Coimbatore"}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = if (isDarkMode) GoldLight else Color(0xFFB45309),
-                                            fontSize = 11.sp
-                                        )
+                                        Icon(Icons.Default.Campaign, contentDescription = "Announcements", tint = tint, modifier = Modifier.size(20.dp))
                                     }
                                 }
-                                Icon(
-                                    imageVector = Icons.Default.ChevronRight,
-                                    contentDescription = "Open Settings",
-                                    tint = GoldPrimary
-                                )
-                            }
-                        }
+                            )
 
-                        // Appearance & Theme Mode Card
-                        Card(
-                            shape = RoundedCornerShape(14.dp),
-                            colors = CardDefaults.cardColors(containerColor = if (isDarkMode) TitaniumDarkSurface else Color.White),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, if (isDarkMode) TitaniumBorder else Color(0xFFCBD5E1)),
-                            modifier = Modifier.fillMaxWidth().testTag("theme_settings_card")
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(16.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(
-                                        imageVector = if (isDarkMode) Icons.Default.DarkMode else Icons.Default.LightMode,
-                                        contentDescription = "Theme Mode",
-                                        tint = if (isDarkMode) GoldPrimary else Color(0xFFB45309),
-                                        modifier = Modifier.size(26.dp)
+                            LiquidGlassNavDockItem(
+                                selected = selectedTab == 2,
+                                label = "JASHX AI",
+                                isDarkMode = isDarkMode,
+                                onClick = { selectedTab = 2 },
+                                modifier = Modifier.weight(1f).testTag("tab_jashx_ai"),
+                                icon = { _ ->
+                                    Image(
+                                        painter = painterResource(id = R.drawable.ic_jashx_ai_logo),
+                                        contentDescription = "JASHX AI Logo",
+                                        modifier = Modifier
+                                            .size(21.dp)
+                                            .clip(CircleShape)
                                     )
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Column {
-                                        Text(
-                                            text = if (isDarkMode) "Dark Titanium Mode" else "Light Platinum Mode",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (isDarkMode) Color.White else Color(0xFF0F172A)
-                                        )
-                                        Text(
-                                            text = "High-contrast bullion display • Exact rates untouched",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = if (isDarkMode) TextDimTertiary else Color(0xFF64748B),
-                                            fontSize = 11.sp
-                                        )
-                                    }
                                 }
-                                Switch(
-                                    checked = isDarkMode,
-                                    onCheckedChange = { viewModel.setDarkMode(it) }
-                                )
-                            }
+                            )
+
+                            LiquidGlassNavDockItem(
+                                selected = selectedTab == 3,
+                                label = "Charts",
+                                isDarkMode = isDarkMode,
+                                onClick = { selectedTab = 3 },
+                                modifier = Modifier.weight(1f).testTag("tab_charts"),
+                                icon = { tint ->
+                                    Icon(Icons.Default.CandlestickChart, contentDescription = "Charts", tint = tint, modifier = Modifier.size(20.dp))
+                                }
+                            )
+
+                            LiquidGlassNavDockItem(
+                                selected = selectedTab == 4,
+                                label = "Tools",
+                                isDarkMode = isDarkMode,
+                                onClick = { selectedTab = 4 },
+                                modifier = Modifier.weight(1f).testTag("tab_tools"),
+                                icon = { tint ->
+                                    Icon(Icons.Default.Widgets, contentDescription = "Tools", tint = tint, modifier = Modifier.size(20.dp))
+                                }
+                            )
                         }
-
-                        // Home Screen Widgets Promo Card (4-rate Widget + Silver-Only Widget: MCX & 1kg)
-                        HomeScreenWidgetPromoCard(
-                            goldContract = gold999,
-                            silverContract = silver1kg,
-                            mcxSilverContract = mcxSilver,
-                            spotGoldContract = spotGold,
-                            spotSilverContract = spotSilver,
-                            isMarketOpen = isMarketOpen,
-                            isPhysicalBullionOpen = isMarketOpen && isPhysicalBullionOpen,
-                            liveIstClock = liveIstClock,
-                            marketSessionDetail = marketSessionDetail
-                        )
-
-                        CityRatesView(
-                            cityRates = cityRates,
-                            isMarketOpen = isMarketOpen,
-                            marketSessionDetail = marketSessionDetail
-                        )
-
-                        // Official Support & App Information Card
-                        Card(
-                            shape = RoundedCornerShape(14.dp),
-                            colors = CardDefaults.cardColors(containerColor = if (isDarkMode) TitaniumDarkSurface else Color.White),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, if (isDarkMode) TitaniumBorder else Color(0xFFCBD5E1)),
-                            modifier = Modifier.fillMaxWidth().testTag("app_info_card")
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Text(
-                                    text = "KRS Gold & Silver Information",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isDarkMode) GoldPrimary else Color(0xFFB45309)
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = "• Official Live Rates Feed: Direct MCX & Spot Live Broadcast\n" +
-                                            "• Update Frequency: Every 1 Second\n" +
-                                            "• Help & Inquiries: krsmcxofficial@gmail.com\n" +
-                                            "• Built by: K.M. Jashwanth\n" +
-                                            "• Home Screen Widget: Enabled with instant 1-tap pin",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (isDarkMode) Color.LightGray else Color(0xFF475569),
-                                    lineHeight = 20.sp
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(16.dp))
                     }
                 }
-            }
 
             // Price Alert Configuration Dialog
             if (showAlertModal) {
-                PriceAlertsDialog(
-                    contracts = contracts,
-                    selectedContractId = selectedContractId,
-                    activeAlerts = priceAlerts,
-                    onDismiss = { showAlertModal = false },
-                    onSetAlert = { contractId, targetPrice, isAbove ->
-                        viewModel.setPriceAlert(contractId, targetPrice, isAbove)
-                    },
-                    onRemoveAlert = { alertId ->
-                        viewModel.removePriceAlert(alertId)
-                    }
+                PriceAlertsDialogHost(
+                    viewModel = viewModel,
+                    onDismiss = { showAlertModal = false }
                 )
             }
 
             // Full Settings & App Lock Modal View
             if (showSettingsModal) {
-                androidx.compose.ui.window.Dialog(
-                    onDismissRequest = { showSettingsModal = false },
-                    properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
-                ) {
-                    Scaffold(
-                        topBar = {
-                            TopAppBar(
-                                title = {
-                                    Text(
-                                        text = "Settings & Accounts",
-                                        fontWeight = FontWeight.Bold,
-                                        color = GoldPrimary,
-                                        fontSize = 17.sp
-                                    )
-                                },
-                                navigationIcon = {
-                                    IconButton(onClick = { showSettingsModal = false }) {
-                                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
-                                    }
-                                },
-                                colors = TopAppBarDefaults.topAppBarColors(containerColor = TitaniumDarkSurface)
-                            )
-                        },
-                        containerColor = TitaniumBackground
-                    ) { innerPad ->
-                        SettingsView(
-                            isDarkMode = isDarkMode,
-                            onToggleTheme = { viewModel.toggleTheme() },
-                            onSignOut = {
-                                showSettingsModal = false
-                            },
-                            appUpdateConfig = appUpdateConfig,
-                            updatesHistory = updatesHistory,
-                            appInstallations = appInstallations,
-                            updateDownloads = updateDownloads,
-                            downloadedUpdateKey = downloadedUpdateKey,
-                            completedUpdateVersionCode = completedUpdateVersionCode,
-                            completedUpdateVersionName = completedUpdateVersionName,
-                            isCheckingForUpdate = isCheckingForUpdate,
-                            updateCheckMessage = updateCheckMessage,
-                            isPublishingUpdate = isPublishingUpdate,
-                            updatePublishMessage = updatePublishMessage,
-                            onCheckForUpdates = { viewModel.checkForAppUpdate(manualTrigger = true) },
-                            onOpenUpdateDialog = {
-                                showSettingsModal = false
-                                viewModel.openUpdateDialog()
-                            },
-                            onLoadInstallations = { viewModel.loadAppInstallationsForAdmin() },
-                            onLoadUpdateDownloads = { viewModel.loadUpdateDownloadsForAdmin() },
-                            onAdminVerified = { viewModel.onAdminAuthVerified() },
-                            onUpdateDownloaded = { cfg, method ->
-                                viewModel.recordUserUpdateDownload(cfg, method)
-                            },
-                            onPublishAppUpdate = { code, name, url, notes, force, enabled, targetUser, alsoBroadcast ->
-                                viewModel.publishAppUpdateAsAdmin(
-                                    latestVersionCode = code,
-                                    latestVersionName = name,
-                                    apkDownloadUrl = url,
-                                    releaseNotes = notes,
-                                    isForceUpdate = force,
-                                    isUpdateEnabled = enabled,
-                                    targetUsername = targetUser,
-                                    alsoBroadcastAnnouncement = alsoBroadcast
-                                )
-                            },
-                            onDeleteAppUpdate = { record ->
-                                viewModel.deleteAppUpdateAsAdmin(record)
-                            },
-                            onDeleteAllReleasedUpdates = {
-                                viewModel.deleteAllReleasedUpdatesAsAdmin()
-                            },
-                            modifier = Modifier
-                                .padding(innerPad)
-                                .padding(14.dp)
-                        )
+                SettingsDialogHost(
+                    viewModel = viewModel,
+                    isDarkMode = isDarkMode,
+                    isUpdateAvailable = isUpdateAvailable,
+                    appUpdateConfig = appUpdateConfig,
+                    updatesHistory = updatesHistory,
+                    downloadedUpdateKey = downloadedUpdateKey,
+                    completedUpdateVersionCode = completedUpdateVersionCode,
+                    completedUpdateVersionName = completedUpdateVersionName,
+                    completedReleaseKeys = completedReleaseKeys,
+                    isCheckingForUpdate = isCheckingForUpdate,
+                    updateCheckMessage = updateCheckMessage,
+                    isPublishingUpdate = isPublishingUpdate,
+                    updatePublishMessage = updatePublishMessage,
+                    onDismiss = { showSettingsModal = false },
+                    onOpenUpdateDialog = {
+                        showSettingsModal = false
+                        viewModel.openUpdateDialog(isPreview = !isUpdateAvailable)
                     }
-                }
+                )
             }
 
             // WhatsApp/Instagram-style OTA App Update Modal driven by Firestore /updates & /app_config/app_update
-            if (shouldShowUpdateModal && remoteUpdate != null) {
-                AppUpdateDialog(
-                    config = remoteUpdate,
-                    onDismiss = { viewModel.dismissUpdateDialog() },
-                    isAdmin = isAdminAccount,
-                    isDeletingUpdate = isPublishingUpdate,
-                    onAdminDeleteUpdate = if (isAdminAccount) {
-                        {
-                            if (!isVerifiedCloudAdmin) {
-                                showMainAdminVerifyDialog = true
-                            } else {
-                                viewModel.deleteAllReleasedUpdatesAsAdmin()
+            if (shouldShowUpdateModal) {
+                remoteUpdate?.let { cfg ->
+                    AppUpdateDialog(
+                        config = cfg,
+                        onDismiss = { viewModel.dismissUpdateDialog() },
+                        isAdmin = isAdminAccount,
+                        isPreviewMode = isPreviewingUpdateDialog,
+                        isDeletingUpdate = isPublishingUpdate,
+                        onAdminDeleteUpdate = if (isAdminAccount) {
+                            {
+                                if (!isVerifiedCloudAdmin) {
+                                    showMainAdminVerifyDialog = true
+                                } else {
+                                    viewModel.deleteAllReleasedUpdatesAsAdmin()
+                                }
                             }
+                        } else null,
+                        onUpdateDownloaded = { downloadedCfg, method ->
+                            viewModel.recordUserUpdateDownload(downloadedCfg, method)
                         }
-                    } else null,
-                    onUpdateDownloaded = { cfg, method ->
-                        viewModel.recordUserUpdateDownload(cfg, method)
+                    )
+                }
+            } else if (isAdminAccount && showAdminV4PublishPrompt) {
+                AdminV4PublishPromptDialog(
+                    currentCloudConfig = appUpdateConfig,
+                    isPublishing = isPublishingUpdate,
+                    errorMessage = adminV4PublishError,
+                    onDismiss = { viewModel.dismissAdminV4PublishPrompt() },
+                    onPublish = { url, notes, isForce, bypassCache ->
+                        viewModel.publishV4ReleaseFromAdminPrompt(
+                            apkDownloadUrl = url,
+                            releaseNotes = notes,
+                            isForceUpdate = isForce,
+                            bypassOldCacheLocks = bypassCache
+                        )
                     }
                 )
-            } else if (showAnnouncementLaunchDialog && announcements.isNotEmpty()) {
-                // Every time the user opens the app, display the latest active announcement
+            } else if (showAnnouncementLaunchDialog && (launchPopupAnnouncements.isNotEmpty() || announcements.isNotEmpty())) {
+                // One-time popup strictly for new future announcements released by Admin
+                val isUpdateAvail = isRemoteUpdateAvailable(
+                    appUpdateConfig,
+                    currentUser?.username,
+                    downloadedUpdateKey,
+                    completedUpdateVersionCode,
+                    completedReleaseKeys,
+                    completedUpdateVersionName
+                )
                 LatestAnnouncementsLaunchDialog(
-                    announcements = announcements,
+                    announcements = launchPopupAnnouncements.ifEmpty { announcements },
                     onViewNoticesTab = {
                         viewModel.dismissAnnouncementLaunchDialog()
                         selectedTab = 1
                     },
-                    onDismiss = { viewModel.dismissAnnouncementLaunchDialog() }
+                    onDismiss = { viewModel.dismissAnnouncementLaunchDialog() },
+                    onDownloadUpdate = if (isUpdateAvail && appUpdateConfig != null) {
+                        {
+                            viewModel.dismissAnnouncementLaunchDialog()
+                            viewModel.openUpdateDialog()
+                        }
+                    } else null
                 )
             }
 
@@ -1216,22 +1135,26 @@ fun MainAppScreen(
                             Text("Cancel", color = Color.LightGray)
                         }
                     },
-                    containerColor = TitaniumDarkSurface
+                    shape = RoundedCornerShape(26.dp),
+                    containerColor = Color(0xD90A0C10)
                 )
             }
 
-            // Admin Cloud Verification Dialog (strictly kmjashwanth01@gmail.com or krsmcxofficial@gmail.com)
-            if (isAdminAccount && showMainAdminVerifyDialog) {
+            // Admin Cloud Verification Dialog (strictly kmjashwanth01@gmail.com, krsmcxofficial@gmail.com, or ks95025@gmail.com)
+            if ((isAdminAccount || isVerifiedCloudAdmin) && showMainAdminVerifyDialog) {
                 AlertDialog(
-                    onDismissRequest = { showMainAdminVerifyDialog = false },
+                    onDismissRequest = {
+                        showMainAdminVerifyDialog = false
+                        pendingDeleteUserForTools = null
+                    },
                     title = {
                         Text("Verify Admin Cloud Account", fontWeight = FontWeight.Bold, color = GoldPrimary)
                     },
                     text = {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(
-                                text = "Only authorized Admin accounts (kmjashwanth01@gmail.com, krsmcxofficial@gmail.com, or ks95025@gmail.com) can delete updates or notices in Cloud Database. Tap below to verify your Admin Cloud session:",
-                                color = Color.White,
+                                text = "Only authorized Admin accounts (kmjashwanth01@gmail.com, krsmcxofficial@gmail.com, or ks95025@gmail.com) can create, edit, or delete users, updates, or notices in Cloud Database. Tap below to verify your Admin Cloud session:",
+                                color = TextWhitePrimary,
                                 fontSize = 12.5.sp,
                                 lineHeight = 18.sp
                             )
@@ -1247,11 +1170,17 @@ fun MainAppScreen(
                                     if (com.example.data.repository.AdminCloudDatabaseRepository.isAuthorizedAdminEmail(signedEmail)) {
                                         showMainAdminVerifyDialog = false
                                         viewModel.onAdminAuthVerified()
-                                        Toast.makeText(
-                                            context,
-                                            "Admin verified ($signedEmail). Tap Delete again to confirm.",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
+                                        val pendingDelete = pendingDeleteUserForTools
+                                        if (pendingDelete != null) {
+                                            confirmedToolsDeleteUser = pendingDelete
+                                            pendingDeleteUserForTools = null
+                                        } else {
+                                            Toast.makeText(
+                                                context,
+                                                "Admin verified ($signedEmail).",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
                                     } else {
                                         Toast.makeText(
                                             context,
@@ -1268,30 +1197,1937 @@ fun MainAppScreen(
                     },
                     confirmButton = {},
                     dismissButton = {
-                        OutlinedButton(onClick = { showMainAdminVerifyDialog = false }) {
-                            Text("Close", color = Color.LightGray)
+                        OutlinedButton(onClick = {
+                            showMainAdminVerifyDialog = false
+                            pendingDeleteUserForTools = null
+                        }) {
+                            Text("Close", color = SilverPrimary)
                         }
                     },
-                    containerColor = TitaniumDarkSurface
+                    shape = RoundedCornerShape(26.dp),
+                    containerColor = Color(0xD90A0C10)
                 )
             }
 
             // Full-Screen Live Voice Orb Modal (works across all Android devices)
-            if (liveVoiceState.isVoiceModalOpen) {
-                JashxVoiceOverlay(
-                    liveVoiceState = liveVoiceState,
-                    gold999 = gold999,
-                    silver1kg = silver1kg,
-                    isMarketOpen = isMarketOpen,
-                    onDismiss = { viewModel.closeVoiceModal() },
-                    onToggleMute = { viewModel.toggleVoiceMute() },
-                    onInterruptAndListen = { viewModel.interruptVoiceAndListen() },
-                    onSubmitAudioNow = { viewModel.submitVoiceAudioNow() },
-                    onSelectPersona = { persona -> viewModel.selectVoicePersona(persona) },
-                    onToggleCaptions = { viewModel.toggleVoiceCaptions() },
-                    onToggleCaptureMode = { viewModel.toggleVoiceCaptureMode() }
+            JashxVoiceOverlayHost(viewModel = viewModel)
+
+            // MCX Gold & Silver 5-Level Order Book Market Depth Modal
+            val activeDepthContractId = marketDepthContractId
+            if (activeDepthContractId != null) {
+                MarketDepthModalHost(
+                    viewModel = viewModel,
+                    initialContractId = activeDepthContractId,
+                    onDismiss = { marketDepthContractId = null }
+                )
+            }
+
+            // Create Account Dialog from Tools
+            if (showCreateAccountFromTools) {
+                CreateAccountDialog(
+                    onDismiss = { showCreateAccountFromTools = false },
+                    onAccountCreated = { newProfile ->
+                        showCreateAccountFromTools = false
+                        Toast.makeText(context, "Account ready: @${newProfile.username}", Toast.LENGTH_SHORT).show()
+                    }
+                )
+            }
+
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarketDepthModalHost(
+    viewModel: McxViewModel,
+    initialContractId: String,
+    onDismiss: () -> Unit
+) {
+    val contracts by viewModel.contracts.collectAsState()
+    val isMarketOpen by viewModel.isMarketOpen.collectAsState()
+    val marketSessionDetail by viewModel.marketSessionDetail.collectAsState()
+    val mcxGold = remember(contracts) { contracts.firstOrNull { it.id == "mcx_gold" } }
+    val mcxSilver = remember(contracts) { contracts.firstOrNull { it.id == "mcx_silver" } }
+    MarketDepthModal(
+        mcxGold = mcxGold,
+        mcxSilver = mcxSilver,
+        initialContractId = initialContractId,
+        isMarketOpen = isMarketOpen,
+        marketSessionDetail = marketSessionDetail,
+        onDismiss = onDismiss
+    )
+}
+
+@Composable
+private fun LiquidGlassNavDockItem(
+    selected: Boolean,
+    label: String,
+    isDarkMode: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: @Composable (Color) -> Unit
+) {
+    val scale by animateFloatAsState(
+        targetValue = if (selected) 1.04f else 0.98f,
+        animationSpec = liquidGlassSpring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+        label = "dockItemScale"
+    )
+    val tint by animateColorAsState(
+        targetValue = when {
+            selected && isDarkMode -> GoldLight
+            selected && !isDarkMode -> GoldLightModeDark
+            isDarkMode -> SilverPrimary.copy(alpha = 0.78f)
+            else -> TitaniumLightTextSecondary
+        },
+        animationSpec = tween(180),
+        label = "dockIconTint"
+    )
+    val labelColor by animateColorAsState(
+        targetValue = when {
+            selected && isDarkMode -> GoldLight
+            selected && !isDarkMode -> GoldLightModeDark
+            isDarkMode -> TextMutedSecondary.copy(alpha = 0.80f)
+            else -> TitaniumLightTextSecondary
+        },
+        animationSpec = tween(180),
+        label = "dockLabelColor"
+    )
+
+    Column(
+        modifier = modifier
+            .height(50.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(RoundedCornerShape(24.dp))
+            .clickable(
+                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                indication = androidx.compose.material3.ripple(color = GoldPrimary.copy(alpha = 0.18f)),
+                onClick = onClick
+            )
+            .padding(vertical = 4.dp, horizontal = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+        ) {
+            icon(tint)
+        }
+        Spacer(modifier = Modifier.height(1.dp))
+        Text(
+            text = label,
+            color = labelColor,
+            fontSize = 9.5.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+@Composable
+private fun TopMarketClockWeatherBadge(
+    viewModel: McxViewModel,
+    isDarkMode: Boolean,
+    onRequestLocationPermission: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val marketStatusMode by viewModel.marketStatusMode.collectAsState()
+    val locationState by com.example.util.LocationServiceManager.locationState.collectAsState()
+
+    Column(
+        modifier = modifier
+            .clickable { onRequestLocationPermission() }
+            .testTag("header_location_weather_button"),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        val headerDotColor = when (marketStatusMode) {
+            com.example.model.MarketStatusMode.LIVE_MARKET -> MarketGreen
+            com.example.model.MarketStatusMode.DATA_DELAYED -> Color(0xFFFF9800)
+            com.example.model.MarketStatusMode.MARKET_CLOSED -> Color(0xFFFF5252)
+        }
+        val headerLabelColor = when (marketStatusMode) {
+            com.example.model.MarketStatusMode.LIVE_MARKET -> if (isDarkMode) MarketGreen else Color(0xFF15803D)
+            com.example.model.MarketStatusMode.DATA_DELAYED -> if (isDarkMode) Color(0xFFFF9800) else Color(0xFFC2410C)
+            com.example.model.MarketStatusMode.MARKET_CLOSED -> if (isDarkMode) Color(0xFFFF5252) else Color(0xFFB91C1C)
+        }
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val useTwoLines = maxWidth < 250.dp
+            val statusBadge: @Composable () -> Unit = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(headerDotColor)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = marketStatusMode.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = headerLabelColor,
+                        fontSize = 11.5.sp,
+                        lineHeight = 13.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.testTag("top_market_status_label")
+                    )
+                }
+            }
+            val clockLabel: @Composable () -> Unit = {
+                val liveIstClock by viewModel.liveIstClock.collectAsState()
+                Text(
+                    text = if (useTwoLines) liveIstClock else "• $liveIstClock",
+                    style = TabularNumeralStyle,
+                    color = if (isDarkMode) Color.White.copy(alpha = 0.92f) else Color(0xFF1E293B),
+                    fontSize = 11.sp,
+                    lineHeight = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.testTag("top_market_clock_label")
+                )
+            }
+            if (useTwoLines) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    statusBadge()
+                    clockLabel()
+                }
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    statusBadge()
+                    clockLabel()
+                }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = Icons.Default.LocationOn,
+                contentDescription = "Live Location & Weather",
+                tint = if (isDarkMode) GoldPrimary else Color(0xFFB45309),
+                modifier = Modifier.size(11.dp)
+            )
+            Spacer(modifier = Modifier.width(3.dp))
+            Text(
+                text = "${locationState.city}: ${String.format("%.1f", locationState.temperatureC)}°C • ${locationState.weatherCondition}",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (isDarkMode) GoldLight else Color(0xFF334155),
+                fontSize = 10.sp,
+                lineHeight = 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun LiquidGlassHeaderIconButton(
+    onClick: () -> Unit,
+    isDarkMode: Boolean,
+    testTag: String,
+    content: @Composable BoxScope.() -> Unit
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+            .testTag(testTag)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(34.dp)
+                .liquidGlassSurface(
+                    shape = CircleShape,
+                    isDarkMode = isDarkMode,
+                    elevated = false,
+                    borderWidth = 0.85.dp
+                ),
+            content = content
+        )
+    }
+}
+
+@Composable
+private fun TopAlertBellButton(
+    viewModel: McxViewModel,
+    isDarkMode: Boolean,
+    onClick: () -> Unit
+) {
+    val priceAlerts by viewModel.priceAlerts.collectAsState()
+    val activeAlertsCount = priceAlerts.count { !it.isTriggered }
+    LiquidGlassHeaderIconButton(
+        onClick = onClick,
+        isDarkMode = isDarkMode,
+        testTag = "alert_bell_button"
+    ) {
+        BadgedBox(
+            badge = {
+                if (activeAlertsCount > 0) {
+                    Badge(
+                        containerColor = GoldPrimary,
+                        contentColor = Color.Black
+                    ) {
+                        Text("$activeAlertsCount", fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        ) {
+            Icon(
+                imageVector = Icons.Default.NotificationsActive,
+                contentDescription = "Price Alerts",
+                tint = if (isDarkMode) GoldPrimary else Color(0xFFB45309),
+                modifier = Modifier.size(17.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun FloatingAdvertisementBannerHost(
+    viewModel: McxViewModel,
+    hazeState: HazeState? = null
+) {
+    val contracts by viewModel.contracts.collectAsState()
+    val activeFeed by viewModel.activeVijayFeed.collectAsState()
+    val isMarketOpen by viewModel.isMarketOpen.collectAsState()
+    val isPhysicalBullionOpen by viewModel.isPhysicalBullionOpen.collectAsState()
+    val marketStatusMode by viewModel.marketStatusMode.collectAsState()
+    val indicativeRates by viewModel.indicativeRates.collectAsState()
+    val lastValidSyncMs by viewModel.lastValidSyncMs.collectAsState()
+    val marketStatusText by viewModel.marketStatusText.collectAsState()
+    val marketSessionDetail by viewModel.marketSessionDetail.collectAsState()
+
+    val gold999 = remember(contracts) { contracts.firstOrNull { it.id == "gold_999" } }
+    val silver1kg = remember(contracts) { contracts.firstOrNull { it.id == "silver_1kg" } }
+    val mcxGold = remember(contracts) { contracts.firstOrNull { it.id == "mcx_gold" } }
+    val mcxSilver = remember(contracts) { contracts.firstOrNull { it.id == "mcx_silver" } }
+    val spotGold = remember(contracts) { contracts.firstOrNull { it.id == "spot_gold" } }
+    val spotSilver = remember(contracts) { contracts.firstOrNull { it.id == "spot_silver" } }
+    val spotInr = remember(contracts) { contracts.firstOrNull { it.id == "spot_inr" } }
+
+    FloatingAdvertisementBanner(
+        isMarketOpen = isMarketOpen,
+        marketStatusText = marketStatusText,
+        marketSessionDetail = marketSessionDetail,
+        goldRate10g = gold999?.ltp ?: activeFeed.goldBarRate10g,
+        silverRate1kg = silver1kg?.ltp ?: activeFeed.silverBarRate1kg,
+        mcxGoldLtp = mcxGold?.ltp ?: activeFeed.mcxGoldLtp,
+        mcxSilverLtp = mcxSilver?.ltp ?: activeFeed.mcxSilverLtp,
+        spotGoldUsd = spotGold?.ltp ?: activeFeed.spotGoldBid,
+        spotSilverUsd = spotSilver?.ltp ?: activeFeed.spotSilverBid,
+        spotInr = spotInr?.ltp ?: activeFeed.spotInrBid,
+        isPhysicalBullionOpen = isMarketOpen && isPhysicalBullionOpen,
+        marketStatusMode = marketStatusMode,
+        indicativeRates = indicativeRates,
+        lastValidSyncMs = lastValidSyncMs,
+        priceSource = activeFeed.priceSource,
+        liveIstClockProvider = { viewModel.liveIstClock.collectAsState().value },
+        hazeState = hazeState
+    )
+}
+
+@Composable
+private fun <T> rememberActiveState(
+    flow: StateFlow<T>,
+    isActive: Boolean
+): T {
+    val collected by flow.collectAsState()
+    val frozenState = remember(flow) { mutableStateOf(collected) }
+    SideEffect {
+        if (isActive && frozenState.value != collected) {
+            frozenState.value = collected
+        }
+    }
+    return if (isActive) collected else frozenState.value
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SettingsDialogHost(
+    viewModel: McxViewModel,
+    isDarkMode: Boolean,
+    isUpdateAvailable: Boolean,
+    appUpdateConfig: com.example.data.repository.CloudAppUpdateConfig?,
+    updatesHistory: List<com.example.data.repository.CloudAppUpdateRecord>,
+    downloadedUpdateKey: String?,
+    completedUpdateVersionCode: Long,
+    completedUpdateVersionName: String?,
+    completedReleaseKeys: Set<String>,
+    isCheckingForUpdate: Boolean,
+    updateCheckMessage: String?,
+    isPublishingUpdate: Boolean,
+    updatePublishMessage: String?,
+    onDismiss: () -> Unit,
+    onOpenUpdateDialog: () -> Unit
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val appInstallations by viewModel.appInstallations.collectAsState()
+    val updateDownloads by viewModel.updateDownloads.collectAsState()
+    val cloudUserAccounts by viewModel.cloudUserAccounts.collectAsState()
+    val loginEvents by viewModel.loginEvents.collectAsState()
+
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        LiquidGlassBackdrop(isDarkMode = isDarkMode) {
+            Scaffold(
+                topBar = {
+                    TopAppBar(
+                        title = {
+                            Text(
+                                text = "Settings & Accounts",
+                                fontWeight = FontWeight.Bold,
+                                color = GoldPrimary,
+                                fontSize = 17.sp
+                            )
+                        },
+                        navigationIcon = {
+                            IconButton(onClick = onDismiss) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back",
+                                    tint = if (isDarkMode) Color.White else Color(0xFF0F172A)
+                                )
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = if (isDarkMode) LiquidGlassTokens.DarkGlassElevatedTop else LiquidGlassTokens.LightGlassElevatedTop
+                        )
+                    )
+                },
+                containerColor = Color.Transparent
+            ) { innerPad ->
+                SettingsView(
+                    isDarkMode = isDarkMode,
+                    onToggleTheme = { viewModel.toggleTheme() },
+                    onSignOut = onDismiss,
+                    appUpdateConfig = appUpdateConfig,
+                    updatesHistory = updatesHistory,
+                    appInstallations = appInstallations,
+                    updateDownloads = updateDownloads,
+                    cloudUserAccounts = cloudUserAccounts,
+                    loginEvents = loginEvents,
+                    downloadedUpdateKey = downloadedUpdateKey,
+                    completedUpdateVersionCode = completedUpdateVersionCode,
+                    completedUpdateVersionName = completedUpdateVersionName,
+                    completedReleaseKeys = completedReleaseKeys,
+                    isCheckingForUpdate = isCheckingForUpdate,
+                    updateCheckMessage = updateCheckMessage,
+                    isPublishingUpdate = isPublishingUpdate,
+                    updatePublishMessage = updatePublishMessage,
+                    onCheckForUpdates = { viewModel.checkForAppUpdate(manualTrigger = true) },
+                    onOpenUpdateDialog = onOpenUpdateDialog,
+                    onLoadInstallations = { viewModel.loadAppInstallationsForAdmin() },
+                    onLoadUpdateDownloads = { viewModel.loadUpdateDownloadsForAdmin() },
+                    onLoadCloudUsers = { viewModel.loadCloudUserAccountsForAdmin() },
+                    onLoadLoginEvents = { viewModel.loadLoginEventsForAdmin() },
+                    onAdminVerified = { viewModel.onAdminAuthVerified() },
+                    onUpdateDownloaded = { cfg, method ->
+                        viewModel.recordUserUpdateDownload(cfg, method)
+                    },
+                    onPublishAppUpdate = { code, name, url, notes, force, enabled, targetUser, alsoBroadcast ->
+                        onDismiss()
+                        viewModel.publishAppUpdateAsAdmin(
+                            latestVersionCode = code,
+                            latestVersionName = name,
+                            apkDownloadUrl = url,
+                            releaseNotes = notes,
+                            isForceUpdate = force,
+                            isUpdateEnabled = enabled,
+                            targetUsername = targetUser,
+                            alsoBroadcastAnnouncement = alsoBroadcast
+                        )
+                    },
+                    onDeleteAppUpdate = { record ->
+                        viewModel.deleteAppUpdateAsAdmin(record)
+                    },
+                    onDeleteAllReleasedUpdates = {
+                        viewModel.deleteAllReleasedUpdatesAsAdmin()
+                    },
+                    onDeleteUserAccountAsAdmin = { targetUser, pin ->
+                        viewModel.deleteUserAccountAsAdmin(targetUser, pin) { _, msg ->
+                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        }
+                    },
+                    onBroadcastCurrentUpdateToAllUsers = { bypassCache ->
+                        viewModel.broadcastCurrentUpdateToAllUsersAsAdmin(bypassCache)
+                    },
+                    onBroadcastCurrentUpdateWithDetails = { bypassCache, apkUrl, releaseNotes, isForce ->
+                        viewModel.broadcastCurrentUpdateToAllUsersAsAdmin(
+                            bypassOldCacheLocks = bypassCache,
+                            isForceUpdate = isForce,
+                            preferredApkUrl = apkUrl,
+                            preferredReleaseNotes = releaseNotes
+                        )
+                    },
+                    modifier = Modifier
+                        .padding(innerPad)
+                        .padding(14.dp)
                 )
             }
         }
     }
 }
+
+@Composable
+private fun LiveDashboardTabContent(
+    viewModel: McxViewModel,
+    isActiveTab: Boolean,
+    isDarkMode: Boolean,
+    chartRange: String,
+    onChartRangeChange: (String) -> Unit,
+    appUpdateConfig: com.example.data.repository.CloudAppUpdateConfig?,
+    currentUsername: String?,
+    downloadedUpdateKey: String?,
+    completedUpdateVersionCode: Long,
+    completedReleaseKeys: Set<String>,
+    completedUpdateVersionName: String?,
+    isAdminAccount: Boolean,
+    isVerifiedCloudAdmin: Boolean,
+    announcements: List<com.example.data.repository.CloudAnnouncement>,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+    onOpenNoticesTab: () -> Unit,
+    onOpenMarketDepth: (String) -> Unit,
+    onRequestAdminVerify: () -> Unit,
+    onRequestBannerDeleteConfirm: () -> Unit
+) {
+    val listState = rememberLazyListState()
+    val hasRemoteUpdate = remember(
+        appUpdateConfig,
+        currentUsername,
+        downloadedUpdateKey,
+        completedUpdateVersionCode,
+        completedReleaseKeys,
+        completedUpdateVersionName
+    ) {
+        appUpdateConfig != null && isRemoteUpdateAvailable(
+            config = appUpdateConfig,
+            currentUsername = currentUsername,
+            downloadedReleaseKey = downloadedUpdateKey,
+            completedVersionCode = completedUpdateVersionCode,
+            completedReleaseKeys = completedReleaseKeys,
+            completedVersionName = completedUpdateVersionName
+        )
+    }
+
+    LazyColumn(
+        state = listState,
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("home_live_list"),
+        contentPadding = contentPadding,
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        if (hasRemoteUpdate && appUpdateConfig != null) {
+            item(key = "home_update_banner", contentType = "update_banner") {
+                AppUpdateBanner(
+                    config = appUpdateConfig,
+                    onOpenDialog = { viewModel.openUpdateDialog() },
+                    isAdmin = isAdminAccount,
+                    onAdminDeleteUpdate = if (isAdminAccount) {
+                        {
+                            if (!isVerifiedCloudAdmin) {
+                                onRequestAdminVerify()
+                            } else {
+                                onRequestBannerDeleteConfirm()
+                            }
+                        }
+                    } else null
+                )
+            }
+        }
+
+        if (announcements.isNotEmpty()) {
+            item(key = "home_latest_announcement", contentType = "announcement_banner") {
+                LiquidGlassCard(
+                    shape = RoundedCornerShape(16.dp),
+                    isDarkMode = isDarkMode,
+                    accentTint = GoldPrimary,
+                    elevated = true,
+                    borderWidth = 1.2.dp,
+                    onClick = onOpenNoticesTab,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_official_announcements_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.Campaign,
+                                    contentDescription = "Official Announcement",
+                                    tint = GoldPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "LATEST KRS ANNOUNCEMENT",
+                                    color = if (isDarkMode) GoldPrimary else Color(0xFFB45309),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                            Text(
+                                text = "View All (${announcements.size}) >",
+                                color = if (isDarkMode) GoldLight else Color(0xFFB45309),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        val latestItem = announcements.first()
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = latestItem.title,
+                                color = if (isDarkMode) Color.White else Color(0xFF0F172A),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = latestItem.message,
+                                color = if (isDarkMode) Color.LightGray else Color(0xFF334155),
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "home_physical_bullion", contentType = "physical_bullion_table") {
+            HomePhysicalBullionSection(viewModel = viewModel, isActiveTab = isActiveTab)
+        }
+
+        item(key = "home_mcx_futures", contentType = "mcx_futures_table") {
+            HomeMcxFuturesSection(
+                viewModel = viewModel,
+                isActiveTab = isActiveTab,
+                onOpenMarketDepth = onOpenMarketDepth
+            )
+        }
+
+        item(key = "home_spot_cent", contentType = "spot_cent_table") {
+            HomeSpotCentSection(viewModel = viewModel, isActiveTab = isActiveTab)
+        }
+
+        item(key = "home_widget_promo", contentType = "widget_promo_card") {
+            HomeWidgetPromoSection(viewModel = viewModel, isActiveTab = isActiveTab)
+        }
+
+        item(key = "home_krs_rate_board", contentType = "krs_rate_board") {
+            HomeKrsRateBoardSection(viewModel = viewModel, isActiveTab = isActiveTab)
+        }
+
+        item(key = "home_live_chart", contentType = "live_tick_chart") {
+            HomeLiveChartSection(
+                viewModel = viewModel,
+                isActiveTab = isActiveTab,
+                chartRange = chartRange,
+                onChartRangeChange = onChartRangeChange
+            )
+        }
+
+        item(key = "home_order_book", contentType = "order_book_depth") {
+            HomeOrderBookSection(
+                viewModel = viewModel,
+                isActiveTab = isActiveTab,
+                onOpenMarketDepth = onOpenMarketDepth
+            )
+        }
+
+        item(key = "home_city_rates", contentType = "city_rates") {
+            HomeCityRatesSection(viewModel = viewModel, isActiveTab = isActiveTab)
+        }
+
+        item(key = "home_bottom_spacer", contentType = "spacer") {
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun HomePhysicalBullionSection(viewModel: McxViewModel, isActiveTab: Boolean) {
+    val contracts = rememberActiveState(viewModel.contracts, isActiveTab)
+    val isMarketOpen = rememberActiveState(viewModel.isMarketOpen, isActiveTab)
+    val isPhysicalBullionOpen = rememberActiveState(viewModel.isPhysicalBullionOpen, isActiveTab)
+    val marketSessionDetail = rememberActiveState(viewModel.marketSessionDetail, isActiveTab)
+    val liveIstClock = rememberActiveState(viewModel.liveIstClock, isActiveTab)
+    val gold999 = remember(contracts) { contracts.firstOrNull { it.id == "gold_999" } }
+    val silver1kg = remember(contracts) { contracts.firstOrNull { it.id == "silver_1kg" } }
+    PhysicalBullionTableView(
+        physicalGold = gold999,
+        physicalSilver = silver1kg,
+        isPhysicalBullionOpen = isMarketOpen && isPhysicalBullionOpen,
+        marketSessionDetail = marketSessionDetail,
+        liveIstClock = liveIstClock
+    )
+}
+
+@Composable
+private fun HomeMcxFuturesSection(
+    viewModel: McxViewModel,
+    isActiveTab: Boolean,
+    onOpenMarketDepth: (String) -> Unit
+) {
+    val contracts = rememberActiveState(viewModel.contracts, isActiveTab)
+    val isMarketOpen = rememberActiveState(viewModel.isMarketOpen, isActiveTab)
+    val marketSessionDetail = rememberActiveState(viewModel.marketSessionDetail, isActiveTab)
+    val liveIstClock = rememberActiveState(viewModel.liveIstClock, isActiveTab)
+    val mcxGold = remember(contracts) { contracts.firstOrNull { it.id == "mcx_gold" } }
+    val mcxSilver = remember(contracts) { contracts.firstOrNull { it.id == "mcx_silver" } }
+    McxFuturesTableView(
+        mcxGold = mcxGold,
+        mcxSilver = mcxSilver,
+        isMarketOpen = isMarketOpen,
+        marketSessionDetail = marketSessionDetail,
+        liveIstClock = liveIstClock,
+        onOpenMarketDepth = onOpenMarketDepth
+    )
+}
+
+@Composable
+private fun HomeSpotCentSection(viewModel: McxViewModel, isActiveTab: Boolean) {
+    val contracts = rememberActiveState(viewModel.contracts, isActiveTab)
+    val isMarketOpen = rememberActiveState(viewModel.isMarketOpen, isActiveTab)
+    val marketSessionDetail = rememberActiveState(viewModel.marketSessionDetail, isActiveTab)
+    val liveIstClock = rememberActiveState(viewModel.liveIstClock, isActiveTab)
+    val spotGold = remember(contracts) { contracts.firstOrNull { it.id == "spot_gold" } }
+    val spotSilver = remember(contracts) { contracts.firstOrNull { it.id == "spot_silver" } }
+    val spotInr = remember(contracts) { contracts.firstOrNull { it.id == "spot_inr" } }
+    SpotRatesCentTableView(
+        spotGold = spotGold,
+        spotSilver = spotSilver,
+        spotInr = spotInr,
+        isMarketOpen = isMarketOpen,
+        marketSessionDetail = marketSessionDetail,
+        liveIstClock = liveIstClock
+    )
+}
+
+@Composable
+private fun HomeWidgetPromoSection(viewModel: McxViewModel, isActiveTab: Boolean) {
+    val contracts = rememberActiveState(viewModel.contracts, isActiveTab)
+    val historyMap = rememberActiveState(viewModel.historyMap, isActiveTab)
+    val isMarketOpen = rememberActiveState(viewModel.isMarketOpen, isActiveTab)
+    val isPhysicalBullionOpen = rememberActiveState(viewModel.isPhysicalBullionOpen, isActiveTab)
+    val marketSessionDetail = rememberActiveState(viewModel.marketSessionDetail, isActiveTab)
+    val marketStatusMode = rememberActiveState(viewModel.marketStatusMode, isActiveTab)
+    val indicativeRates = rememberActiveState(viewModel.indicativeRates, isActiveTab)
+    val lastValidSyncMs = rememberActiveState(viewModel.lastValidSyncMs, isActiveTab)
+
+    val gold999 = remember(contracts) { contracts.firstOrNull { it.id == "gold_999" } }
+    val silver1kg = remember(contracts) { contracts.firstOrNull { it.id == "silver_1kg" } }
+    val mcxSilver = remember(contracts) { contracts.firstOrNull { it.id == "mcx_silver" } }
+    val spotGold = remember(contracts) { contracts.firstOrNull { it.id == "spot_gold" } }
+    val spotSilver = remember(contracts) { contracts.firstOrNull { it.id == "spot_silver" } }
+    val spotInr = remember(contracts) { contracts.firstOrNull { it.id == "spot_inr" } }
+
+    HomeScreenWidgetPromoCard(
+        goldContract = gold999,
+        silverContract = silver1kg,
+        mcxSilverContract = mcxSilver,
+        spotGoldContract = spotGold,
+        spotSilverContract = spotSilver,
+        spotInrContract = spotInr,
+        isMarketOpen = isMarketOpen,
+        isPhysicalBullionOpen = isMarketOpen && isPhysicalBullionOpen,
+        marketSessionDetail = marketSessionDetail,
+        marketStatusMode = marketStatusMode,
+        indicativeRates = indicativeRates,
+        lastValidSyncMs = lastValidSyncMs,
+        goldHistory = historyMap["gold_999"].orEmpty(),
+        silverHistory = historyMap["silver_1kg"].orEmpty(),
+        liveIstClockProvider = { rememberActiveState(viewModel.liveIstClock, isActiveTab) }
+    )
+}
+
+@Composable
+private fun HomeKrsRateBoardSection(viewModel: McxViewModel, isActiveTab: Boolean) {
+    val contracts = rememberActiveState(viewModel.contracts, isActiveTab)
+    val selectedContractId = rememberActiveState(viewModel.selectedContractId, isActiveTab)
+    val isMarketOpen = rememberActiveState(viewModel.isMarketOpen, isActiveTab)
+    val isPhysicalBullionOpen = rememberActiveState(viewModel.isPhysicalBullionOpen, isActiveTab)
+    val marketSessionDetail = rememberActiveState(viewModel.marketSessionDetail, isActiveTab)
+    VijayBullionRateBoard(
+        contracts = contracts,
+        selectedContractId = selectedContractId,
+        onSelectContract = { viewModel.selectContract(it) },
+        isMarketOpen = isMarketOpen,
+        isPhysicalBullionOpen = isMarketOpen && isPhysicalBullionOpen,
+        marketSessionDetail = marketSessionDetail
+    )
+}
+
+@Composable
+private fun HomeLiveChartSection(
+    viewModel: McxViewModel,
+    isActiveTab: Boolean,
+    chartRange: String,
+    onChartRangeChange: (String) -> Unit
+) {
+    val selectedContract = rememberActiveState(viewModel.selectedContract, isActiveTab)
+    val selectedContractId = rememberActiveState(viewModel.selectedContractId, isActiveTab)
+    val historyMap = rememberActiveState(viewModel.historyMap, isActiveTab)
+    val isMarketOpen = rememberActiveState(viewModel.isMarketOpen, isActiveTab)
+    val marketSessionDetail = rememberActiveState(viewModel.marketSessionDetail, isActiveTab)
+    val historyPoints = remember(historyMap, selectedContractId) {
+        historyMap[selectedContractId] ?: emptyList()
+    }
+    LiveTickChart(
+        contract = selectedContract,
+        selectedRange = chartRange,
+        onSelectRange = onChartRangeChange,
+        isMarketOpen = isMarketOpen,
+        marketSessionDetail = marketSessionDetail,
+        historyPoints = historyPoints
+    )
+}
+
+@Composable
+private fun HomeOrderBookSection(
+    viewModel: McxViewModel,
+    isActiveTab: Boolean,
+    onOpenMarketDepth: (String) -> Unit
+) {
+    val selectedContract = rememberActiveState(viewModel.selectedContract, isActiveTab)
+    val isMarketOpen = rememberActiveState(viewModel.isMarketOpen, isActiveTab)
+    val marketSessionDetail = rememberActiveState(viewModel.marketSessionDetail, isActiveTab)
+    OrderBookDepthView(
+        contract = selectedContract,
+        isMarketOpen = isMarketOpen,
+        marketSessionDetail = marketSessionDetail,
+        onOpenMarketDepthModal = onOpenMarketDepth
+    )
+}
+
+@Composable
+private fun HomeCityRatesSection(viewModel: McxViewModel, isActiveTab: Boolean) {
+    val cityRates = rememberActiveState(viewModel.cityRates, isActiveTab)
+    val isMarketOpen = rememberActiveState(viewModel.isMarketOpen, isActiveTab)
+    val marketSessionDetail = rememberActiveState(viewModel.marketSessionDetail, isActiveTab)
+    CityRatesView(
+        cityRates = cityRates,
+        isMarketOpen = isMarketOpen,
+        marketSessionDetail = marketSessionDetail
+    )
+}
+
+@Composable
+private fun JashxAiTabContent(
+    viewModel: McxViewModel,
+    isActiveTab: Boolean,
+    contentPadding: PaddingValues = PaddingValues(12.dp)
+) {
+    val contracts = rememberActiveState(viewModel.contracts, isActiveTab)
+    val isMarketOpen = rememberActiveState(viewModel.isMarketOpen, isActiveTab)
+    val aiAnalysisText = rememberActiveState(viewModel.aiAnalysisText, isActiveTab)
+    val isGeneratingAi = rememberActiveState(viewModel.isGeneratingAi, isActiveTab)
+    val aiErrorMessage = rememberActiveState(viewModel.aiErrorMessage, isActiveTab)
+    val livePrediction = rememberActiveState(viewModel.livePrediction, isActiveTab)
+    val chatMessages = rememberActiveState(viewModel.chatMessages, isActiveTab)
+    val liveVoiceState = rememberActiveState(viewModel.liveVoiceState, isActiveTab)
+
+    val gold999 = remember(contracts) { contracts.firstOrNull { it.id == "gold_999" } }
+    val silver1kg = remember(contracts) { contracts.firstOrNull { it.id == "silver_1kg" } }
+    val mcxGold = remember(contracts) { contracts.firstOrNull { it.id == "mcx_gold" } }
+    val mcxSilver = remember(contracts) { contracts.firstOrNull { it.id == "mcx_silver" } }
+    val spotGold = remember(contracts) { contracts.firstOrNull { it.id == "spot_gold" } }
+    val spotInr = remember(contracts) { contracts.firstOrNull { it.id == "spot_inr" } }
+
+    JashxAiMarketAnalystView(
+        gold999 = gold999,
+        silver1kg = silver1kg,
+        mcxGold = mcxGold,
+        mcxSilver = mcxSilver,
+        spotGold = spotGold,
+        spotInr = spotInr,
+        isMarketOpen = isMarketOpen,
+        aiAnalysisText = aiAnalysisText,
+        isGenerating = isGeneratingAi,
+        errorMessage = aiErrorMessage,
+        prediction = livePrediction,
+        chatMessages = chatMessages,
+        liveVoiceState = liveVoiceState,
+        onStartLiveVoice = { viewModel.startLiveVoice(openModal = true) },
+        onStopLiveVoice = { viewModel.closeVoiceModal() },
+        onSelectVoicePersona = { persona -> viewModel.selectVoicePersona(persona) },
+        onClearVoiceError = { viewModel.clearLiveVoiceError() },
+        onGenerateAnalysis = { viewModel.requestAiAnalysis() },
+        onRefreshPrediction = { viewModel.refreshPrediction() },
+        onRefreshLiveFeeds = { viewModel.refreshGeminiLiveFeedsNow(force = true) },
+        onAskQuestion = { query -> viewModel.askAiQuestion(query) },
+        contentPadding = contentPadding
+    )
+}
+
+@Composable
+private fun ChartsTabContent(
+    viewModel: McxViewModel,
+    isActiveTab: Boolean,
+    contentPadding: PaddingValues = PaddingValues(12.dp)
+) {
+    val contracts = rememberActiveState(viewModel.contracts, isActiveTab)
+    val historyMap = rememberActiveState(viewModel.historyMap, isActiveTab)
+    val isMarketOpen = rememberActiveState(viewModel.isMarketOpen, isActiveTab)
+    val isPhysicalBullionOpen = rememberActiveState(viewModel.isPhysicalBullionOpen, isActiveTab)
+    val marketSessionDetail = rememberActiveState(viewModel.marketSessionDetail, isActiveTab)
+
+    LiveChartsDashboardView(
+        contracts = contracts,
+        historyMap = historyMap,
+        isMarketOpen = isMarketOpen,
+        isPhysicalBullionOpen = isMarketOpen && isPhysicalBullionOpen,
+        marketSessionDetail = marketSessionDetail,
+        isActiveTab = isActiveTab,
+        contentPadding = contentPadding,
+        liveIstClockProvider = { rememberActiveState(viewModel.liveIstClock, isActiveTab) }
+    )
+}
+
+@Composable
+private fun ToolsBullionSubTabContent(
+    viewModel: McxViewModel,
+    isActiveTab: Boolean,
+    bottomPadding: androidx.compose.ui.unit.Dp = 12.dp
+) {
+    val listState = rememberLazyListState()
+
+    LazyColumn(
+        state = listState,
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("tools_bullion_list"),
+        contentPadding = PaddingValues(bottom = bottomPadding),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item(key = "tools_widget_promo", contentType = "widget_promo_card") {
+            HomeWidgetPromoSection(viewModel = viewModel, isActiveTab = isActiveTab)
+        }
+
+        item(key = "tools_city_rates", contentType = "city_rates") {
+            HomeCityRatesSection(viewModel = viewModel, isActiveTab = isActiveTab)
+        }
+
+        item(key = "tools_jewelry_calc", contentType = "jewelry_calculator") {
+            ToolsJewelryCalculatorSection(viewModel = viewModel, isActiveTab = isActiveTab)
+        }
+
+        item(key = "tools_bullion_spacer", contentType = "spacer") {
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun ToolsJewelryCalculatorSection(viewModel: McxViewModel, isActiveTab: Boolean) {
+    val contracts = rememberActiveState(viewModel.contracts, isActiveTab)
+    val activeFeed = rememberActiveState(viewModel.activeVijayFeed, isActiveTab)
+    val gold999 = remember(contracts) { contracts.firstOrNull { it.id == "gold_999" } }
+    val currentGoldLtp = gold999?.ltp ?: activeFeed.goldBarRate10g
+
+    var jewelryPurity by remember { mutableStateOf(GoldPurity.K22_916) }
+    var jewelryWeightGrams by remember { mutableDoubleStateOf(8.0) }
+    var jewelryMakingType by remember { mutableStateOf(MakingChargeType.PERCENTAGE) }
+    var jewelryMakingRate by remember { mutableDoubleStateOf(12.0) }
+    var jewelryIncludeHallmark by remember { mutableStateOf(true) }
+
+    val jewelryBreakdown = remember(
+        currentGoldLtp,
+        jewelryPurity,
+        jewelryWeightGrams,
+        jewelryMakingType,
+        jewelryMakingRate,
+        jewelryIncludeHallmark
+    ) {
+        if (currentGoldLtp <= 0.0) null
+        else {
+            val baseRatePerGram = (currentGoldLtp / 10.0) * jewelryPurity.purityFactor
+            val metalVal = baseRatePerGram * jewelryWeightGrams
+            val makingAmt = when (jewelryMakingType) {
+                MakingChargeType.PERCENTAGE -> metalVal * (jewelryMakingRate / 100.0)
+                MakingChargeType.FLAT_PER_GRAM -> jewelryMakingRate * jewelryWeightGrams
+            }
+            val hallmark = if (jewelryIncludeHallmark) 45.0 else 0.0
+            val subtotal = metalVal + makingAmt + hallmark
+            val gst = subtotal * 0.03
+            val halfGst = gst / 2.0
+            JewelryBillBreakdown(
+                purity = jewelryPurity,
+                weightGrams = jewelryWeightGrams,
+                baseRatePerGram = baseRatePerGram,
+                metalValue = metalVal,
+                makingChargeAmount = makingAmt,
+                hallmarkFee = hallmark,
+                subtotal = subtotal,
+                cgstAmount = halfGst,
+                sgstAmount = halfGst,
+                totalGst = gst,
+                grandTotal = subtotal + gst
+            )
+        }
+    }
+
+    JewelryCalculatorView(
+        liveGoldLtp = currentGoldLtp,
+        purity = jewelryPurity,
+        weightGrams = jewelryWeightGrams,
+        makingType = jewelryMakingType,
+        makingRate = jewelryMakingRate,
+        includeHallmark = jewelryIncludeHallmark,
+        billBreakdown = jewelryBreakdown,
+        onPurityChange = { jewelryPurity = it },
+        onWeightChange = { jewelryWeightGrams = it },
+        onMakingTypeChange = { jewelryMakingType = it },
+        onMakingRateChange = { jewelryMakingRate = it },
+        onToggleHallmark = { jewelryIncludeHallmark = it }
+    )
+}
+
+@Composable
+private fun ToolsAccountSubTabContent(
+    viewModel: McxViewModel,
+    currentUser: com.example.util.UserProfile?,
+    appUpdateConfig: com.example.data.repository.CloudAppUpdateConfig?,
+    isDarkMode: Boolean,
+    isAdminAccount: Boolean,
+    isVerifiedCloudAdmin: Boolean,
+    confirmedToolsDeleteUser: String?,
+    onConsumeConfirmedToolsDelete: () -> Unit,
+    onOpenSettingsModal: () -> Unit,
+    onOpenCreateAccountModal: () -> Unit,
+    onRequestAdminVerifyForDelete: (String) -> Unit,
+    onFirebaseEmailUpdated: (String) -> Unit,
+    bottomPadding: androidx.compose.ui.unit.Dp = 14.dp
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val listState = rememberLazyListState()
+    val hasAdminAccess = isAdminAccount || isVerifiedCloudAdmin
+
+    var userToDeleteWithPinInTools by remember { mutableStateOf<String?>(null) }
+    var adminPinInputInTools by remember { mutableStateOf("") }
+    var pinErrorTextInTools by remember { mutableStateOf<String?>(null) }
+    var userSearchQueryInTools by remember { mutableStateOf("") }
+
+    LaunchedEffect(confirmedToolsDeleteUser) {
+        if (!confirmedToolsDeleteUser.isNullOrBlank()) {
+            userToDeleteWithPinInTools = confirmedToolsDeleteUser
+            adminPinInputInTools = ""
+            pinErrorTextInTools = null
+            onConsumeConfirmedToolsDelete()
+        }
+    }
+
+    val filteredInTools: List<com.example.ui.components.UnifiedUserEntry> = if (hasAdminAccess) {
+        val allAccounts by com.example.util.UserAccountManager.allAccounts.collectAsState()
+        val deletedUserHandles by com.example.util.UserAccountManager.deletedUserHandles.collectAsState()
+        val appInstallations by viewModel.appInstallations.collectAsState()
+        val updateDownloads by viewModel.updateDownloads.collectAsState()
+        val cloudUserAccounts by viewModel.cloudUserAccounts.collectAsState()
+        val loginEvents by viewModel.loginEvents.collectAsState()
+
+        val latestTargetBuildInMain = maxOf(
+            BuildConfig.VERSION_CODE.toLong(),
+            appUpdateConfig?.latestVersionCode ?: BuildConfig.VERSION_CODE.toLong()
+        )
+        val unifiedUsersList = remember(
+            cloudUserAccounts,
+            appInstallations,
+            updateDownloads,
+            loginEvents,
+            allAccounts,
+            deletedUserHandles,
+            latestTargetBuildInMain
+        ) {
+            com.example.ui.components.buildUnifiedUsersList(
+                isAdminAccess = true,
+                cloudUserAccounts = cloudUserAccounts,
+                appInstallations = appInstallations,
+                updateDownloads = updateDownloads,
+                loginEvents = loginEvents,
+                allAccounts = allAccounts,
+                latestTargetVersionCode = latestTargetBuildInMain
+            )
+        }
+        remember(unifiedUsersList, userSearchQueryInTools) {
+            if (userSearchQueryInTools.isBlank()) unifiedUsersList
+            else {
+                val q = userSearchQueryInTools.trim().lowercase()
+                unifiedUsersList.filter {
+                    it.username.lowercase().contains(q) ||
+                        it.name.lowercase().contains(q) ||
+                        it.city.lowercase().contains(q) ||
+                        it.phone.lowercase().contains(q) ||
+                        it.email.lowercase().contains(q)
+                }
+            }
+        }
+    } else {
+        emptyList()
+    }
+
+    LazyColumn(
+        state = listState,
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("tools_account_list"),
+        contentPadding = PaddingValues(bottom = bottomPadding),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // 1. Current User Profile Card
+        item(key = "tools_profile_card", contentType = "profile_card") {
+            LiquidGlassCard(
+                shape = RoundedCornerShape(18.dp),
+                isDarkMode = isDarkMode,
+                accentTint = GoldPrimary,
+                elevated = true,
+                borderWidth = 1.2.dp,
+                onClick = onOpenSettingsModal,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("tools_settings_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            val activeInitials = (currentUser?.name ?: "Jashwanth").split(" ")
+                                .mapNotNull { it.firstOrNull()?.toString() }
+                                .take(2).joinToString("").uppercase()
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(GoldPrimary)
+                                    .border(1.5.dp, GoldLight, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = activeInitials.ifBlank { "KJ" },
+                                    color = Color.Black,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                            Column {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = currentUser?.name ?: "Jashwanth",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isDarkMode) Color.White else Color(0xFF0F172A)
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = if (isAdminAccount) GoldPrimary else MarketGreenGlow
+                                    ) {
+                                        Text(
+                                            text = if (isAdminAccount) "ADMIN" else "USER",
+                                            color = if (isAdminAccount) Color.Black else MarketGreen,
+                                            fontSize = 8.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "@${currentUser?.username ?: "jashwanth"} • ${currentUser?.role ?: "Bullion Trader"}",
+                                    color = GoldLight,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = if (isDarkMode) TitaniumBorder else Color(0xFFE2E8F0))
+
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        val phone = currentUser?.phone.orEmpty()
+                        val city = currentUser?.city ?: "Coimbatore"
+                        val email = currentUser?.email.orEmpty()
+                        if (phone.isNotBlank() || city.isNotBlank()) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                if (phone.isNotBlank()) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Icon(Icons.Default.Phone, contentDescription = null, tint = GoldLight, modifier = Modifier.size(13.dp))
+                                        Text(phone, color = if (isDarkMode) Color.LightGray else Color(0xFF334155), fontSize = 11.sp)
+                                    }
+                                }
+                                if (city.isNotBlank()) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Icon(Icons.Default.LocationOn, contentDescription = null, tint = GoldLight, modifier = Modifier.size(13.dp))
+                                        Text(city, color = if (isDarkMode) Color.LightGray else Color(0xFF334155), fontSize = 11.sp)
+                                    }
+                                }
+                            }
+                        }
+                        if (email.isNotBlank()) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Icon(Icons.Default.Email, contentDescription = null, tint = GoldLight, modifier = Modifier.size(13.dp))
+                                Text(email, color = GoldLight.copy(alpha = 0.9f), fontSize = 11.sp)
+                            }
+                        }
+                        val openTime = currentUser?.lastOpenedAt?.takeIf { it > 0L } ?: System.currentTimeMillis()
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Icon(Icons.Default.Schedule, contentDescription = "Last Opened Date & Time", tint = GoldPrimary, modifier = Modifier.size(13.dp))
+                            Text(
+                                text = "Last opened: ${formatLastUsedDateTime(openTime)}",
+                                color = GoldLight,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.testTag("current_user_last_opened")
+                            )
+                        }
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = onOpenCreateAccountModal,
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = GoldPrimary),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, GoldPrimary),
+                            modifier = Modifier.weight(1f).height(40.dp).testTag("btn_tools_create_account")
+                        ) {
+                            Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Switch / Create", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Button(
+                            onClick = onOpenSettingsModal,
+                            colors = ButtonDefaults.buttonColors(containerColor = GoldPrimary, contentColor = Color.Black),
+                            modifier = Modifier.weight(1f).height(40.dp).testTag("btn_tools_open_settings_modal")
+                        ) {
+                            Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("All Settings", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. 4-Digit App Lock & Biometrics
+        item(key = "tools_app_lock", contentType = "app_lock_card") {
+            LiquidGlassCard(
+                shape = RoundedCornerShape(18.dp),
+                isDarkMode = isDarkMode,
+                elevated = true,
+                borderWidth = 1.dp,
+                modifier = Modifier.fillMaxWidth().testTag("tools_app_lock_card")
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = null,
+                                tint = GoldPrimary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = "4-Digit PIN App Lock & Security",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isDarkMode) Color.White else Color(0xFF0F172A)
+                                )
+                                val isPinConfigured = !currentUser?.pin4Digit.isNullOrBlank()
+                                Text(
+                                    text = if (isPinConfigured) "App Lock is ACTIVE • Protected by 4-digit PIN" else "No PIN set • Tap below to configure",
+                                    color = if (isPinConfigured) MarketGreen else Color.LightGray,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { com.example.util.UserAccountManager.lockApp() },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isDarkMode) Color(0x5220242C) else Color(0xFF1E293B),
+                                contentColor = GoldPrimary
+                            ),
+                            border = androidx.compose.foundation.BorderStroke(0.85.dp, GoldPrimary.copy(alpha = 0.55f)),
+                            modifier = Modifier.weight(1f).height(40.dp).testTag("btn_tools_lock_now")
+                        ) {
+                            Icon(Icons.Default.LockClock, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Lock App Now", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = onOpenSettingsModal,
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = if (isDarkMode) Color.White else Color(0xFF0F172A)),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, if (isDarkMode) TitaniumBorder else Color(0xFFCBD5E1)),
+                            modifier = Modifier.weight(1f).height(40.dp)
+                        ) {
+                            Text("Configure PIN", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Registered Users Directory — Admin-only, virtualized across LazyColumn items
+        if (hasAdminAccess) {
+            item(key = "tools_users_header", contentType = "users_header") {
+                LiquidGlassCard(
+                    shape = RoundedCornerShape(18.dp),
+                    isDarkMode = isDarkMode,
+                    accentTint = GoldPrimary,
+                    elevated = true,
+                    borderWidth = 1.2.dp,
+                    modifier = Modifier.fillMaxWidth().testTag("tools_registered_users_card")
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        val updatedToolsCount = filteredInTools.count { it.isUpdatedToLatest }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Default.PeopleAlt, contentDescription = null, tint = GoldPrimary, modifier = Modifier.size(20.dp))
+                                Text(
+                                    text = "Registered Users (${filteredInTools.size})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isDarkMode) Color.White else Color(0xFF0F172A)
+                                )
+                                if (filteredInTools.isNotEmpty()) {
+                                    Surface(shape = RoundedCornerShape(4.dp), color = MarketGreenGlow) {
+                                        Text(
+                                            text = "Updated: $updatedToolsCount/${filteredInTools.size}",
+                                            color = MarketGreen,
+                                            fontSize = 8.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                                                .testTag("tools_updated_users_count_badge")
+                                        )
+                                    }
+                                }
+                            }
+                            IconButton(
+                                onClick = {
+                                    com.example.util.UserAccountManager.syncAllAccountsToCloudNow(force = true)
+                                    viewModel.loadCloudUserAccountsForAdmin()
+                                    viewModel.loadAppInstallationsForAdmin()
+                                    viewModel.loadUpdateDownloadsForAdmin()
+                                    viewModel.loadLoginEventsForAdmin()
+                                    Toast.makeText(
+                                        context,
+                                        "Syncing latest users & updates from Cloud Firestore...",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = "Refresh Users", tint = GoldPrimary, modifier = Modifier.size(16.dp))
+                            }
+                        }
+
+                        if (isAdminAccount && !isVerifiedCloudAdmin) {
+                            val adminHintEmail = currentUser?.email?.takeIf {
+                                com.example.data.repository.AdminCloudDatabaseRepository.isAuthorizedAdminEmail(it)
+                            } ?: "kmjashwanth01@gmail.com"
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color(0xFF450A0A).copy(alpha = 0.6f),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFF8A80).copy(alpha = 0.5f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "Verify Cloud Admin ($adminHintEmail) to load all remote users & updated versions from Firestore:",
+                                        color = Color(0xFFFFC5C5),
+                                        fontSize = 10.5.sp,
+                                        lineHeight = 14.sp
+                                    )
+                                    com.example.util.GoogleSignInButton(
+                                        modifier = Modifier.testTag("tools_directory_google_verify_btn"),
+                                        onAuthSuccess = { firebaseUser ->
+                                            val signedEmail = firebaseUser.email.orEmpty()
+                                            onFirebaseEmailUpdated(signedEmail)
+                                            com.example.util.UserAccountManager.onGoogleSignIn(
+                                                uid = firebaseUser.uid,
+                                                email = firebaseUser.email,
+                                                displayName = firebaseUser.displayName
+                                            )
+                                            if (com.example.data.repository.AdminCloudDatabaseRepository.isAuthorizedAdminEmail(signedEmail)) {
+                                                viewModel.onAdminAuthVerified()
+                                                Toast.makeText(context, "Cloud Admin verified ($signedEmail).", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                Toast.makeText(context, "Access denied: $signedEmail is not an authorized Admin email.", Toast.LENGTH_LONG).show()
+                                            }
+                                        },
+                                        onAuthError = { err ->
+                                            Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = userSearchQueryInTools,
+                            onValueChange = { userSearchQueryInTools = it },
+                            placeholder = { Text("Search by name, username, city...", fontSize = 11.sp) },
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = GoldPrimary, modifier = Modifier.size(16.dp)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().height(50.dp).testTag("tools_user_search_input"),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = GoldPrimary,
+                                unfocusedBorderColor = if (isDarkMode) TitaniumBorder else Color(0xFFCBD5E1)
+                            )
+                        )
+                    }
+                }
+            }
+
+            items(
+                items = filteredInTools,
+                key = { "tools_user_${it.username}" },
+                contentType = { "tools_user_item" }
+            ) { uEntry ->
+                val isEntryAdmin = uEntry.role.contains("Admin", ignoreCase = true) ||
+                    com.example.data.repository.AdminCloudDatabaseRepository.isAuthorizedAdminUsernameOrEmail(uEntry.username, uEntry.email) ||
+                    uEntry.username.equals("jashwanth", ignoreCase = true)
+                val uInitials = uEntry.name.split(" ").mapNotNull { it.firstOrNull()?.toString() }.take(2).joinToString("").uppercase()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .liquidGlassSurface(
+                            shape = RoundedCornerShape(14.dp),
+                            isDarkMode = isDarkMode,
+                            accentTint = if (isEntryAdmin) GoldPrimary else null,
+                            elevated = false,
+                            borderWidth = 1.dp
+                        )
+                        .testTag("tools_user_item_${uEntry.username}")
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isEntryAdmin) GoldPrimary else if (isDarkMode) TitaniumBackground else Color(0xFFE2E8F0))
+                                        .border(1.dp, GoldLight, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = uInitials.ifBlank { "U" },
+                                        color = if (isEntryAdmin) Color.Black else if (isDarkMode) Color.White else Color(0xFF0F172A),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                                Column {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(uEntry.name, color = if (isDarkMode) Color.White else Color(0xFF0F172A), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        Text("@${uEntry.username}", color = GoldLight, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    Text(uEntry.role, color = if (isEntryAdmin) GoldPrimary else TextDimTertiary, fontSize = 9.5.sp)
+                                }
+                            }
+
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Surface(
+                                    shape = RoundedCornerShape(4.dp),
+                                    color = if (isEntryAdmin) GoldPrimary else MarketGreenGlow
+                                ) {
+                                    Text(
+                                        text = if (isEntryAdmin) "ADMIN" else "USER",
+                                        color = if (isEntryAdmin) Color.Black else MarketGreen,
+                                        fontSize = 8.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                    )
+                                }
+                                if (!isEntryAdmin) {
+                                    IconButton(
+                                        onClick = {
+                                            if (!isVerifiedCloudAdmin) {
+                                                onRequestAdminVerifyForDelete(uEntry.username)
+                                                Toast.makeText(
+                                                    context,
+                                                    "Verify Admin Cloud Google account to delete @${uEntry.username}.",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            } else {
+                                                userToDeleteWithPinInTools = uEntry.username
+                                                adminPinInputInTools = ""
+                                                pinErrorTextInTools = null
+                                            }
+                                        },
+                                        modifier = Modifier.size(48.dp).testTag("btn_tools_delete_user_${uEntry.username}")
+                                    ) {
+                                        Icon(Icons.Default.Delete, contentDescription = "Delete User", tint = MarketRed, modifier = Modifier.size(16.dp))
+                                    }
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.VerifiedUser,
+                                        contentDescription = "Protected Admin Account",
+                                        tint = GoldPrimary,
+                                        modifier = Modifier.padding(horizontal = 6.dp).size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (uEntry.phone.isNotBlank() || uEntry.city.isNotBlank()) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                if (uEntry.phone.isNotBlank()) {
+                                    Text(uEntry.phone, color = Color.LightGray, fontSize = 9.sp)
+                                }
+                                if (uEntry.city.isNotBlank()) {
+                                    Text(uEntry.city, color = Color.LightGray, fontSize = 9.sp)
+                                }
+                            }
+                        }
+
+                        if (uEntry.versionCode > 0L) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val verLabel = buildString {
+                                    append("v${uEntry.versionName.ifBlank { "1.0" }} (Build ${uEntry.versionCode})")
+                                    if (uEntry.deviceModel.isNotBlank()) {
+                                        append(" • ${uEntry.deviceModel}")
+                                    }
+                                }
+                                Text(
+                                    text = verLabel,
+                                    color = Color.LightGray,
+                                    fontSize = 9.sp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(4.dp),
+                                    color = if (uEntry.isUpdatedToLatest) MarketGreenGlow else Color(0xFF451A03)
+                                ) {
+                                    Text(
+                                        text = if (uEntry.isUpdatedToLatest) "UPDATED" else "OLDER BUILD",
+                                        color = if (uEntry.isUpdatedToLatest) MarketGreen else GoldPrimary,
+                                        fontSize = 7.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        modifier = Modifier
+                                            .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                                            .testTag("tools_user_update_badge_${uEntry.username}")
+                                    )
+                                }
+                            }
+                        }
+
+                        val dispMs = maxOf(uEntry.lastUsedTimeMs, uEntry.registeredTimeMs)
+                        if (dispMs > 0L) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Icon(Icons.Default.Schedule, contentDescription = null, tint = GoldPrimary, modifier = Modifier.size(11.dp))
+                                Text(
+                                    text = "Last opened: ${formatLastUsedDateTime(dispMs)}",
+                                    color = GoldLight,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.testTag("tools_user_directory_last_used_${uEntry.username}")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "tools_account_spacer", contentType = "spacer") {
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+
+    if (hasAdminAccess && userToDeleteWithPinInTools != null) {
+        val targetUser = userToDeleteWithPinInTools ?: ""
+        AlertDialog(
+            onDismissRequest = {
+                userToDeleteWithPinInTools = null
+                adminPinInputInTools = ""
+                pinErrorTextInTools = null
+            },
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Default.DeleteForever, contentDescription = null, tint = MarketRed)
+                    Text("Delete User Account", fontWeight = FontWeight.Bold, color = MarketRed)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Are you sure you want to permanently delete user @$targetUser from the app and database?",
+                        color = Color.White,
+                        fontSize = 13.sp
+                    )
+                    Text(
+                        text = "This action is permanent and cannot be undone. Enter the 4-digit Admin PIN to delete:",
+                        color = Color.LightGray,
+                        fontSize = 11.5.sp
+                    )
+                    OutlinedTextField(
+                        value = adminPinInputInTools,
+                        onValueChange = {
+                            if (it.length <= 4 && it.all { char -> char.isDigit() }) {
+                                adminPinInputInTools = it
+                                pinErrorTextInTools = null
+                            }
+                        },
+                        label = { Text("Admin Security PIN") },
+                        placeholder = { Text("Enter 4-digit PIN") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        isError = pinErrorTextInTools != null,
+                        supportingText = pinErrorTextInTools?.let { { Text(it, color = MarketRed) } },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("tools_admin_delete_pin_input"),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = GoldPrimary,
+                            unfocusedBorderColor = TitaniumBorder,
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White
+                        )
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (!com.example.util.AdminSecurityHelper.verifyAdminDeletionPin(adminPinInputInTools)) {
+                            pinErrorTextInTools = "Incorrect PIN code. Access denied."
+                        } else {
+                            viewModel.deleteUserAccountAsAdmin(targetUser, adminPinInputInTools) { _, msg ->
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                            }
+                            userToDeleteWithPinInTools = null
+                            adminPinInputInTools = ""
+                            pinErrorTextInTools = null
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MarketRed, contentColor = Color.White),
+                    modifier = Modifier.testTag("btn_tools_confirm_delete_user_pin")
+                ) {
+                    Text("Delete Permanently", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = {
+                    userToDeleteWithPinInTools = null
+                    adminPinInputInTools = ""
+                    pinErrorTextInTools = null
+                }) {
+                    Text("Cancel", color = Color.LightGray)
+                }
+            },
+            shape = RoundedCornerShape(26.dp),
+            containerColor = Color(0xD90A0C10)
+        )
+    }
+}
+
+@Composable
+private fun ToolsSettingsSubTabContent(
+    viewModel: McxViewModel,
+    isDarkMode: Boolean,
+    onOpenAlertsModal: () -> Unit,
+    bottomPadding: androidx.compose.ui.unit.Dp = 14.dp
+) {
+    val listState = rememberLazyListState()
+    val priceAlerts by viewModel.priceAlerts.collectAsState()
+
+    LazyColumn(
+        state = listState,
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("tools_settings_list"),
+        contentPadding = PaddingValues(bottom = bottomPadding),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item(key = "tools_theme_card") {
+            LiquidGlassCard(
+                shape = RoundedCornerShape(18.dp),
+                isDarkMode = isDarkMode,
+                elevated = true,
+                borderWidth = 1.dp,
+                modifier = Modifier.fillMaxWidth().testTag("theme_settings_card")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = if (isDarkMode) Icons.Default.DarkMode else Icons.Default.LightMode,
+                            contentDescription = "Theme Mode",
+                            tint = if (isDarkMode) GoldPrimary else Color(0xFFB45309),
+                            modifier = Modifier.size(26.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                text = if (isDarkMode) "Dark Titanium Mode" else "Light Platinum Mode",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isDarkMode) Color.White else Color(0xFF0F172A)
+                            )
+                            Text(
+                                text = "High-contrast bullion display • Exact rates untouched",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isDarkMode) TextDimTertiary else Color(0xFF64748B),
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = isDarkMode,
+                        onCheckedChange = { viewModel.setDarkMode(it) }
+                    )
+                }
+            }
+        }
+
+        item(key = "tools_alerts_card") {
+            LiquidGlassCard(
+                shape = RoundedCornerShape(18.dp),
+                isDarkMode = isDarkMode,
+                elevated = true,
+                borderWidth = 1.dp,
+                modifier = Modifier.fillMaxWidth().testTag("alerts_settings_card")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(
+                            imageVector = Icons.Default.NotificationsActive,
+                            contentDescription = null,
+                            tint = GoldPrimary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                text = "Push Notifications & Alerts",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isDarkMode) Color.White else Color(0xFF0F172A)
+                            )
+                            Text(
+                                text = "Live price alerts configured: ${priceAlerts.size}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isDarkMode) TextDimTertiary else Color(0xFF64748B),
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onOpenAlertsModal,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = GoldPrimary),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, GoldPrimary),
+                        modifier = Modifier.height(38.dp)
+                    ) {
+                        Text("Configure", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        item(key = "tools_version_card") {
+            LiquidGlassCard(
+                shape = RoundedCornerShape(18.dp),
+                isDarkMode = isDarkMode,
+                elevated = true,
+                borderWidth = 1.dp,
+                modifier = Modifier.fillMaxWidth().testTag("app_version_card")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(
+                            imageVector = Icons.Default.SystemUpdate,
+                            contentDescription = null,
+                            tint = GoldPrimary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                text = "App Version & Updates",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isDarkMode) Color.White else Color(0xFF0F172A)
+                            )
+                            Text(
+                                text = "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isDarkMode) TextDimTertiary else Color(0xFF64748B),
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = { viewModel.checkForAppUpdate(manualTrigger = true) },
+                        colors = ButtonDefaults.buttonColors(containerColor = GoldPrimary, contentColor = Color.Black),
+                        modifier = Modifier.height(38.dp)
+                    ) {
+                        Text("Check", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        item(key = "tools_info_card") {
+            LiquidGlassCard(
+                shape = RoundedCornerShape(18.dp),
+                isDarkMode = isDarkMode,
+                accentTint = GoldPrimary,
+                elevated = true,
+                borderWidth = 1.dp,
+                modifier = Modifier.fillMaxWidth().testTag("app_info_card")
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text(
+                        text = "KRS Gold & Silver Information",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isDarkMode) GoldPrimary else Color(0xFFB45309)
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "• Official Live Rates Feed: Direct MCX & Spot Live Broadcast\n" +
+                            "• Update Frequency: Every 1 Second\n" +
+                            "• Help & Inquiries: krsmcxofficial@gmail.com\n" +
+                            "• Developed by: Jashwanth\n" +
+                            "• Home Screen Widget: Enabled with instant 1-tap pin",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isDarkMode) Color.LightGray else Color(0xFF475569),
+                        lineHeight = 20.sp
+                    )
+                }
+            }
+        }
+
+        item(key = "tools_settings_spacer") {
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun PriceAlertsDialogHost(
+    viewModel: McxViewModel,
+    onDismiss: () -> Unit
+) {
+    val contracts by viewModel.contracts.collectAsState()
+    val selectedContractId by viewModel.selectedContractId.collectAsState()
+    val priceAlerts by viewModel.priceAlerts.collectAsState()
+
+    PriceAlertsDialog(
+        contracts = contracts,
+        selectedContractId = selectedContractId,
+        activeAlerts = priceAlerts,
+        onDismiss = onDismiss,
+        onSetAlert = { contractId, targetPrice, isAbove ->
+            viewModel.setPriceAlert(contractId, targetPrice, isAbove)
+        },
+        onRemoveAlert = { alertId ->
+            viewModel.removePriceAlert(alertId)
+        }
+    )
+}
+
+@Composable
+private fun JashxVoiceOverlayHost(viewModel: McxViewModel) {
+    val liveVoiceState by viewModel.liveVoiceState.collectAsState()
+    if (liveVoiceState.isVoiceModalOpen) {
+        val contracts by viewModel.contracts.collectAsState()
+        val isMarketOpen by viewModel.isMarketOpen.collectAsState()
+        val gold999 = remember(contracts) { contracts.firstOrNull { it.id == "gold_999" } }
+        val silver1kg = remember(contracts) { contracts.firstOrNull { it.id == "silver_1kg" } }
+        JashxVoiceOverlay(
+            liveVoiceState = liveVoiceState,
+            gold999 = gold999,
+            silver1kg = silver1kg,
+            isMarketOpen = isMarketOpen,
+            onDismiss = { viewModel.closeVoiceModal() },
+            onToggleMute = { viewModel.toggleVoiceMute() },
+            onInterruptAndListen = { viewModel.interruptVoiceAndListen() },
+            onSubmitAudioNow = { viewModel.submitVoiceAudioNow() },
+            onSelectPersona = { persona -> viewModel.selectVoicePersona(persona) },
+            onToggleCaptions = { viewModel.toggleVoiceCaptions() },
+            onToggleCaptureMode = { viewModel.toggleVoiceCaptureMode() }
+        )
+    }
+}
+

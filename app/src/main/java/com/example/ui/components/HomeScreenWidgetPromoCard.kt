@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.os.Build
 import android.widget.Toast
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -13,16 +14,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Widgets
-import com.example.util.ApkExportHelper
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -31,25 +36,70 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.CommodityContract
+import com.example.model.PricePoint
 import com.example.model.PriceTickDirection
 import com.example.ui.theme.*
 import com.example.widget.BullionAppWidgetProvider
+import com.example.widget.GoldGraphAppWidgetProvider
 import com.example.widget.SilverAppWidgetProvider
+import com.example.widget.SilverGraphAppWidgetProvider
+import com.example.widget.WidgetGraphBitmapRenderer
+import com.example.widget.WidgetPriceTracker
+import androidx.compose.ui.text.style.TextOverflow
 
-private fun tickColor(direction: PriceTickDirection?, fallbackUp: Boolean = true): Color {
-    return when (direction) {
-        PriceTickDirection.UP -> MarketGreen
-        PriceTickDirection.DOWN -> Color(0xFFFF5252)
-        else -> if (fallbackUp) MarketGreen else Color(0xFFFF5252)
-    }
+private fun tickColor(
+    direction: PriceTickDirection?,
+    currentPrice: Double = 0.0,
+    prevClosePrice: Double = 0.0,
+    openPrice: Double = 0.0
+): Color {
+    val resolved = WidgetPriceTracker.resolveDisplayDirection(
+        tickDir = direction,
+        currentPrice = currentPrice,
+        previousClosePrice = prevClosePrice,
+        openPrice = openPrice
+    )
+    return if (resolved == PriceTickDirection.DOWN) Color(0xFFFF5252) else MarketGreen
 }
 
 private fun tickArrow(direction: PriceTickDirection?): String {
     return when (direction) {
+        PriceTickDirection.UP -> "▲"
         PriceTickDirection.DOWN -> "▼"
-        else -> "▲"
+        PriceTickDirection.UNCHANGED, null -> "•"
     }
 }
+
+private fun resolvePreviousClosePrice(
+    contract: CommodityContract?,
+    baselinePrice: Double,
+    fallbackCurrentPrice: Double
+): Double {
+    return contract?.previousClose?.takeIf { it > 0.0 }
+        ?: baselinePrice.takeIf { it > 0.0 }
+        ?: fallbackCurrentPrice
+}
+
+private fun resolveOpenPrice(
+    contract: CommodityContract?,
+    openBaselinePrice: Double,
+    fallbackCurrentPrice: Double
+): Double {
+    return contract?.open?.takeIf { it > 0.0 }
+        ?: openBaselinePrice.takeIf { it > 0.0 }
+        ?: contract?.previousClose?.takeIf { it > 0.0 }
+        ?: fallbackCurrentPrice
+}
+
+private data class PromoDiskSnapshot(
+    val lastFeed: com.example.data.VijayBullionFeed? = null,
+    val baselines: com.example.widget.MarketOpenBaselines = com.example.widget.MarketOpenBaselines(),
+    val sessionOpens: com.example.widget.SessionOpenPrices = com.example.widget.SessionOpenPrices(),
+    val indicative: com.example.model.IndicativeInrRates? = null,
+    val syncMs: Long = 0L,
+    val goldHistory: List<PricePoint> = emptyList(),
+    val silverHistory: List<PricePoint> = emptyList()
+)
 
 @Composable
 fun HomeScreenWidgetPromoCard(
@@ -58,27 +108,91 @@ fun HomeScreenWidgetPromoCard(
     mcxSilverContract: CommodityContract? = null,
     spotGoldContract: CommodityContract? = null,
     spotSilverContract: CommodityContract? = null,
+    spotInrContract: CommodityContract? = null,
     isMarketOpen: Boolean = true,
     isPhysicalBullionOpen: Boolean = true,
     liveIstClock: String = "",
     marketSessionDetail: String = "",
+    marketStatusMode: com.example.model.MarketStatusMode = if (isMarketOpen) {
+        com.example.model.MarketStatusMode.LIVE_MARKET
+    } else {
+        com.example.model.MarketStatusMode.MARKET_CLOSED
+    },
+    indicativeRates: com.example.model.IndicativeInrRates? = null,
+    lastValidSyncMs: Long = 0L,
+    goldHistory: List<PricePoint> = emptyList(),
+    silverHistory: List<PricePoint> = emptyList(),
+    liveIstClockProvider: (@Composable () -> String)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val needGoldDiskHistory = goldHistory.isEmpty()
+    val needSilverDiskHistory = silverHistory.isEmpty()
+    val diskSnapshot by produceState(
+        initialValue = PromoDiskSnapshot(),
+        key1 = isMarketOpen,
+        key2 = needGoldDiskHistory,
+        key3 = needSilverDiskHistory
+    ) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            PromoDiskSnapshot(
+                lastFeed = WidgetPriceTracker.loadLastFeed(context),
+                baselines = WidgetPriceTracker.loadSessionBaselines(context),
+                sessionOpens = WidgetPriceTracker.loadSessionOpenPrices(context),
+                indicative = if (indicativeRates == null) WidgetPriceTracker.loadIndicativeRates(context) else null,
+                syncMs = WidgetPriceTracker.getLastValidSyncMs(context),
+                goldHistory = if (needGoldDiskHistory) WidgetPriceTracker.loadGraphHistory(context, "gold_999") else emptyList(),
+                silverHistory = if (needSilverDiskHistory) WidgetPriceTracker.loadGraphHistory(context, "silver_1kg") else emptyList()
+            )
+        }
+    }
+    val persistedFeed = diskSnapshot.lastFeed
+    val baselines = diskSnapshot.baselines
+    val sessionOpens = diskSnapshot.sessionOpens
+    val effectiveIndicative = indicativeRates ?: diskSnapshot.indicative
+    val effectiveSyncMs = if (lastValidSyncMs > 0L) lastValidSyncMs else diskSnapshot.syncMs
+
     val widgetMarketStatus = com.example.data.McxRatesRepository.getWidgetMarketStatusInfo(
         serverExplicitlyClosed = !isMarketOpen && com.example.data.McxRatesRepository.isMcxMarketOpenForCalendar(
             com.example.data.McxRatesRepository.getIstCalendar()
-        )
+        ),
+        lastValidSyncMs = effectiveSyncMs,
+        isLastFetchFailed = (marketStatusMode == com.example.model.MarketStatusMode.DATA_DELAYED)
     )
-    val badgeBg = if (isMarketOpen) Color(0xFF0E3B22) else Color(0xFF450A0A)
-    val badgeBorder = if (isMarketOpen) MarketGreen.copy(alpha = 0.65f) else Color(0xFFFF5252).copy(alpha = 0.65f)
-    val badgeTextColor = if (isMarketOpen) MarketGreen else Color(0xFFFF5252)
+    val resolvedMode = when {
+        marketStatusMode == com.example.model.MarketStatusMode.DATA_DELAYED -> com.example.model.MarketStatusMode.DATA_DELAYED
+        isMarketOpen -> com.example.model.MarketStatusMode.LIVE_MARKET
+        else -> com.example.model.MarketStatusMode.MARKET_CLOSED
+    }
+    val badgeBg = when (resolvedMode) {
+        com.example.model.MarketStatusMode.LIVE_MARKET -> Color(0xFF0E3B22)
+        com.example.model.MarketStatusMode.DATA_DELAYED -> Color(0xFF422209)
+        com.example.model.MarketStatusMode.MARKET_CLOSED -> Color(0xFF450A0A)
+    }
+    val badgeTextColor = when (resolvedMode) {
+        com.example.model.MarketStatusMode.LIVE_MARKET -> MarketGreen
+        com.example.model.MarketStatusMode.DATA_DELAYED -> Color(0xFFFF9800)
+        com.example.model.MarketStatusMode.MARKET_CLOSED -> Color(0xFFFF5252)
+    }
+    val badgeBorder = badgeTextColor.copy(alpha = 0.65f)
     val scheduleText = widgetMarketStatus.nextTransitionShort
+    val statusTextColor = when (resolvedMode) {
+        com.example.model.MarketStatusMode.LIVE_MARKET -> Color(0xFF69F0AE)
+        com.example.model.MarketStatusMode.DATA_DELAYED -> Color(0xFFFFB74D)
+        com.example.model.MarketStatusMode.MARKET_CLOSED -> Color(0xFFFF8A80)
+    }
+    val validTimeCompact = remember(effectiveSyncMs / 60_000L) {
+        WidgetPriceTracker.formatCompactIstTime(effectiveSyncMs)
+    }
+    val innerTileShape = remember { RoundedCornerShape(10.dp) }
 
-    Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = TitaniumDarkSurface),
-        border = androidx.compose.foundation.BorderStroke(1.dp, GoldPrimary.copy(alpha = 0.45f)),
+    val isDark = LocalIsDarkTheme.current
+    LiquidGlassCard(
+        shape = RoundedCornerShape(22.dp),
+        isDarkMode = isDark,
+        accentTint = GoldPrimary,
+        elevated = true,
+        borderWidth = 0.9.dp,
         modifier = modifier
             .fillMaxWidth()
             .testTag("home_screen_widget_promo_card")
@@ -98,14 +212,14 @@ fun HomeScreenWidgetPromoCard(
                         modifier = Modifier
                             .size(32.dp)
                             .clip(CircleShape)
-                            .background(GoldPrimary.copy(alpha = 0.15f))
-                            .border(1.dp, GoldPrimary.copy(alpha = 0.5f), CircleShape),
+                            .background(GoldPrimary.copy(alpha = 0.14f))
+                            .border(0.85.dp, GoldPrimary.copy(alpha = 0.55f), CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.Widgets,
                             contentDescription = "Widget",
-                            tint = GoldPrimary,
+                            tint = if (isDark) GoldPrimary else GoldLightMode,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -113,13 +227,13 @@ fun HomeScreenWidgetPromoCard(
                     Column {
                         Text(
                             text = "Home Screen Widget (4 Rates)",
-                            color = TextWhitePrimary,
+                            color = if (isDark) TextWhitePrimary else TitaniumLightTextPrimary,
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
                             text = "Gold 999, Silver 1kg, Gold Cent ($) & Silver Cent ($)",
-                            color = GoldLight,
+                            color = if (isDark) GoldLight else GoldLightMode,
                             fontSize = 10.sp
                         )
                     }
@@ -133,11 +247,13 @@ fun HomeScreenWidgetPromoCard(
                     border = androidx.compose.foundation.BorderStroke(0.8.dp, badgeBorder)
                 ) {
                     Text(
-                        text = if (isMarketOpen) "● OPEN" else "● CLOSED",
+                        text = "● ${resolvedMode.label}",
                         color = badgeTextColor,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .testTag("promo_market_status_badge")
                     )
                 }
             }
@@ -148,9 +264,13 @@ fun HomeScreenWidgetPromoCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF141518))
-                    .border(1.dp, GoldPrimary.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                    .liquidGlassSurface(
+                        shape = RoundedCornerShape(16.dp),
+                        isDarkMode = true,
+                        accentTint = GoldPrimary,
+                        elevated = false,
+                        borderWidth = 0.85.dp
+                    )
                     .padding(10.dp)
             ) {
                 Column {
@@ -173,29 +293,34 @@ fun HomeScreenWidgetPromoCard(
                                     Text(
                                         text = "K.R.S. Live MCX",
                                         color = TextWhitePrimary,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.ExtraBold
                                     )
-                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
                                     Surface(
-                                        shape = RoundedCornerShape(5.dp),
+                                        shape = RoundedCornerShape(6.dp),
                                         color = badgeBg,
                                         border = androidx.compose.foundation.BorderStroke(0.7.dp, badgeBorder)
                                     ) {
                                         Text(
-                                            text = if (isMarketOpen) "● OPEN" else "● CLOSED",
+                                            text = "● ${resolvedMode.label}",
                                             color = badgeTextColor,
-                                            fontSize = 7.5.sp,
+                                            fontSize = 10.sp,
                                             fontWeight = FontWeight.ExtraBold,
-                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                            modifier = Modifier
+                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                .testTag("promo_bullion_badge")
                                         )
                                     }
                                 }
-                                Text(
-                                    text = "$scheduleText${if (liveIstClock.isNotBlank()) " • $liveIstClock" else ""}",
-                                    color = if (isMarketOpen) Color(0xFF69F0AE) else Color(0xFFFF8A80),
-                                    fontSize = 8.5.sp,
-                                    fontWeight = FontWeight.Bold
+                                PromoHeaderStatusText(
+                                    resolvedMode = resolvedMode,
+                                    scheduleText = scheduleText,
+                                    validTimeCompact = validTimeCompact,
+                                    fallbackClock = liveIstClock,
+                                    liveIstClockProvider = liveIstClockProvider,
+                                    statusTextColor = statusTextColor,
+                                    modifier = Modifier.testTag("promo_bullion_status")
                                 )
                             }
                         }
@@ -203,142 +328,181 @@ fun HomeScreenWidgetPromoCard(
 
                     Spacer(modifier = Modifier.height(6.dp))
 
-                    // Row 1: Physical Bullion Spot (always displays latest updated price)
+                    // Row 1: GOLD 999 (10g) & SILVER 1KG (Live Price + Market Open Only)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         val goldTick = goldContract?.bidTickDirection
-                        val goldColor = tickColor(goldTick)
-                        // Rate 1: Gold 999
+                        val goldVal = goldContract?.ltp ?: persistedFeed?.goldBarRate10g ?: 126650.0
+                        val goldPrevClose = resolvePreviousClosePrice(goldContract, baselines.gold999, goldVal)
+                        val goldOpenVal = resolveOpenPrice(goldContract, sessionOpens.gold999, goldVal)
+                        val goldColor = tickColor(goldTick, goldVal, goldPrevClose, goldOpenVal)
                         Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0xFF1F2026))
-                                .padding(vertical = 4.dp, horizontal = 6.dp)
+                                .clip(innerTileShape)
+                                .background(Color(0xFF0E131D))
+                                .border(0.7.dp, Color(0xFF332D1B), innerTileShape)
+                                .padding(vertical = 6.dp, horizontal = 7.dp)
                         ) {
-                            Text("GOLD 999 (10g)", color = GoldLight, fontSize = 8.5.sp, fontWeight = FontWeight.Bold)
+                            Text("GOLD 999 (10g)", color = GoldLight, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
                             Text(
-                                text = "₹${String.format("%,.0f", goldContract?.ltp ?: 126650.0)}",
+                                text = "₹${String.format(java.util.Locale.US, "%,.0f", goldVal)}",
                                 color = goldColor,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.ExtraBold
+                                style = TabularNumeralStyle,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.testTag("promo_gold_price")
                             )
                             Text(
-                                text = if (isMarketOpen) "Physical ${tickArrow(goldTick)}" else "Last Updated",
-                                color = if (isMarketOpen) goldColor.copy(alpha = 0.85f) else Color(0xFFB0B8C4),
-                                fontSize = 7.5.sp
+                                text = "Open: ₹${String.format(java.util.Locale.US, "%,.0f", goldOpenVal)}",
+                                color = Color(0xFFCBD5E1),
+                                style = TabularNumeralStyle,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("promo_gold_open")
                             )
                         }
 
                         val silverTick = silverContract?.bidTickDirection
-                        val silverColor = tickColor(silverTick)
-                        // Rate 2: Silver 1kg
+                        val silverVal = silverContract?.ltp ?: persistedFeed?.silverBarRate1kg ?: 153611.0
+                        val silverPrevClose = resolvePreviousClosePrice(silverContract, baselines.silver1kg, silverVal)
+                        val silverOpenVal = resolveOpenPrice(silverContract, sessionOpens.silver1kg, silverVal)
+                        val silverColor = tickColor(silverTick, silverVal, silverPrevClose, silverOpenVal)
                         Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0xFF1F2026))
-                                .padding(vertical = 4.dp, horizontal = 6.dp)
+                                .clip(innerTileShape)
+                                .background(Color(0xFF0E131D))
+                                .border(0.7.dp, Color(0xFF283448), innerTileShape)
+                                .padding(vertical = 6.dp, horizontal = 7.dp)
                         ) {
-                            Text("SILVER 1KG", color = Color(0xFFE0E0E0), fontSize = 8.5.sp, fontWeight = FontWeight.Bold)
+                            Text("SILVER 1KG", color = SilverLight, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
                             Text(
-                                text = "₹${String.format("%,.0f", silverContract?.ltp ?: 153611.0)}",
+                                text = "₹${String.format(java.util.Locale.US, "%,.0f", silverVal)}",
                                 color = silverColor,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.ExtraBold
+                                style = TabularNumeralStyle,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.testTag("promo_silver_price")
                             )
                             Text(
-                                text = if (isMarketOpen) "Physical ${tickArrow(silverTick)}" else "Last Updated",
-                                color = if (isMarketOpen) silverColor.copy(alpha = 0.85f) else Color(0xFFB0B8C4),
-                                fontSize = 7.5.sp
+                                text = "Open: ₹${String.format(java.util.Locale.US, "%,.0f", silverOpenVal)}",
+                                color = Color(0xFFCBD5E1),
+                                style = TabularNumeralStyle,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("promo_silver_open")
                             )
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(5.dp))
 
-                    // Row 2: International Spot Cent Rates (always displays latest updated price)
+                    // Row 2: GOLD CENT ($) & SILVER CENT ($) (Live Price + Market Open Only)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         val spotGoldTick = spotGoldContract?.bidTickDirection
-                        val spotGoldColor = tickColor(spotGoldTick)
-                        // Rate 3: Gold Cent ($)
+                        val spotGoldVal = spotGoldContract?.ltp ?: persistedFeed?.spotGoldBid ?: 3537.83
+                        val spotGoldPrevClose = resolvePreviousClosePrice(spotGoldContract, baselines.spotGoldCent, spotGoldVal)
+                        val spotGoldOpenVal = resolveOpenPrice(spotGoldContract, sessionOpens.spotGoldCent, spotGoldVal)
+                        val spotGoldColor = tickColor(spotGoldTick, spotGoldVal, spotGoldPrevClose, spotGoldOpenVal)
                         Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0xFF1F2026))
-                                .padding(vertical = 4.dp, horizontal = 6.dp)
+                                .clip(innerTileShape)
+                                .background(Color(0xFF0E131D))
+                                .border(0.7.dp, Color(0xFF332D1B), innerTileShape)
+                                .padding(vertical = 6.dp, horizontal = 7.dp)
                         ) {
-                            Text("GOLD CENT ($)", color = GoldLight, fontSize = 8.5.sp, fontWeight = FontWeight.Bold)
+                            Text("GOLD CENT ($)", color = GoldLight, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
                             Text(
-                                text = "$${String.format("%.2f", spotGoldContract?.ltp ?: 3537.83)}",
+                                text = "$${String.format(java.util.Locale.US, "%,.2f", spotGoldVal)}",
                                 color = spotGoldColor,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.ExtraBold
+                                style = TabularNumeralStyle,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.testTag("promo_gold_cent_price")
                             )
                             Text(
-                                text = if (isMarketOpen) "Spot Cent/Oz ${tickArrow(spotGoldTick)}" else "Spot • Last Rate",
-                                color = if (isMarketOpen) spotGoldColor.copy(alpha = 0.85f) else Color(0xFFB0B8C4),
-                                fontSize = 7.5.sp
+                                text = "Open: \$${String.format(java.util.Locale.US, "%,.2f", spotGoldOpenVal)}",
+                                color = Color(0xFFCBD5E1),
+                                style = TabularNumeralStyle,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("promo_gold_cent_open")
                             )
                         }
 
                         val spotSilverTick = spotSilverContract?.bidTickDirection
-                        val spotSilverColor = tickColor(spotSilverTick)
-                        // Rate 4: Silver Cent ($)
+                        val spotSilverVal = spotSilverContract?.ltp ?: persistedFeed?.spotSilverBid ?: 41.22
+                        val spotSilverPrevClose = resolvePreviousClosePrice(spotSilverContract, baselines.spotSilverCent, spotSilverVal)
+                        val spotSilverOpenVal = resolveOpenPrice(spotSilverContract, sessionOpens.spotSilverCent, spotSilverVal)
+                        val spotSilverColor = tickColor(spotSilverTick, spotSilverVal, spotSilverPrevClose, spotSilverOpenVal)
                         Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0xFF1F2026))
-                                .padding(vertical = 4.dp, horizontal = 6.dp)
+                                .clip(innerTileShape)
+                                .background(Color(0xFF0E131D))
+                                .border(0.7.dp, Color(0xFF283448), innerTileShape)
+                                .padding(vertical = 6.dp, horizontal = 7.dp)
                         ) {
-                            Text("SILVER CENT ($)", color = Color(0xFFE0E0E0), fontSize = 8.5.sp, fontWeight = FontWeight.Bold)
+                            Text("SILVER CENT ($)", color = SilverLight, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
                             Text(
-                                text = "$${String.format("%.2f", spotSilverContract?.ltp ?: 41.22)}",
+                                text = "$${String.format(java.util.Locale.US, "%,.2f", spotSilverVal)}",
                                 color = spotSilverColor,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.ExtraBold
+                                style = TabularNumeralStyle,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.testTag("promo_silver_cent_price")
                             )
                             Text(
-                                text = if (isMarketOpen) "Spot Cent/Oz ${tickArrow(spotSilverTick)}" else "Spot • Last Rate",
-                                color = if (isMarketOpen) spotSilverColor.copy(alpha = 0.85f) else Color(0xFFB0B8C4),
-                                fontSize = 7.5.sp
+                                text = "Open: \$${String.format(java.util.Locale.US, "%,.2f", spotSilverOpenVal)}",
+                                color = Color(0xFFCBD5E1),
+                                style = TabularNumeralStyle,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("promo_silver_cent_open")
                             )
                         }
+                    }
+
+                    if (spotInrContract != null) {
+                        val inrOpen = resolveOpenPrice(spotInrContract, sessionOpens.spotInr, spotInrContract.ltp)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "USD/INR ₹${String.format(java.util.Locale.US, "%.2f", spotInrContract.ltp)} • Open: ₹${String.format(java.util.Locale.US, "%.2f", inrOpen)}",
+                            color = Color(0xFFCBD5E1),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Action: 1-Tap Pin to Home Screen Button
+            // Action: 1-Tap Pin to Home Screen Button (Universal Android OEM compatible)
             Button(
                 onClick = {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        val appWidgetManager = context.getSystemService(AppWidgetManager::class.java)
-                        val provider = ComponentName(context, BullionAppWidgetProvider::class.java)
-                        if (appWidgetManager != null && appWidgetManager.isRequestPinAppWidgetSupported) {
-                            appWidgetManager.requestPinAppWidget(provider, null, null)
-                        } else {
-                            Toast.makeText(
-                                context,
-                                "Long press your home screen, tap 'Widgets' and add KRS Gold & Silver",
-                                Toast.LENGTH_LONG
-                            ).show()
-                        }
-                    } else {
-                        Toast.makeText(
-                            context,
-                            "Long press your home screen, tap 'Widgets' and select KRS Gold & Silver",
-                            Toast.LENGTH_LONG
-                        ).show()
-                    }
+                    com.example.util.AndroidOemCompatibility.pinWidgetSafely(
+                        context = context,
+                        providerClass = BullionAppWidgetProvider::class.java,
+                        widgetTitle = "KRS Gold & Silver"
+                    )
                 },
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(
@@ -347,7 +511,7 @@ fun HomeScreenWidgetPromoCard(
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(40.dp)
+                    .heightIn(min = 48.dp)
                     .testTag("pin_widget_button")
             ) {
                 Icon(
@@ -378,26 +542,26 @@ fun HomeScreenWidgetPromoCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Silver Widget (MCX, 1kg & Cent $)",
-                        color = Color(0xFFE2E8F0),
+                        color = if (isDark) SilverLight else SilverLightMode,
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Shows Silver MCX (1kg), Physical Silver 1kg & Silver Cent ($) 1s",
-                        color = GoldLight,
+                        text = "Shows Silver MCX (1kg), Physical Silver 1kg & Silver Cent ($)",
+                        color = if (isDark) GoldLight else GoldLightMode,
                         fontSize = 10.sp
                     )
                 }
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = Color(0xFF1E293B)
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isDark) Color(0x42D4DCE8) else Color(0xFFE2E8F0)
                 ) {
                     Text(
                         text = "SILVER 3-IN-1",
-                        color = Color(0xFF93C5FD),
+                        color = if (isDark) SilverLight else SilverLightMode,
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                     )
                 }
             }
@@ -407,9 +571,13 @@ fun HomeScreenWidgetPromoCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF141518))
-                    .border(1.dp, Color(0xFF93C5FD).copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                    .liquidGlassSurface(
+                        shape = RoundedCornerShape(16.dp),
+                        isDarkMode = true,
+                        accentTint = SilverPrimary,
+                        elevated = false,
+                        borderWidth = 0.85.dp
+                    )
                     .padding(10.dp)
                     .testTag("silver_only_widget_preview")
             ) {
@@ -433,29 +601,31 @@ fun HomeScreenWidgetPromoCard(
                                     Text(
                                         text = "K.R.S. Silver Live",
                                         color = Color(0xFFE2E8F0),
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.ExtraBold
                                     )
-                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
                                     Surface(
                                         shape = RoundedCornerShape(5.dp),
                                         color = badgeBg,
                                         border = androidx.compose.foundation.BorderStroke(0.7.dp, badgeBorder)
                                     ) {
                                         Text(
-                                            text = if (isMarketOpen) "● OPEN" else "● CLOSED",
+                                            text = "● ${resolvedMode.label}",
                                             color = badgeTextColor,
-                                            fontSize = 7.5.sp,
+                                            fontSize = 10.sp,
                                             fontWeight = FontWeight.ExtraBold,
-                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                         )
                                     }
                                 }
-                                Text(
-                                    text = "$scheduleText${if (liveIstClock.isNotBlank()) " • $liveIstClock" else ""}",
-                                    color = if (isMarketOpen) Color(0xFF69F0AE) else Color(0xFFFF8A80),
-                                    fontSize = 8.5.sp,
-                                    fontWeight = FontWeight.Bold
+                                PromoHeaderStatusText(
+                                    resolvedMode = resolvedMode,
+                                    scheduleText = scheduleText,
+                                    validTimeCompact = validTimeCompact,
+                                    fallbackClock = liveIstClock,
+                                    liveIstClockProvider = liveIstClockProvider,
+                                    statusTextColor = statusTextColor
                                 )
                             }
                         }
@@ -464,11 +634,22 @@ fun HomeScreenWidgetPromoCard(
                     Spacer(modifier = Modifier.height(6.dp))
 
                     val mcxSilverTick = mcxSilverContract?.bidTickDirection
-                    val mcxSilverColor = tickColor(mcxSilverTick)
+                    val mcxSilverVal = mcxSilverContract?.ltp ?: persistedFeed?.mcxSilverLtp ?: 147813.0
+                    val mcxSilverPrevClose = resolvePreviousClosePrice(mcxSilverContract, baselines.mcxSilver, mcxSilverVal)
+                    val mcxSilverOpenVal = resolveOpenPrice(mcxSilverContract, sessionOpens.mcxSilver, mcxSilverVal)
+                    val mcxSilverColor = tickColor(mcxSilverTick, mcxSilverVal, mcxSilverPrevClose, mcxSilverOpenVal)
+
                     val physSilverTick = silverContract?.bidTickDirection
-                    val physSilverColor = tickColor(physSilverTick)
+                    val physSilverVal = silverContract?.ltp ?: persistedFeed?.silverBarRate1kg ?: 153611.0
+                    val physSilverPrevClose = resolvePreviousClosePrice(silverContract, baselines.silver1kg, physSilverVal)
+                    val physSilverOpenVal = resolveOpenPrice(silverContract, sessionOpens.silver1kg, physSilverVal)
+                    val physSilverColor = tickColor(physSilverTick, physSilverVal, physSilverPrevClose, physSilverOpenVal)
+
                     val silverCentTick = spotSilverContract?.bidTickDirection
-                    val silverCentColor = tickColor(silverCentTick)
+                    val silverCentVal = spotSilverContract?.ltp ?: persistedFeed?.spotSilverBid ?: 41.22
+                    val silverCentPrevClose = resolvePreviousClosePrice(spotSilverContract, baselines.spotSilverCent, silverCentVal)
+                    val silverCentOpenVal = resolveOpenPrice(spotSilverContract, sessionOpens.spotSilverCent, silverCentVal)
+                    val silverCentColor = tickColor(silverCentTick, silverCentVal, silverCentPrevClose, silverCentOpenVal)
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -477,88 +658,121 @@ fun HomeScreenWidgetPromoCard(
                         Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Color(0xFF1F2026))
+                                .clip(innerTileShape)
+                                .background(Color(0xFF0E131D))
+                                .border(0.7.dp, Color(0xFF253752), innerTileShape)
                                 .padding(vertical = 6.dp, horizontal = 8.dp)
                         ) {
                             Text(
                                 text = "SILVER MCX (1kg)",
                                 color = Color(0xFF93C5FD),
-                                fontSize = 8.5.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "₹${String.format("%,.0f", mcxSilverContract?.ltp ?: 147813.0)}",
-                                color = mcxSilverColor,
-                                fontSize = 13.5.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )
                             Text(
-                                text = "${if (isMarketOpen) "${tickArrow(mcxSilverTick)} " else ""}B:₹${String.format("%,.0f", mcxSilverContract?.bidPrice ?: 148900.0)} • A:₹${String.format("%,.0f", mcxSilverContract?.askPrice ?: 148911.0)}",
-                                color = if (isMarketOpen) mcxSilverColor.copy(alpha = 0.85f) else Color(0xFF94A3B8),
-                                fontSize = 7.5.sp
+                                text = "₹${String.format(java.util.Locale.US, "%,.0f", mcxSilverVal)}",
+                                color = mcxSilverColor,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                text = "Open: ₹${String.format(java.util.Locale.US, "%,.0f", mcxSilverOpenVal)}",
+                                color = Color(0xFFCBD5E1),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("promo_mcx_silver_open")
+                            )
+                            Text(
+                                text = "B:₹${String.format(java.util.Locale.US, "%,.0f", mcxSilverContract?.bidPrice ?: persistedFeed?.mcxSilverBid ?: 148900.0)} • A:₹${String.format(java.util.Locale.US, "%,.0f", mcxSilverContract?.askPrice ?: persistedFeed?.mcxSilverAsk ?: 148911.0)}",
+                                color = Color(0xFF94A3B8),
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold
                             )
                         }
 
                         Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Color(0xFF1F2026))
+                                .clip(innerTileShape)
+                                .background(Color(0xFF0E131D))
+                                .border(0.7.dp, Color(0xFF283448), innerTileShape)
                                 .padding(vertical = 6.dp, horizontal = 8.dp)
                         ) {
                             Text(
                                 text = "SILVER 1KG",
                                 color = Color(0xFFE2E8F0),
-                                fontSize = 8.5.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "₹${String.format("%,.0f", silverContract?.ltp ?: 153611.0)}",
-                                color = physSilverColor,
-                                fontSize = 13.5.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )
                             Text(
-                                text = if (isMarketOpen) "Physical 1kg ${tickArrow(physSilverTick)}" else "Last Updated",
-                                color = if (isMarketOpen) physSilverColor.copy(alpha = 0.85f) else Color(0xFF94A3B8),
-                                fontSize = 7.5.sp
+                                text = "₹${String.format(java.util.Locale.US, "%,.0f", physSilverVal)}",
+                                color = physSilverColor,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                text = "Open: ₹${String.format(java.util.Locale.US, "%,.0f", physSilverOpenVal)}",
+                                color = Color(0xFFCBD5E1),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("promo_phys_silver_open")
+                            )
+                            Text(
+                                text = if (isMarketOpen) "Physical Bar" else "Last Session Close",
+                                color = Color(0xFF94A3B8),
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }
 
                     Spacer(modifier = Modifier.height(6.dp))
 
-                    // Live 1s Silver Cent ($) strip inside Silver Widget preview
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFF1F2026))
+                            .clip(innerTileShape)
+                            .background(Color(0xFF0E131D))
+                            .border(0.7.dp, Color(0xFF283448), innerTileShape)
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "SILVER CENT ($)",
                                 color = Color(0xFFE2E8F0),
-                                fontSize = 9.5.sp,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                text = "Spot Cent/Oz",
+                                color = Color(0xFF94A3B8),
+                                fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = if (isMarketOpen) "Spot Cent/Oz 1s ${tickArrow(silverCentTick)}" else "Spot Cent/Oz • Last Rate",
-                                color = if (isMarketOpen) silverCentColor.copy(alpha = 0.85f) else Color(0xFF94A3B8),
-                                fontSize = 8.5.sp,
-                                fontWeight = FontWeight.Bold
+                                text = "Open: \$${String.format(java.util.Locale.US, "%,.2f", silverCentOpenVal)}",
+                                color = Color(0xFFCBD5E1),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("promo_cent_silver_open")
                             )
                         }
-                        Text(
-                            text = "$${String.format("%.2f", spotSilverContract?.ltp ?: 41.22)}",
-                            color = silverCentColor,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = "$${String.format(java.util.Locale.US, "%,.2f", silverCentVal)}",
+                                color = silverCentColor,
+                                fontSize = 21.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
                     }
                 }
             }
@@ -567,29 +781,15 @@ fun HomeScreenWidgetPromoCard(
 
             OutlinedButton(
                 onClick = {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        val appWidgetManager = context.getSystemService(AppWidgetManager::class.java)
-                        val provider = ComponentName(context, SilverAppWidgetProvider::class.java)
-                        if (appWidgetManager != null && appWidgetManager.isRequestPinAppWidgetSupported) {
-                            appWidgetManager.requestPinAppWidget(provider, null, null)
-                        } else {
-                            Toast.makeText(
-                                context,
-                                "Long press your home screen, tap 'Widgets' and add KRS Silver Live (MCX, 1kg & Cent $)",
-                                Toast.LENGTH_LONG
-                            ).show()
-                        }
-                    } else {
-                        Toast.makeText(
-                            context,
-                            "Long press your home screen, tap 'Widgets' and select KRS Silver Live",
-                            Toast.LENGTH_LONG
-                        ).show()
-                    }
+                    com.example.util.AndroidOemCompatibility.pinWidgetSafely(
+                        context = context,
+                        providerClass = SilverAppWidgetProvider::class.java,
+                        widgetTitle = "KRS Silver Live (MCX, 1kg & Cent $)"
+                    )
                 },
-                shape = RoundedCornerShape(10.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF93C5FD)),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFBFDBFE)),
+                shape = RoundedCornerShape(14.dp),
+                border = androidx.compose.foundation.BorderStroke(0.9.dp, if (isDark) SilverPrimary.copy(alpha = 0.7f) else SilverLightMode),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = if (isDark) SilverLight else SilverLightMode),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
@@ -608,37 +808,343 @@ fun HomeScreenWidgetPromoCard(
                 )
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
-            // Action: Direct Save / Share APK File from Home Screen
+            HorizontalDivider(color = TitaniumBorder.copy(alpha = 0.7f))
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Dedicated 1s Live Graph Home Screen Widgets (Gold 999 & Silver 1kg)
+            val effectiveGoldGraph = goldHistory.ifEmpty { diskSnapshot.goldHistory }
+            val effectiveSilverGraph = silverHistory.ifEmpty { diskSnapshot.silverHistory }
+
+            LiveGraphWidgetPromoSection(
+                title = "Gold 999 (10g) 1s Graph Widget",
+                subtitle = "Real-time 1s trend curve on Home Screen (Open 24/7)",
+                badgeLabel = "GOLD 1s GRAPH",
+                accentTint = GoldPrimary,
+                titleColor = if (isDark) GoldLight else GoldLightMode,
+                contract = goldContract,
+                fallbackPrice = persistedFeed?.goldBarRate10g ?: 126650.0,
+                baselinePrice = baselines.gold999,
+                openBaseline = sessionOpens.gold999,
+                historyPoints = effectiveGoldGraph,
+                resolvedMode = resolvedMode,
+                badgeBg = badgeBg,
+                badgeTextColor = badgeTextColor,
+                badgeBorder = badgeBorder,
+                previewTestTag = "gold_graph_widget_preview",
+                buttonTestTag = "pin_gold_graph_widget_button",
+                buttonLabel = "Add Gold 999 1s Graph Widget",
+                onPinClick = {
+                    com.example.util.AndroidOemCompatibility.pinWidgetSafely(
+                        context = context,
+                        providerClass = GoldGraphAppWidgetProvider::class.java,
+                        widgetTitle = "KRS Gold 999 1s Live Graph"
+                    )
+                }
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            LiveGraphWidgetPromoSection(
+                title = "Silver 1kg 1s Graph Widget",
+                subtitle = "Real-time 1s silver bar trend curve on Home Screen (Open 24/7)",
+                badgeLabel = "SILVER 1s GRAPH",
+                accentTint = SilverPrimary,
+                titleColor = if (isDark) SilverLight else SilverLightMode,
+                contract = silverContract,
+                fallbackPrice = persistedFeed?.silverBarRate1kg ?: 153611.0,
+                baselinePrice = baselines.silver1kg,
+                openBaseline = sessionOpens.silver1kg,
+                historyPoints = effectiveSilverGraph,
+                resolvedMode = resolvedMode,
+                badgeBg = badgeBg,
+                badgeTextColor = badgeTextColor,
+                badgeBorder = badgeBorder,
+                previewTestTag = "silver_graph_widget_preview",
+                buttonTestTag = "pin_silver_graph_widget_button",
+                buttonLabel = "Add Silver 1kg 1s Graph Widget",
+                onPinClick = {
+                    com.example.util.AndroidOemCompatibility.pinWidgetSafely(
+                        context = context,
+                        providerClass = SilverGraphAppWidgetProvider::class.java,
+                        widgetTitle = "KRS Silver 1kg 1s Live Graph"
+                    )
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun PromoHeaderStatusText(
+    resolvedMode: com.example.model.MarketStatusMode,
+    scheduleText: String,
+    validTimeCompact: String,
+    fallbackClock: String,
+    liveIstClockProvider: (@Composable () -> String)?,
+    statusTextColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val clockStr = if (resolvedMode == com.example.model.MarketStatusMode.LIVE_MARKET) {
+        liveIstClockProvider?.invoke() ?: fallbackClock
+    } else {
+        ""
+    }
+    val lineText = when (resolvedMode) {
+        com.example.model.MarketStatusMode.DATA_DELAYED ->
+            "Last valid ${validTimeCompact.ifBlank { "pending" }} • $scheduleText"
+        com.example.model.MarketStatusMode.MARKET_CLOSED ->
+            "MCX Last Session • $scheduleText${if (validTimeCompact.isNotBlank()) " • $validTimeCompact" else ""}"
+        com.example.model.MarketStatusMode.LIVE_MARKET ->
+            "$scheduleText${if (clockStr.isNotBlank()) " • $clockStr" else ""}"
+    }
+    Text(
+        text = lineText,
+        color = statusTextColor,
+        fontSize = 10.sp,
+        lineHeight = 12.5.sp,
+        fontWeight = FontWeight.Bold,
+        maxLines = 2,
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun LiveGraphWidgetPromoSection(
+    title: String,
+    subtitle: String,
+    badgeLabel: String,
+    accentTint: Color,
+    titleColor: Color,
+    contract: CommodityContract?,
+    fallbackPrice: Double,
+    baselinePrice: Double,
+    openBaseline: Double,
+    historyPoints: List<PricePoint>,
+    resolvedMode: com.example.model.MarketStatusMode,
+    badgeBg: Color,
+    badgeTextColor: Color,
+    badgeBorder: Color,
+    previewTestTag: String,
+    buttonTestTag: String,
+    buttonLabel: String,
+    onPinClick: () -> Unit
+) {
+    val isDark = LocalIsDarkTheme.current
+    val currentVal = contract?.ltp ?: fallbackPrice
+    val prevClose = resolvePreviousClosePrice(contract, baselinePrice, currentVal)
+    val openVal = resolveOpenPrice(contract, openBaseline, currentVal)
+    val displayDir = WidgetPriceTracker.resolveDisplayDirection(
+        tickDir = contract?.bidTickDirection,
+        currentPrice = currentVal,
+        previousClosePrice = prevClose,
+        openPrice = openVal
+    )
+    val priceColor = if (displayDir == PriceTickDirection.DOWN) Color(0xFFFF5252) else MarketGreen
+    val series = remember(historyPoints, currentVal, prevClose, openVal) {
+        WidgetGraphBitmapRenderer.buildEffectiveSeries(historyPoints, currentVal, prevClose, openVal)
+    }
+    val highVal = remember(series, currentVal, openVal, contract?.high) {
+        maxOf(currentVal, openVal, series.maxOfOrNull { it.price } ?: currentVal, contract?.high ?: currentVal)
+    }
+    val lowVal = remember(series, currentVal, openVal, contract?.low) {
+        minOf(currentVal, openVal, series.minOfOrNull { it.price } ?: currentVal, (contract?.low ?: currentVal).takeIf { it > 0.0 } ?: currentVal)
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = titleColor,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = subtitle,
+                color = if (isDark) GoldLight else GoldLightMode,
+                fontSize = 10.sp
+            )
+        }
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = accentTint.copy(alpha = 0.22f)
+        ) {
+            Text(
+                text = badgeLabel,
+                color = titleColor,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+            )
+        }
+    }
+
+    Spacer(modifier = Modifier.height(8.dp))
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .liquidGlassSurface(
+                shape = RoundedCornerShape(16.dp),
+                isDarkMode = true,
+                accentTint = accentTint,
+                elevated = false,
+                borderWidth = 0.85.dp
+            )
+            .padding(10.dp)
+            .testTag(previewTestTag)
+    ) {
+        Column {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                OutlinedButton(
-                    onClick = { ApkExportHelper.saveApkToDownloads(context) },
-                    shape = RoundedCornerShape(10.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, GoldPrimary),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = GoldLight),
-                    modifier = Modifier.weight(1f).height(36.dp).testTag("home_save_apk_btn")
-                ) {
-                    Icon(Icons.Default.Download, contentDescription = null, tint = GoldLight, modifier = Modifier.size(14.dp))
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text("Save APK", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Column {
+                    Text(
+                        text = "₹${String.format(java.util.Locale.US, "%,.0f", currentVal)}",
+                        color = priceColor,
+                        style = TabularNumeralStyle,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
                 }
-
-                OutlinedButton(
-                    onClick = { ApkExportHelper.shareApkFile(context) },
-                    shape = RoundedCornerShape(10.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, GoldPrimary),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = GoldLight),
-                    modifier = Modifier.weight(1f).height(36.dp).testTag("home_share_apk_btn")
-                ) {
-                    Icon(Icons.Default.Share, contentDescription = null, tint = GoldLight, modifier = Modifier.size(14.dp))
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text("Share APK File", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Column(horizontalAlignment = Alignment.End) {
+                    Surface(
+                        shape = RoundedCornerShape(5.dp),
+                        color = badgeBg,
+                        border = androidx.compose.foundation.BorderStroke(0.7.dp, badgeBorder)
+                    ) {
+                        Text(
+                            text = "● ${resolvedMode.label}",
+                            color = badgeTextColor,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = "Open: ₹${String.format(java.util.Locale.US, "%,.0f", openVal)}",
+                        color = Color(0xFFCBD5E1),
+                        style = TabularNumeralStyle,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "H: ₹${String.format(java.util.Locale.US, "%,.0f", highVal)} • L: ₹${String.format(java.util.Locale.US, "%,.0f", lowVal)}",
+                        color = Color(0xFF94A3B8),
+                        style = TabularNumeralStyle,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            val currentSeriesState by rememberUpdatedState(series)
+            val currentColorState by rememberUpdatedState(priceColor)
+            val currentValState by rememberUpdatedState(currentVal)
+            val shape10 = remember { RoundedCornerShape(10.dp) }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(64.dp)
+                    .clip(shape10)
+                    .background(Color(0xFF080C14))
+                    .border(0.7.dp, Color(0xFF243045), shape10)
+                    .padding(6.dp)
+                    .drawWithCache {
+                        val s = currentSeriesState
+                        val col = currentColorState
+                        val cur = currentValState
+                        val minP = s.minOfOrNull { it.price } ?: cur
+                        val maxP = s.maxOfOrNull { it.price } ?: cur
+                        val span = (maxP - minP).coerceAtLeast(maxOf(1.0, maxP * 0.00035))
+                        val padMin = minP - span * 0.12
+                        val padMax = maxP + span * 0.12
+                        val range = (padMax - padMin).coerceAtLeast(1e-4)
+
+                        fun yAt(p: Double): Float {
+                            val norm = ((p - padMin) / range).toFloat().coerceIn(0f, 1f)
+                            return size.height - norm * size.height
+                        }
+
+                        val linePath = Path()
+                        val fillPath = Path()
+                        val count = s.size
+                        var endOffset = Offset(size.width, size.height * 0.5f)
+                        if (count > 0) {
+                            val xs = FloatArray(count)
+                            val ys = FloatArray(count)
+                            for (i in 0 until count) {
+                                xs[i] = if (count > 1) (i.toFloat() / (count - 1).toFloat()) * size.width else size.width
+                                ys[i] = yAt(s[i].price)
+                            }
+                            linePath.moveTo(xs[0], ys[0])
+                            fillPath.moveTo(xs[0], size.height)
+                            fillPath.lineTo(xs[0], ys[0])
+                            for (i in 1 until count) {
+                                val midX = (xs[i - 1] + xs[i]) * 0.5f
+                                linePath.cubicTo(midX, ys[i - 1], midX, ys[i], xs[i], ys[i])
+                                fillPath.cubicTo(midX, ys[i - 1], midX, ys[i], xs[i], ys[i])
+                            }
+                            fillPath.lineTo(xs[count - 1], size.height)
+                            fillPath.close()
+                            endOffset = Offset(xs[count - 1], ys[count - 1])
+                        }
+
+                        val fillBrush = Brush.verticalGradient(
+                            colors = listOf(col.copy(alpha = 0.32f), col.copy(alpha = 0.02f))
+                        )
+                        val lineStroke = Stroke(
+                            width = 2.6.dp.toPx(),
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round
+                        )
+                        val dotRadius = 3.8.dp.toPx()
+
+                        onDrawBehind {
+                            if (count > 0) {
+                                drawPath(path = fillPath, brush = fillBrush)
+                                drawPath(path = linePath, color = col, style = lineStroke)
+                                drawCircle(color = col, radius = dotRadius, center = endOffset)
+                            }
+                        }
+                    }
+            )
         }
+    }
+
+    Spacer(modifier = Modifier.height(6.dp))
+
+    OutlinedButton(
+        onClick = onPinClick,
+        shape = RoundedCornerShape(14.dp),
+        border = androidx.compose.foundation.BorderStroke(0.9.dp, accentTint.copy(alpha = 0.75f)),
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = titleColor),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .testTag(buttonTestTag)
+    ) {
+        Icon(
+            imageVector = Icons.Default.Add,
+            contentDescription = buttonLabel,
+            modifier = Modifier.size(16.dp)
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = buttonLabel,
+            fontWeight = FontWeight.Bold,
+            fontSize = 12.sp
+        )
     }
 }

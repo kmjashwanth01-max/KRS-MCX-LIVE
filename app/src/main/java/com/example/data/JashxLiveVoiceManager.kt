@@ -379,7 +379,7 @@ class JashxLiveVoiceManager(
 
                 // Speak warm intro greeting (user can interrupt anytime)
                 val introGreeting =
-                    "Vanakkam! I am JASHX AI, founded by K.M. Jashwanth, synced with your live 1-second market feed. Ask me anything!"
+                    "Vanakkam! I am JASHX AI, founded by Jashwanth, synced with your live 1-second market feed. Ask me anything!"
                 _uiState.update {
                     it.copy(
                         status = LiveVoiceStatus.SPEAKING,
@@ -483,6 +483,19 @@ class JashxLiveVoiceManager(
                 micLevel = 0f,
                 isMuted = false
             )
+        }
+    }
+
+    fun release() {
+        stopVoiceSession()
+        val engine = ttsEngine
+        ttsEngine = null
+        isTtsReady = false
+        if (engine != null) {
+            scope.launch(Dispatchers.Main) {
+                runCatching { engine.stop() }
+                runCatching { engine.shutdown() }
+            }
         }
     }
 
@@ -826,66 +839,75 @@ class JashxLiveVoiceManager(
             val fullReply = StringBuilder()
             var spokenOffset = 0
             var ttsStarted = false
+            var turnFailure: Throwable? = null
 
             val job = launch {
-                jashxEngine.chatWithJashxAi(
-                    history = voiceHistory.toList(),
-                    userMessage = cleanUser,
-                    feed = feed,
-                    forVoice = true,
-                    isMarketOpen = latestMarketOpenRef.get(),
-                    marketStatusText = latestStatusTextRef.get()
-                ).collect { streamed ->
-                    val sanitized = BrandSanitizer.sanitizeForUserDisplay(streamed).trim()
-                    if (sanitized.isNotBlank()) {
-                        fullReply.setLength(0)
-                        fullReply.append(sanitized)
-                        _uiState.update {
-                            it.copy(
-                                status = if (ttsStarted) LiveVoiceStatus.SPEAKING else LiveVoiceStatus.THINKING,
-                                liveAiTranscript = sanitized,
-                                activeToolCallLabel = null
-                            )
-                        }
+                try {
+                    jashxEngine.chatWithJashxAi(
+                        history = voiceHistory.toList(),
+                        userMessage = cleanUser,
+                        feed = feed,
+                        forVoice = true,
+                        isMarketOpen = latestMarketOpenRef.get(),
+                        marketStatusText = latestStatusTextRef.get()
+                    ).collect { streamed ->
+                        val sanitized = BrandSanitizer.sanitizeForUserDisplay(streamed).trim()
+                        if (sanitized.isNotBlank()) {
+                            fullReply.setLength(0)
+                            fullReply.append(sanitized)
+                            _uiState.update {
+                                it.copy(
+                                    status = if (ttsStarted) LiveVoiceStatus.SPEAKING else LiveVoiceStatus.THINKING,
+                                    liveAiTranscript = sanitized,
+                                    activeToolCallLabel = null
+                                )
+                            }
 
-                        // Stream completed sentences to TTS immediately so first voice starts fast
-                        while (spokenOffset < sanitized.length) {
-                            val remaining = sanitized.substring(spokenOffset)
-                            val boundaryIdx = findSentenceBoundary(remaining)
-                            if (boundaryIdx >= 0) {
-                                val sentence = remaining.substring(0, boundaryIdx + 1).trim()
-                                spokenOffset += boundaryIdx + 1
-                                if (sentence.isNotBlank()) {
-                                    ttsStarted = true
-                                    _uiState.update { it.copy(status = LiveVoiceStatus.SPEAKING) }
-                                    queueTtsSentence(sentence)
+                            // Stream completed sentences to TTS immediately so first voice starts fast
+                            while (spokenOffset < sanitized.length) {
+                                val remaining = sanitized.substring(spokenOffset)
+                                val boundaryIdx = findSentenceBoundary(remaining)
+                                if (boundaryIdx >= 0) {
+                                    val sentence = remaining.substring(0, boundaryIdx + 1).trim()
+                                    spokenOffset += boundaryIdx + 1
+                                    if (sentence.isNotBlank()) {
+                                        ttsStarted = true
+                                        _uiState.update { it.copy(status = LiveVoiceStatus.SPEAKING) }
+                                        queueTtsSentence(sentence)
+                                    }
+                                } else {
+                                    break
                                 }
-                            } else {
-                                break
                             }
                         }
                     }
+                } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+                    Log.e(TAG, "Voice text turn timed out", e)
+                    turnFailure = e
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    Log.e(TAG, "Voice text turn failed", t)
+                    turnFailure = t
                 }
             }
             activeTurnJob = job
             job.join()
 
-            var finalText = BrandSanitizer.sanitizeForUserDisplay(fullReply.toString()).trim()
+            val finalText = BrandSanitizer.sanitizeForUserDisplay(fullReply.toString()).trim()
             if (finalText.isBlank()) {
-                val fallbackAnswer = BrandSanitizer.sanitizeForUserDisplay(
-                    JashxKnowledgeDatabase.queryKnowledgeBaseAsync(cleanUser, feed)
-                ).trim()
-                if (fallbackAnswer.isNotBlank()) {
-                    finalText = fallbackAnswer
-                    _uiState.update {
-                        it.copy(
-                            status = LiveVoiceStatus.SPEAKING,
-                            liveAiTranscript = fallbackAnswer,
-                            activeToolCallLabel = null
-                        )
-                    }
-                    speakTextSuspend(fallbackAnswer)
+                val errMsg = turnFailure?.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: "Live JASHX AI voice response failed. Please tap to retry."
+                _uiState.update {
+                    it.copy(
+                        status = LiveVoiceStatus.ERROR,
+                        activeToolCallLabel = null,
+                        micLevel = 0f,
+                        errorMessage = errMsg
+                    )
                 }
+                isSessionActive.set(false)
+                return@coroutineScope
             } else if (spokenOffset < finalText.length) {
                 val tail = finalText.substring(spokenOffset).trim()
                 if (tail.isNotBlank()) {
@@ -898,9 +920,7 @@ class JashxLiveVoiceManager(
                 awaitAllQueuedUtterances()
             }
 
-            if (finalText.isNotBlank()) {
-                recordTurnHistory(cleanUser, finalText)
-            }
+            recordTurnHistory(cleanUser, finalText)
         }
     }
 
@@ -919,48 +939,59 @@ class JashxLiveVoiceManager(
             var latestAiText = ""
             var spokenOffset = 0
             var isUnclear = false
+            var audioTurnFailure: Throwable? = null
 
             val job = launch {
-                jashxEngine.chatWithVoiceAudio(
-                    history = voiceHistory.toList(),
-                    wavAudioBytes = wavBytes,
-                    feed = feed,
-                    isMarketOpen = latestMarketOpenRef.get(),
-                    marketStatusText = latestStatusTextRef.get()
-                ).collect { chunk ->
-                    if (chunk.userTranscript.isNotBlank()) {
-                        latestUserText = BrandSanitizer.sanitizeForUserDisplay(chunk.userTranscript).trim()
-                        _uiState.update { it.copy(liveUserTranscript = latestUserText) }
-                    }
-                    val aiReply = BrandSanitizer.sanitizeForUserDisplay(chunk.aiReply).trim()
-                    if (aiReply.equals("UNCLEAR_AUDIO", ignoreCase = true)) {
-                        isUnclear = true
-                        return@collect
-                    }
-                    if (aiReply.isNotBlank()) {
-                        latestAiText = aiReply
-                        _uiState.update {
-                            it.copy(
-                                status = if (spokenOffset > 0) LiveVoiceStatus.SPEAKING else LiveVoiceStatus.THINKING,
-                                liveAiTranscript = aiReply,
-                                activeToolCallLabel = null
-                            )
+                try {
+                    jashxEngine.chatWithVoiceAudio(
+                        history = voiceHistory.toList(),
+                        wavAudioBytes = wavBytes,
+                        feed = feed,
+                        isMarketOpen = latestMarketOpenRef.get(),
+                        marketStatusText = latestStatusTextRef.get()
+                    ).collect { chunk ->
+                        if (chunk.userTranscript.isNotBlank()) {
+                            latestUserText = BrandSanitizer.sanitizeForUserDisplay(chunk.userTranscript).trim()
+                            _uiState.update { it.copy(liveUserTranscript = latestUserText) }
                         }
-                        while (spokenOffset < aiReply.length) {
-                            val remaining = aiReply.substring(spokenOffset)
-                            val boundaryIdx = findSentenceBoundary(remaining)
-                            if (boundaryIdx >= 0) {
-                                val sentence = remaining.substring(0, boundaryIdx + 1).trim()
-                                spokenOffset += boundaryIdx + 1
-                                if (sentence.isNotBlank()) {
-                                    _uiState.update { it.copy(status = LiveVoiceStatus.SPEAKING) }
-                                    queueTtsSentence(sentence)
+                        val aiReply = BrandSanitizer.sanitizeForUserDisplay(chunk.aiReply).trim()
+                        if (aiReply.equals("UNCLEAR_AUDIO", ignoreCase = true)) {
+                            isUnclear = true
+                            return@collect
+                        }
+                        if (aiReply.isNotBlank()) {
+                            latestAiText = aiReply
+                            _uiState.update {
+                                it.copy(
+                                    status = if (spokenOffset > 0) LiveVoiceStatus.SPEAKING else LiveVoiceStatus.THINKING,
+                                    liveAiTranscript = aiReply,
+                                    activeToolCallLabel = null
+                                )
+                            }
+                            while (spokenOffset < aiReply.length) {
+                                val remaining = aiReply.substring(spokenOffset)
+                                val boundaryIdx = findSentenceBoundary(remaining)
+                                if (boundaryIdx >= 0) {
+                                    val sentence = remaining.substring(0, boundaryIdx + 1).trim()
+                                    spokenOffset += boundaryIdx + 1
+                                    if (sentence.isNotBlank()) {
+                                        _uiState.update { it.copy(status = LiveVoiceStatus.SPEAKING) }
+                                        queueTtsSentence(sentence)
+                                    }
+                                } else {
+                                    break
                                 }
-                            } else {
-                                break
                             }
                         }
                     }
+                } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+                    Log.e(TAG, "Voice audio turn timed out", e)
+                    audioTurnFailure = e
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    Log.e(TAG, "Voice audio turn failed", t)
+                    audioTurnFailure = t
                 }
             }
             activeTurnJob = job
@@ -970,21 +1001,19 @@ class JashxLiveVoiceManager(
                 return@coroutineScope
             }
 
-            if (latestAiText.isBlank() && latestUserText.isNotBlank()) {
-                val fallbackAnswer = BrandSanitizer.sanitizeForUserDisplay(
-                    JashxKnowledgeDatabase.queryKnowledgeBaseAsync(latestUserText, feed)
-                ).trim()
-                if (fallbackAnswer.isNotBlank()) {
-                    latestAiText = fallbackAnswer
-                    _uiState.update {
-                        it.copy(
-                            status = LiveVoiceStatus.SPEAKING,
-                            liveAiTranscript = fallbackAnswer,
-                            activeToolCallLabel = null
-                        )
-                    }
-                    speakTextSuspend(fallbackAnswer)
+            if (latestAiText.isBlank() && audioTurnFailure != null) {
+                val errMsg = audioTurnFailure?.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: "Live JASHX AI voice connection failed. Please tap to retry."
+                _uiState.update {
+                    it.copy(
+                        status = LiveVoiceStatus.ERROR,
+                        activeToolCallLabel = null,
+                        micLevel = 0f,
+                        errorMessage = errMsg
+                    )
                 }
+                isSessionActive.set(false)
+                return@coroutineScope
             } else if (latestAiText.isNotBlank() && spokenOffset < latestAiText.length) {
                 val tail = latestAiText.substring(spokenOffset).trim()
                 if (tail.isNotBlank()) {

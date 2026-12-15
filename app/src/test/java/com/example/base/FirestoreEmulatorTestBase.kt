@@ -41,7 +41,8 @@ abstract class FirestoreEmulatorTestBase {
     open fun setUpFirebase() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val resId = context.resources.getIdentifier("firestore_database_id", "string", context.packageName)
-        databaseId = if (resId != 0) context.getString(resId) else "ai-studio-android-krsgolds-be804518-a9a9-4dc2-a539-4ef2583df974"
+        val isEmulatorAvailable = isPortOpen(EMULATOR_HOST, FIRESTORE_PORT) && isPortOpen(EMULATOR_HOST, AUTH_PORT)
+        org.junit.Assume.assumeTrue("Firebase local emulators ($EMULATOR_HOST:$FIRESTORE_PORT, $AUTH_PORT) are not running", isEmulatorAvailable)
 
         uploadLatestSecurityRulesToEmulator(databaseId)
 
@@ -110,7 +111,9 @@ abstract class FirestoreEmulatorTestBase {
 
     @After
     open fun tearDownFirebase() {
-        auth.signOut()
+        if (::auth.isInitialized) {
+            auth.signOut()
+        }
     }
 
     protected suspend fun signInTestUser(email: String): String = withContext(Dispatchers.IO) {
@@ -140,5 +143,16 @@ abstract class FirestoreEmulatorTestBase {
         const val PROJECT_ID = "demo-no-project"
         const val DEFAULT_PASSWORD = "password123"
         const val AUTH_TIMEOUT_MS = 5000L
+
+        fun isPortOpen(host: String, port: Int): Boolean {
+            return try {
+                java.net.Socket().use { socket ->
+                    socket.connect(java.net.InetSocketAddress(host, port), 250)
+                    true
+                }
+            } catch (_: Exception) {
+                false
+            }
+        }
     }
 }

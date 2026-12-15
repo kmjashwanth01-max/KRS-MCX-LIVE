@@ -10,6 +10,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -22,6 +23,8 @@ import androidx.compose.ui.unit.sp
 import com.example.model.CommodityContract
 import com.example.model.PriceTickDirection
 import com.example.ui.theme.*
+import com.example.widget.WidgetPriceTracker
+import androidx.compose.ui.text.style.TextOverflow
 
 /**
  * Separate Table 3: International Spot Rates & Currency
@@ -41,28 +44,23 @@ fun SpotRatesCentTableView(
 ) {
     val isDark = LocalIsDarkTheme.current
     val tableBorderColor = if (isDark) {
-        BullionYellow.copy(alpha = 0.65f)
+        BullionYellow.copy(alpha = 0.28f)
     } else {
-        Color(0xFFD97706)
+        Color(0xFFD97706).copy(alpha = 0.35f)
     }
-    val headerBgColor = if (isDark) {
-        BullionYellow
-    } else {
-        Color(0xFFFACC15)
-    }
-    val headerTextColor = Color(0xFF111827)
-    val bodyBgColor = if (isDark) {
-        TitaniumDarkSurface
-    } else {
-        Color(0xFFE5E7EB)
-    }
+    val headerBgColor = BullionYellow
+    val headerTextColor = Color(0xFF0B0F17)
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .border(1.5.dp, tableBorderColor, RoundedCornerShape(8.dp))
-            .background(bodyBgColor)
+            .liquidGlassSurface(
+                shape = RoundedCornerShape(20.dp),
+                isDarkMode = isDark,
+                accentTint = BullionYellow,
+                elevated = true,
+                borderWidth = 0.9.dp
+            )
             .testTag("spot_rates_cent_table_view")
     ) {
         // Table Header (Always Yellow with SPOT CENT (1s) | BID | ASK | H|L)
@@ -78,7 +76,7 @@ fun SpotRatesCentTableView(
                 color = headerTextColor,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.ExtraBold,
-                letterSpacing = 0.5.sp,
+                letterSpacing = 0.4.sp,
                 modifier = Modifier.weight(1.3f)
             )
             Text(
@@ -110,7 +108,7 @@ fun SpotRatesCentTableView(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(1.dp)
+                .height(0.75.dp)
                 .background(tableBorderColor)
         )
 
@@ -124,13 +122,14 @@ fun SpotRatesCentTableView(
             defaultHigh = 3636.73,
             defaultLow = 3502.00,
             isDollar = true,
-            isLiveSession = isMarketOpen
+            isLiveSession = isMarketOpen,
+            isSilverAccent = false
         )
 
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(1.dp)
+                .height(0.75.dp)
                 .background(tableBorderColor)
         )
 
@@ -144,13 +143,14 @@ fun SpotRatesCentTableView(
             defaultHigh = 43.23,
             defaultLow = 40.76,
             isDollar = true,
-            isLiveSession = isMarketOpen
+            isLiveSession = isMarketOpen,
+            isSilverAccent = true
         )
 
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(1.dp)
+                .height(0.75.dp)
                 .background(tableBorderColor)
         )
 
@@ -164,7 +164,8 @@ fun SpotRatesCentTableView(
             defaultHigh = 93.39,
             defaultLow = 92.52,
             isDollar = false,
-            isLiveSession = isMarketOpen
+            isLiveSession = isMarketOpen,
+            isSilverAccent = false
         )
     }
 }
@@ -179,57 +180,91 @@ private fun SpotRateCentRowItem(
     defaultHigh: Double,
     defaultLow: Double,
     isDollar: Boolean,
-    isLiveSession: Boolean
+    isLiveSession: Boolean,
+    isSilverAccent: Boolean = false
 ) {
     val isDark = LocalIsDarkTheme.current
     val bidVal = contract?.bidPrice ?: defaultBid
     val askVal = contract?.askPrice ?: defaultAsk
-    val highVal = contract?.high ?: defaultHigh
-    val lowVal = contract?.low ?: defaultLow
+    val rawHigh = contract?.high?.takeIf { it > 0.0 } ?: defaultHigh
+    val rawLow = contract?.low?.takeIf { it > 0.0 } ?: defaultLow
+    val highVal = maxOf(rawHigh, bidVal, askVal)
+    val lowVal = minOf(rawLow, bidVal, askVal)
 
-    val infiniteTransition = rememberInfiniteTransition(label = "spotRowPulse")
-    val animatedAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(500, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulseAlpha"
+    val dotAlpha = if (isLiveSession || (contract?.ltp ?: 0.0) > 0.0) 0.95f else 0.78f
+
+    val primaryTextColor = if (isDark) TextWhitePrimary else TitaniumLightTextPrimary
+    val labelColor = when {
+        isSilverAccent && isDark -> SilverPrimary
+        isSilverAccent && !isDark -> SilverLightMode
+        isDark -> GoldPrimary
+        else -> GoldLightMode
+    }
+    val symbolColor = if (isDark) TextDimTertiary else TitaniumLightTextSecondary
+    val openRate = contract?.open?.takeIf { it > 0.0 }
+        ?: contract?.previousClose?.takeIf { it > 0.0 }
+        ?: bidVal
+    val prevCloseRate = contract?.previousClose?.takeIf { it > 0.0 } ?: openRate
+
+    val effectiveBidDir = WidgetPriceTracker.resolveDisplayDirection(
+        tickDir = contract?.bidTickDirection?.takeIf { it != PriceTickDirection.UNCHANGED }
+            ?: contract?.lastTickDirection,
+        currentPrice = bidVal,
+        previousClosePrice = prevCloseRate,
+        openPrice = openRate
     )
-    val dotAlpha = if (isLiveSession) animatedAlpha else 0.9f
+    val effectiveAskDir = WidgetPriceTracker.resolveDisplayDirection(
+        tickDir = contract?.askTickDirection?.takeIf { it != PriceTickDirection.UNCHANGED }
+            ?: contract?.lastTickDirection,
+        currentPrice = askVal,
+        previousClosePrice = prevCloseRate,
+        openPrice = openRate
+    )
 
-    val bidIsUp = (contract?.bidTickDirection ?: PriceTickDirection.UP) != PriceTickDirection.DOWN
-    val bidLightColor = if (bidIsUp) (if (isDark) MarketGreen else MarketGreenDark) else (if (isDark) MarketRed else MarketRedDark)
-    val bidArrow = if (bidIsUp) "▲" else "▼"
+    val bidLightColor = if (effectiveBidDir == PriceTickDirection.DOWN) {
+        if (isDark) MarketRed else MarketRedDark
+    } else {
+        if (isDark) MarketGreen else MarketGreenDark
+    }
+    val bidArrow = if (effectiveBidDir == PriceTickDirection.DOWN) "▼" else "▲"
 
-    val askIsUp = (contract?.askTickDirection ?: PriceTickDirection.UP) != PriceTickDirection.DOWN
-    val askLightColor = if (askIsUp) (if (isDark) MarketGreen else MarketGreenDark) else (if (isDark) MarketRed else MarketRedDark)
-    val askArrow = if (askIsUp) "▲" else "▼"
+    val askLightColor = if (effectiveAskDir == PriceTickDirection.DOWN) {
+        if (isDark) MarketRed else MarketRedDark
+    } else {
+        if (isDark) MarketGreen else MarketGreenDark
+    }
+    val askArrow = if (effectiveAskDir == PriceTickDirection.DOWN) "▼" else "▲"
 
     val bidBgColor by animateColorAsState(
-        targetValue = when (contract?.bidTickDirection) {
-            PriceTickDirection.UP -> if (isDark) MarketGreen.copy(alpha = 0.28f) else Color(0xFFDCFCE7)
-            PriceTickDirection.DOWN -> if (isDark) MarketRed.copy(alpha = 0.28f) else Color(0xFFFEE2E2)
-            else -> if (isDark) MarketGreen.copy(alpha = 0.22f) else Color(0xFFDCFCE7)
+        targetValue = if (effectiveBidDir == PriceTickDirection.DOWN) {
+            if (isDark) MarketRed.copy(alpha = 0.22f) else Color(0xFFFEE2E2)
+        } else {
+            if (isDark) MarketGreen.copy(alpha = 0.22f) else Color(0xFFDCFCE7)
         },
         animationSpec = tween(350),
         label = "spotBidFlash"
     )
 
     val askBgColor by animateColorAsState(
-        targetValue = when (contract?.askTickDirection) {
-            PriceTickDirection.UP -> if (isDark) MarketGreen.copy(alpha = 0.28f) else Color(0xFFDCFCE7)
-            PriceTickDirection.DOWN -> if (isDark) MarketRed.copy(alpha = 0.28f) else Color(0xFFFEE2E2)
-            else -> if (isDark) MarketGreen.copy(alpha = 0.22f) else Color(0xFFDCFCE7)
+        targetValue = if (effectiveAskDir == PriceTickDirection.DOWN) {
+            if (isDark) MarketRed.copy(alpha = 0.22f) else Color(0xFFFEE2E2)
+        } else {
+            if (isDark) MarketGreen.copy(alpha = 0.22f) else Color(0xFFDCFCE7)
         },
         animationSpec = tween(350),
         label = "spotAskFlash"
     )
 
-    val primaryTextColor = if (isDark) Color.White else Color(0xFF0F172A)
-    val labelColor = if (isDark) BullionYellow else Color(0xFFB45309)
-    val symbolColor = if (isDark) TextDimTertiary else Color(0xFF4B5563)
+    val openPrefix = if (isDollar) "$" else "₹"
+    val openText = "Open: $openPrefix${String.format(java.util.Locale.US, "%,.2f", openRate)}"
+    val closeText = "Close: $openPrefix${String.format(java.util.Locale.US, "%,.2f", prevCloseRate)}"
+    val metrics = WidgetPriceTracker.computePriceChange(bidVal, prevCloseRate)
+    val moveColor = when {
+        metrics.isPositive -> if (isDark) MarketGreen else MarketGreenDark
+        metrics.isNegative -> if (isDark) MarketRed else MarketRedDark
+        else -> symbolColor
+    }
+    val openLabelColor = symbolColor
 
     Row(
         modifier = Modifier
@@ -250,20 +285,54 @@ private fun SpotRateCentRowItem(
                 fontSize = 9.5.sp,
                 fontWeight = FontWeight.Medium
             )
+            Text(
+                text = WidgetPriceTracker.formatMovementLine(metrics, twoDecimals = true, currencySymbol = openPrefix),
+                color = moveColor,
+                style = TabularNumeralStyle,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = openText,
+                color = openLabelColor,
+                style = TabularNumeralStyle,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = closeText,
+                color = openLabelColor,
+                style = TabularNumeralStyle,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
 
-        // BID box with dynamic Green/Red price tick color
+        val bidBorderBrush = remember(isDark, bidLightColor) {
+            liquidGlassBorderBrush(isDarkMode = isDark, accentTint = bidLightColor)
+        }
+        val askBorderBrush = remember(isDark, askLightColor) {
+            liquidGlassBorderBrush(isDarkMode = isDark, accentTint = askLightColor)
+        }
+
+        // BID Glass Pill
         Box(
             modifier = Modifier
                 .weight(1.1f)
-                .clip(RoundedCornerShape(6.dp))
+                .clip(RoundedCornerShape(12.dp))
                 .background(bidBgColor)
                 .border(
-                    1.dp,
-                    bidLightColor.copy(alpha = 0.65f),
-                    RoundedCornerShape(6.dp)
+                    0.85.dp,
+                    bidBorderBrush,
+                    RoundedCornerShape(12.dp)
                 )
-                .padding(vertical = 5.dp, horizontal = 2.dp),
+                .padding(vertical = 6.dp, horizontal = 3.dp),
             contentAlignment = Alignment.Center
         ) {
             Row(
@@ -280,6 +349,7 @@ private fun SpotRateCentRowItem(
                 Text(
                     text = "${if (isDollar) "$" else "₹"}${String.format("%.2f", bidVal)} $bidArrow",
                     color = bidLightColor,
+                    style = TabularNumeralStyle,
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.ExtraBold,
                     textAlign = TextAlign.Center
@@ -289,18 +359,18 @@ private fun SpotRateCentRowItem(
 
         Spacer(modifier = Modifier.width(6.dp))
 
-        // ASK box with dynamic Green/Red price tick color
+        // ASK Glass Pill
         Box(
             modifier = Modifier
                 .weight(1.1f)
-                .clip(RoundedCornerShape(6.dp))
+                .clip(RoundedCornerShape(12.dp))
                 .background(askBgColor)
                 .border(
-                    1.dp,
-                    askLightColor.copy(alpha = 0.65f),
-                    RoundedCornerShape(6.dp)
+                    0.85.dp,
+                    askBorderBrush,
+                    RoundedCornerShape(12.dp)
                 )
-                .padding(vertical = 5.dp, horizontal = 2.dp),
+                .padding(vertical = 6.dp, horizontal = 3.dp),
             contentAlignment = Alignment.Center
         ) {
             Row(
@@ -317,6 +387,7 @@ private fun SpotRateCentRowItem(
                 Text(
                     text = "${if (isDollar) "$" else "₹"}${String.format("%.2f", askVal)} $askArrow",
                     color = askLightColor,
+                    style = TabularNumeralStyle,
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.ExtraBold,
                     textAlign = TextAlign.Center
@@ -331,6 +402,7 @@ private fun SpotRateCentRowItem(
             Text(
                 text = "H : ${String.format("%.2f", highVal)}",
                 color = primaryTextColor,
+                style = TabularNumeralStyle,
                 fontSize = 10.5.sp,
                 fontWeight = FontWeight.Bold
             )
@@ -338,6 +410,7 @@ private fun SpotRateCentRowItem(
             Text(
                 text = "L : ${String.format("%.2f", lowVal)}",
                 color = primaryTextColor,
+                style = TabularNumeralStyle,
                 fontSize = 10.5.sp,
                 fontWeight = FontWeight.Bold
             )
