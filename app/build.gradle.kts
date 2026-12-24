@@ -59,6 +59,12 @@ android {
         buildConfig = true
     }
 
+    composeCompiler {
+        stabilityConfigurationFiles.add(
+            layout.projectDirectory.file("compose_compiler_config.conf")
+        )
+    }
+
     testOptions {
         unitTests.isReturnDefaultValues = true
         unitTests.isIncludeAndroidResources = true
@@ -108,9 +114,8 @@ dependencies {
     // Direct HTTP networking for Vijay Bullion broadcast & JSON tool serialization
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
-    implementation(libs.androidx.biometric)
+    // implementation(libs.androidx.biometric) // Removed with App Lock feature
     implementation(libs.androidx.appcompat)
-    implementation(libs.haze)
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)

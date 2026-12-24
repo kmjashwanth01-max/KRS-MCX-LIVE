@@ -69,7 +69,7 @@ fun PriceAlertsDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        LiquidGlassDialogShell(
+        TerminalDialogShell(
             isDarkMode = isDark,
             accentTint = GoldPrimary,
             shape = RoundedCornerShape(26.dp),
@@ -135,7 +135,7 @@ fun PriceAlertsDialog(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .size(36.dp)
-                                .liquidGlassSurface(shape = CircleShape, isDarkMode = isDark)
+                                .terminalSurface(shape = CircleShape, isDarkMode = isDark)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
@@ -165,7 +165,7 @@ fun PriceAlertsDialog(
                 ) {
                     items(eligibleContracts) { c ->
                         val isSelected = c.id == chosenContractId
-                        LiquidGlassPill(
+                        TerminalPill(
                             selected = isSelected,
                             onClick = {
                                 chosenContractId = c.id
@@ -205,12 +205,12 @@ fun PriceAlertsDialog(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .liquidGlassSurface(
+                            .terminalSurface(
                                 shape = RoundedCornerShape(14.dp),
                                 isDarkMode = isDark,
                                 accentTint = GoldPrimary,
                                 elevated = false,
-                                borderWidth = 0.8.dp
+                                borderWidth = 1.dp
                             )
                     ) {
                         Row(
@@ -276,7 +276,7 @@ fun PriceAlertsDialog(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     // BUY TARGET (Dip buying: drops below)
-                    LiquidGlassPill(
+                    TerminalPill(
                         selected = isBuyTarget,
                         onClick = { isBuyTarget = true },
                         isDarkMode = isDark,
@@ -307,7 +307,7 @@ fun PriceAlertsDialog(
                     }
 
                     // SELL TARGET (Profit booking: rises above)
-                    LiquidGlassPill(
+                    TerminalPill(
                         selected = !isBuyTarget,
                         onClick = { isBuyTarget = false },
                         isDarkMode = isDark,
@@ -353,7 +353,7 @@ fun PriceAlertsDialog(
                     }
                     presets.forEach { pct ->
                         val calcPrice = basePrice * (1.0 + pct / 100.0)
-                        LiquidGlassPill(
+                        TerminalPill(
                             selected = false,
                             onClick = { targetPriceInput = String.format("%.0f", calcPrice) },
                             isDarkMode = isDark,
@@ -496,11 +496,11 @@ fun PriceAlertsDialog(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .liquidGlassSurface(
+                            .terminalSurface(
                                 shape = RoundedCornerShape(14.dp),
                                 isDarkMode = isDark,
                                 elevated = false,
-                                borderWidth = 0.75.dp
+                                borderWidth = 1.dp
                             )
                     ) {
                         Text(
@@ -516,12 +516,12 @@ fun PriceAlertsDialog(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .liquidGlassSurface(
+                                    .terminalSurface(
                                         shape = RoundedCornerShape(14.dp),
                                         isDarkMode = isDark,
                                         accentTint = if (alert.isTriggered) MarketRed else GoldPrimary,
                                         elevated = false,
-                                        borderWidth = 0.85.dp
+                                        borderWidth = 1.dp
                                     )
                                     .testTag("alert_item_${alert.id}")
                             ) {

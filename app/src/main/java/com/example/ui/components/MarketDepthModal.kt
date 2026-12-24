@@ -171,7 +171,7 @@ fun buildMcxMarketDepthSnapshot(
 }
 
 /**
- * Full Apple Liquid Glass Market Depth Modal showing live 5-level Order Book Bids, Asks,
+ * Full KRS Terminal Market Depth Modal showing live 5-level Order Book Bids, Asks,
  * Order Counts, Volume Depth Bars, and Buy/Sell Volume Imbalance for MCX Gold & MCX Silver.
  */
 @Composable
@@ -229,7 +229,7 @@ fun MarketDepthModal(
             dismissOnClickOutside = true
         )
     ) {
-        LiquidGlassDialogShell(
+        TerminalDialogShell(
             isDarkMode = isDark,
             accentTint = accentColor,
             shape = RoundedCornerShape(26.dp),
@@ -328,7 +328,7 @@ fun MarketDepthModal(
                     val goldLtpText = "₹${String.format(Locale.US, "%,.0f", mcxGold?.ltp?.takeIf { it > 0.0 } ?: 121800.0)}"
                     val silverLtpText = "₹${String.format(Locale.US, "%,.0f", mcxSilver?.ltp?.takeIf { it > 0.0 } ?: 148900.0)}"
 
-                    LiquidGlassPill(
+                    TerminalPill(
                         selected = !isSilverSelected,
                         onClick = { activeContractId = "mcx_gold" },
                         isDarkMode = isDark,
@@ -363,7 +363,7 @@ fun MarketDepthModal(
                         }
                     }
 
-                    LiquidGlassPill(
+                    TerminalPill(
                         selected = isSilverSelected,
                         onClick = { activeContractId = "mcx_silver" },
                         isDarkMode = isDark,
@@ -404,7 +404,7 @@ fun MarketDepthModal(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
-                        .background(if (isDark) Color(0x66121722) else Color(0xFFEFF4FA))
+                        .background(if (isDark) TerminalSecondaryBg else Color(0xFFEFF4FA))
                         .border(0.8.dp, accentColor.copy(alpha = 0.30f), RoundedCornerShape(16.dp))
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -547,8 +547,8 @@ fun MarketDepthModal(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
-                        .background(if (isDark) Color(0x520C1018) else Color.White)
-                        .border(0.75.dp, if (isDark) Color.White.copy(alpha = 0.10f) else Color(0xFFCBD5E1), RoundedCornerShape(16.dp))
+                        .background(if (isDark) TerminalDarkBg else Color.White)
+                        .border(0.75.dp, if (isDark) TerminalDivider else Color(0xFFCBD5E1), RoundedCornerShape(16.dp))
                         .padding(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
@@ -556,7 +556,7 @@ fun MarketDepthModal(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(if (isDark) Color(0x88141A26) else Color(0xFFE8EEF6), RoundedCornerShape(9.dp))
+                            .background(if (isDark) TerminalSecondaryBg else Color(0xFFE8EEF6), RoundedCornerShape(9.dp))
                             .padding(vertical = 7.dp, horizontal = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {

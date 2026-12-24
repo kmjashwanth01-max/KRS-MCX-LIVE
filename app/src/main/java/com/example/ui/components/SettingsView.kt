@@ -1,6 +1,13 @@
 package com.example.ui.components
 
+import android.Manifest
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,14 +47,15 @@ import com.example.data.repository.CloudUpdateDownload
 import com.example.data.repository.CloudUserAccount
 import com.example.ui.theme.*
 import com.example.util.ApkExportHelper
-import com.example.util.AppleWebAppHelper
 import com.example.util.AppUpdateInstaller
-import com.example.util.BiometricAuthManager
 import com.example.util.UserAccountManager
 import com.example.util.UserProfile
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -343,8 +351,8 @@ fun hasReleasedAppUpdates(
  * Formats the user's last app activity timestamp with clear date and time in IST
  * (e.g. "18 Nov 2026, 09:06 PM IST"), matching MCX/India time & Firebase Console.
  */
-private val lastUsedFormatterCache = ThreadLocal.withInitial {
-    mutableMapOf<String, SimpleDateFormat>()
+private val lastUsedFormatterCache = object : ThreadLocal<MutableMap<String, SimpleDateFormat>>() {
+    override fun initialValue(): MutableMap<String, SimpleDateFormat> = mutableMapOf()
 }
 
 fun formatLastUsedDateTime(
@@ -368,8 +376,6 @@ fun formatLastUsedDateTime(
 fun SettingsView(
     isDarkMode: Boolean,
     onToggleTheme: () -> Unit,
-    onLockAppNow: () -> Unit = {},
-    onTestBiometric: (() -> Unit)? = null,
     onSignOut: () -> Unit = {},
     appUpdateConfig: CloudAppUpdateConfig? = null,
     updatesHistory: List<CloudAppUpdateRecord> = emptyList(),
@@ -408,6 +414,7 @@ fun SettingsView(
     onDeleteUserAccountAsAdmin: (String, String) -> Unit = { _, _ -> },
     onBroadcastCurrentUpdateToAllUsers: (Boolean) -> Unit = {},
     onBroadcastCurrentUpdateWithDetails: ((bypassCache: Boolean, apkUrl: String, releaseNotes: String, isForceUpdate: Boolean) -> Unit)? = null,
+    onSetOfficialOpeningPrices: ((gold999Open: Double?, silver1kgOpen: Double?, onResult: (Boolean, String) -> Unit) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -424,8 +431,8 @@ fun SettingsView(
     var releaseToDelete by remember { mutableStateOf<CloudAppUpdateRecord?>(null) }
     var showDeleteAllUpdatesConfirm by remember { mutableStateOf(false) }
     var showAdminVerifyDialog by remember { mutableStateOf(false) }
-    var showIosWebAppPreviewDialog by remember { mutableStateOf(false) }
-    var customIosUrlInput by remember { mutableStateOf(AppleWebAppHelper.getCustomHostedUrl(context)) }
+    var showPrivacyPolicyDialog by remember { mutableStateOf(false) }
+    var showSelfDeleteAccountDialog by remember { mutableStateOf(false) }
 
     var googleSignedInEmail by remember {
         mutableStateOf(
@@ -490,10 +497,7 @@ fun SettingsView(
 
     LaunchedEffect(isAdminAccount, isGoogleAdmin) {
         if (isAdminAccount || isGoogleAdmin) {
-            onLoadInstallations()
-            onLoadUpdateDownloads()
             onLoadCloudUsers()
-            onLoadLoginEvents()
         }
     }
 
@@ -578,7 +582,7 @@ fun SettingsView(
     val redAccent = if (isDarkMode) Color(0xFFFF8A80) else MarketRedDark
     val hairline = if (isDarkMode) Color.White.copy(alpha = 0.16f) else Color(0x3364748B)
     val pillNeutralBg = if (isDarkMode) Color.White.copy(alpha = 0.08f) else Color(0x140F172A)
-    val dialogGlassBg = if (isDarkMode) Color(0xEB07090D) else Color(0xF5FFFFFF)
+    val dialogGlassBg = if (isDarkMode) TerminalCardElevated else TerminalLightCard
 
     Column(
         modifier = modifier
@@ -587,7 +591,7 @@ fun SettingsView(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // 1. ACTIVE USER PROFILE & ACCOUNT CARD
-        LiquidGlassCard(
+        TerminalCard(
             shape = RoundedCornerShape(18.dp),
             accentTint = GoldPrimary,
             elevated = true,
@@ -720,8 +724,9 @@ fun SettingsView(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .liquidGlassSurface(
+                            .terminalSurface(
                                 shape = RoundedCornerShape(10.dp),
+                                isDarkMode = isDarkMode,
                                 accentTint = if (isGoogleAdmin) MarketGreen else null,
                                 borderWidth = 0.85.dp
                             )
@@ -746,7 +751,7 @@ fun SettingsView(
 
 
         // 4. PERSONAL ACCOUNT DATA ISOLATION & SECURITY (WhatsApp-Style Architecture)
-        LiquidGlassCard(
+        TerminalCard(
             shape = RoundedCornerShape(18.dp),
             elevated = true,
             modifier = Modifier.fillMaxWidth().testTag("registered_accounts_card")
@@ -789,17 +794,31 @@ fun SettingsView(
                     shape = RoundedCornerShape(10.dp),
                     border = androidx.compose.foundation.BorderStroke(0.9.dp, MarketRed.copy(alpha = 0.55f)),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = redAccent),
-                    modifier = Modifier.fillMaxWidth().height(38.dp).testTag("btn_reset_account_on_device")
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("btn_reset_account_on_device")
                 ) {
                     Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Reset / Unlink My Account from this Device", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                OutlinedButton(
+                    onClick = { showSelfDeleteAccountDialog = true },
+                    shape = RoundedCornerShape(10.dp),
+                    border = androidx.compose.foundation.BorderStroke(0.9.dp, MarketRed.copy(alpha = 0.85f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = redAccent),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("btn_delete_my_account")
+                ) {
+                    Icon(Icons.Default.DeleteForever, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Delete My Account & Data", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
 
         // 5. THEME & DISPLAY SETTINGS
-        LiquidGlassCard(
+        TerminalCard(
             shape = RoundedCornerShape(18.dp),
             elevated = true,
             modifier = Modifier.fillMaxWidth().testTag("theme_settings_card")
@@ -842,19 +861,210 @@ fun SettingsView(
             }
         }
 
-        // 5b. SHARE APP (SETTINGS TAB ONLY)
-        LiquidGlassCard(
+        // 5a. AUTOMATIC DAILY MARKET OPEN & CLOSE ALERT NOTIFICATIONS (ALL USERS)
+        var dailyMarketAlertsEnabled by remember(context) {
+            mutableStateOf(com.example.util.MarketSessionAlertScheduler.isDailyMarketAlertsEnabled(context))
+        }
+        var notificationsAllowed by remember(context) {
+            mutableStateOf(com.example.util.NotificationHelper.canPostNotifications(context))
+        }
+        val marketAlertPermissionLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.RequestPermission()
+        ) { granted ->
+            notificationsAllowed = com.example.util.NotificationHelper.canPostNotifications(context) || granted
+            if (notificationsAllowed) {
+                com.example.util.MarketSessionAlertScheduler.scheduleNextAlerts(context)
+                com.example.util.MarketSessionAlertScheduler.checkAndDispatchDueSessionAlert(context)
+                Toast.makeText(context, "Market Open & Close notifications enabled", Toast.LENGTH_SHORT).show()
+            } else {
+                runCatching {
+                    val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(intent)
+                }
+            }
+        }
+        val nextMarketAlertSummary = remember(dailyMarketAlertsEnabled) {
+            if (dailyMarketAlertsEnabled) {
+                com.example.util.MarketSessionAlertScheduler.formatNextAlertSummary()
+            } else {
+                "Automatic daily market open & close alerts paused"
+            }
+        }
+        TerminalCard(
             shape = RoundedCornerShape(18.dp),
-            accentTint = GoldPrimary,
+            accentTint = if (dailyMarketAlertsEnabled) GoldPrimary else Color(0xFF9E9EA8),
             elevated = true,
             borderWidth = 1.0.dp,
-            modifier = Modifier.fillMaxWidth().testTag("share_app_settings_card")
+            modifier = Modifier.fillMaxWidth().testTag("market_session_alerts_card")
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(goldAccent.copy(alpha = 0.16f))
+                                .border(0.9.dp, goldAccent, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.NotificationsActive,
+                                contentDescription = "Daily Market Open & Close Alerts",
+                                tint = goldAccent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = "⚠️ Market Open & Close Alerts",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = primaryText
+                            )
+                            Text(
+                                text = "Auto alert at 9:00 AM (Open) & 12:00 AM IST (Close)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = mutedText,
+                                fontSize = 10.5.sp
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Switch(
+                        checked = dailyMarketAlertsEnabled,
+                        onCheckedChange = { enabled ->
+                            dailyMarketAlertsEnabled = enabled
+                            com.example.util.MarketSessionAlertScheduler.setDailyMarketAlertsEnabled(context, enabled)
+                            notificationsAllowed = com.example.util.NotificationHelper.canPostNotifications(context)
+                            if (enabled && !notificationsAllowed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                marketAlertPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                            Toast.makeText(
+                                context,
+                                if (enabled) "Daily Market Open & Close alerts enabled" else "Daily Market Open & Close alerts paused",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        colors = SwitchDefaults.colors(checkedThumbColor = goldAccent),
+                        modifier = Modifier.testTag("switch_market_session_alerts")
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = nextMarketAlertSummary,
+                    color = if (dailyMarketAlertsEnabled) goldSubtle else mutedText,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.testTag("market_session_next_alert_text")
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (notificationsAllowed) {
+                            "● Alerts Permitted • Sound & Heads-Up On"
+                        } else {
+                            "● Notifications Blocked — Enable to receive alerts"
+                        },
+                        color = if (notificationsAllowed) {
+                            if (isDarkMode) MarketGreen else MarketGreenDark
+                        } else {
+                            if (isDarkMode) Color(0xFFFFB74D) else Color(0xFFC2410C)
+                        },
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f).testTag("market_alert_permission_status")
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    if (!notificationsAllowed) {
+                        OutlinedButton(
+                            onClick = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    !com.example.util.NotificationHelper.hasPostNotificationsPermission(context)
+                                ) {
+                                    marketAlertPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    runCatching {
+                                        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                        context.startActivity(intent)
+                                    }
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.heightIn(min = 36.dp).testTag("btn_enable_market_notifications")
+                        ) {
+                            Text("Enable", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = goldAccent)
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = {
+                                val sent = com.example.util.MarketSessionAlertScheduler.sendTestMarketAlert(
+                                    context = context,
+                                    isMarketOpen = true
+                                )
+                                notificationsAllowed = com.example.util.NotificationHelper.canPostNotifications(context)
+                                Toast.makeText(
+                                    context,
+                                    if (sent) "Test Market Open alert sent!" else "Enable notification permission in Android Settings",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.heightIn(min = 36.dp).testTag("btn_test_market_alert")
+                        ) {
+                            Text("Send Test Alert", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = goldAccent)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5a. OFFICIAL OPENING PRICES OVERRIDE (ADMIN ACCOUNT ONLY)
+        if (isAdminAccount && onSetOfficialOpeningPrices != null) {
+            val currentSessionOpens = remember(context) {
+                com.example.widget.WidgetPriceTracker.loadSessionOpenPrices(context)
+            }
+            var goldOpenInput by remember {
+                mutableStateOf(
+                    currentSessionOpens.gold999.takeIf { it > 10000.0 }?.toLong()?.toString().orEmpty()
+                )
+            }
+            var silverOpenInput by remember {
+                mutableStateOf(
+                    currentSessionOpens.silver1kg.takeIf { it > 10000.0 }?.toLong()?.toString().orEmpty()
+                )
+            }
+            var isSavingOpens by remember { mutableStateOf(false) }
+            var opensStatusText by remember { mutableStateOf<String?>(null) }
+            var opensStatusSuccess by remember { mutableStateOf(false) }
+
+            TerminalCard(
+                shape = RoundedCornerShape(18.dp),
+                accentTint = GoldPrimary,
+                elevated = true,
+                borderWidth = 1.0.dp,
+                modifier = Modifier.fillMaxWidth().testTag("admin_opening_prices_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
@@ -866,8 +1076,8 @@ fun SettingsView(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Share,
-                                contentDescription = "Share App",
+                                imageVector = Icons.Default.PriceChange,
+                                contentDescription = "Official Opening Prices",
                                 tint = goldAccent,
                                 modifier = Modifier.size(20.dp)
                             )
@@ -875,253 +1085,263 @@ fun SettingsView(
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
                             Text(
-                                text = "Share App",
+                                text = "Today's Official Opening Prices",
                                 color = primaryText,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Share KRS Gold & Silver with others",
-                                color = goldSubtle,
-                                fontSize = 10.5.sp
+                                text = "Syncs across all phones & home screen widgets",
+                                color = secondaryText,
+                                fontSize = 11.sp
                             )
                         }
                     }
-                    Surface(shape = RoundedCornerShape(6.dp), color = greenAccent.copy(alpha = 0.16f)) {
-                        Text(
-                            "v${BuildConfig.VERSION_NAME}",
-                            color = greenAccent,
-                            style = TabularNumeralStyle,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.5.dp)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = goldOpenInput,
+                            onValueChange = { goldOpenInput = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                            label = { Text("Gold 999 (10g)", fontSize = 11.sp) },
+                            placeholder = { Text("e.g. 128620", fontSize = 11.sp) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = goldAccent,
+                                unfocusedBorderColor = hairline,
+                                focusedTextColor = primaryText,
+                                unfocusedTextColor = primaryText
+                            ),
+                            modifier = Modifier.weight(1f).testTag("admin_open_gold_input")
+                        )
+                        OutlinedTextField(
+                            value = silverOpenInput,
+                            onValueChange = { silverOpenInput = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                            label = { Text("Silver 1kg", fontSize = 11.sp) },
+                            placeholder = { Text("e.g. 149500", fontSize = 11.sp) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = goldAccent,
+                                unfocusedBorderColor = hairline,
+                                focusedTextColor = primaryText,
+                                unfocusedTextColor = primaryText
+                            ),
+                            modifier = Modifier.weight(1f).testTag("admin_open_silver_input")
                         )
                     }
-                }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                    if (!opensStatusText.isNullOrBlank()) {
+                        Text(
+                            text = opensStatusText.orEmpty(),
+                            color = if (opensStatusSuccess) greenAccent else redAccent,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
 
-                Text(
-                    text = "Share the KRS Gold & Silver app link directly via WhatsApp, Messages, or any app on your phone.",
-                    color = secondaryText,
-                    fontSize = 11.sp,
-                    lineHeight = 16.sp
-                )
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
                     Button(
                         onClick = {
-                            ApkExportHelper.shareAppInvite(context)
+                            val gVal = goldOpenInput.trim().toDoubleOrNull()
+                            val sVal = silverOpenInput.trim().toDoubleOrNull()
+                            if ((gVal == null || gVal <= 10000.0) && (sVal == null || sVal <= 10000.0)) {
+                                opensStatusSuccess = false
+                                opensStatusText = "Enter a valid Gold 999 or Silver 1kg opening price."
+                                return@Button
+                            }
+                            isSavingOpens = true
+                            opensStatusText = null
+                            onSetOfficialOpeningPrices(gVal, sVal) { ok, msg ->
+                                isSavingOpens = false
+                                opensStatusSuccess = ok
+                                opensStatusText = msg
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = goldAccent, contentColor = Color.Black),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("btn_share_app")
-                    ) {
-                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Share App", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
-
-                    val releaseSummary = remember(context) {
-                        ApkExportHelper.getUptodownCompatibilitySummary(context)
-                    }
-                    Box(
+                        enabled = !isSavingOpens,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = goldAccent,
+                            contentColor = if (isDarkMode) Color.Black else Color.White
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .liquidGlassSurface(
-                                shape = RoundedCornerShape(10.dp),
-                                accentTint = if (ApkExportHelper.isSplitApkInstallation(context)) Color(0xFFFF9800) else MarketGreen,
-                                borderWidth = 0.85.dp
-                            )
-                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                            .heightIn(min = 48.dp)
+                            .testTag("admin_save_opening_prices_btn")
                     ) {
+                        if (isSavingOpens) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = if (isDarkMode) Color.Black else Color.White
+                            )
+                        } else {
+                            Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = releaseSummary,
-                            color = secondaryText,
-                            fontSize = 10.sp,
-                            lineHeight = 14.sp,
-                            modifier = Modifier.testTag("uptodown_compatibility_summary")
+                            text = if (isSavingOpens) "Syncing..." else "Save & Sync Opens",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
                         )
                     }
                 }
             }
         }
 
-        // 5b-ii. APPLE IPHONE & IPAD (MOBILE SAFARI LIQUID GLASS WEB APP)
-        LiquidGlassCard(
-            shape = RoundedCornerShape(18.dp),
-            accentTint = SilverPrimary,
-            elevated = true,
-            borderWidth = 1.0.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("ios_webapp_settings_card")
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+        // 5b. SHARE APP (ADMIN ACCOUNT ONLY — Play Store Release Compliance)
+        if (isAdminAccount) {
+            TerminalCard(
+                shape = RoundedCornerShape(18.dp),
+                accentTint = GoldPrimary,
+                elevated = true,
+                borderWidth = 1.0.dp,
+                modifier = Modifier.fillMaxWidth().testTag("share_app_settings_card")
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(goldAccent.copy(alpha = 0.16f))
+                                    .border(0.9.dp, goldAccent, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Share,
+                                    contentDescription = "Share App",
+                                    tint = goldAccent,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    text = "Share APK",
+                                    color = primaryText,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Share KRS Gold & Silver installer (.apk)",
+                                    color = goldSubtle,
+                                    fontSize = 10.5.sp
+                                )
+                            }
+                        }
+                        Surface(shape = RoundedCornerShape(6.dp), color = greenAccent.copy(alpha = 0.16f)) {
+                            Text(
+                                "v${BuildConfig.VERSION_NAME}",
+                                color = greenAccent,
+                                style = TabularNumeralStyle,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.5.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Text(
+                        text = "Share the KRS Gold & Silver .apk file directly via WhatsApp, Google Drive, Quick Share, Bluetooth, or any app on your phone.",
+                        color = secondaryText,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    val apkShareScope = rememberCoroutineScope()
+                    var isPreparingApkShare by remember { mutableStateOf(false) }
+                    val apkSizeLabel = remember(context) {
+                        ApkExportHelper.getInstalledApkSizeLabel(context)
+                    }
+
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                if (!isPreparingApkShare) {
+                                    isPreparingApkShare = true
+                                    apkShareScope.launch {
+                                        val prepared = withContext(Dispatchers.IO) {
+                                            ApkExportHelper.prepareShareableApk(context)
+                                        }
+                                        isPreparingApkShare = false
+                                        if (prepared != null) {
+                                            ApkExportHelper.launchPreparedApkShare(
+                                                context = context,
+                                                apkFile = prepared.first,
+                                                uri = prepared.second
+                                            )
+                                        } else {
+                                            Toast.makeText(
+                                                context,
+                                                "Unable to prepare APK file on this device.",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    }
+                                }
+                            },
+                            enabled = !isPreparingApkShare,
+                            colors = ButtonDefaults.buttonColors(containerColor = goldAccent, contentColor = Color.Black),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("btn_share_app")
+                        ) {
+                            if (isPreparingApkShare) {
+                                CircularProgressIndicator(
+                                    color = Color.Black,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Preparing APK...", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            } else {
+                                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = if (apkSizeLabel != null) "Share APK ($apkSizeLabel)" else "Share APK",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        val releaseSummary = remember(context) {
+                            ApkExportHelper.getUptodownCompatibilitySummary(context)
+                        }
                         Box(
                             modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(SilverPrimary.copy(alpha = 0.16f))
-                                .border(0.9.dp, SilverPrimary, CircleShape),
-                            contentAlignment = Alignment.Center
+                                .fillMaxWidth()
+                                .terminalSurface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    isDarkMode = isDarkMode,
+                                    accentTint = if (ApkExportHelper.isSplitApkInstallation(context)) Color(0xFFFF9800) else MarketGreen,
+                                    borderWidth = 0.85.dp
+                                )
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.PhoneIphone,
-                                contentDescription = "Apple iPhone Safari Web App",
-                                tint = SilverPrimary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
                             Text(
-                                text = "Apple iPhone & iPad Access",
-                                color = primaryText,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "Safari Liquid Glass Web App • Add to Home Screen",
-                                color = goldSubtle,
-                                fontSize = 10.5.sp
+                                text = releaseSummary,
+                                color = secondaryText,
+                                fontSize = 10.sp,
+                                lineHeight = 14.sp,
+                                modifier = Modifier.testTag("uptodown_compatibility_summary")
                             )
                         }
-                    }
-                    Surface(shape = RoundedCornerShape(6.dp), color = SilverPrimary.copy(alpha = 0.16f)) {
-                        Text(
-                            "iOS SAFARI",
-                            color = if (isDarkMode) SilverPrimary else Color(0xFF334155),
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.5.dp)
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Text(
-                    text = "Share the self-contained Liquid Glass Safari Web App directly with iPhone & iPad users (Developed by Jashwanth • 1s Live rates over HTTPS, zero 404 errors). On iOS, open the HTML file in Apple Safari -> Share -> Add to Home Screen.",
-                    color = secondaryText,
-                    fontSize = 11.sp,
-                    lineHeight = 16.sp
-                )
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                OutlinedTextField(
-                    value = customIosUrlInput,
-                    onValueChange = { customIosUrlInput = it },
-                    singleLine = true,
-                    label = { Text("Optional Hosted Safari URL (GitHub Pages / Firebase)", fontSize = 10.sp) },
-                    placeholder = { Text("https://your-domain.com/ios/", fontSize = 10.sp) },
-                    trailingIcon = {
-                        TextButton(
-                            onClick = {
-                                if (AppleWebAppHelper.setCustomHostedUrl(context, customIosUrlInput)) {
-                                    Toast.makeText(
-                                        context,
-                                        if (customIosUrlInput.isBlank()) "Cleared custom URL (using standalone Safari HTML)." else "Saved hosted Safari URL!",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                } else {
-                                    Toast.makeText(
-                                        context,
-                                        "Enter a valid public https:// URL (not a .run.app/ios preview URL).",
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                }
-                            }
-                        ) {
-                            Text("Save", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = goldAccent)
-                        }
-                    },
-                    textStyle = LocalTextStyle.current.copy(fontSize = 11.sp, color = primaryText),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = { AppleWebAppHelper.shareIosWebAppLink(context, customIosUrlInput) },
-                        colors = ButtonDefaults.buttonColors(containerColor = goldAccent, contentColor = Color.Black),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp)
-                            .testTag("btn_share_ios_link")
-                    ) {
-                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Share iOS App", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                    }
-
-                    OutlinedButton(
-                        onClick = { AppleWebAppHelper.copyIosWebAppLink(context, customIosUrlInput) },
-                        shape = RoundedCornerShape(10.dp),
-                        border = androidx.compose.foundation.BorderStroke(0.9.dp, goldAccent),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = goldSubtle),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp)
-                            .testTag("btn_copy_ios_link")
-                    ) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = null, tint = goldSubtle, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Copy Setup", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = { AppleWebAppHelper.shareIosStandaloneHtmlFile(context) },
-                        shape = RoundedCornerShape(10.dp),
-                        border = androidx.compose.foundation.BorderStroke(0.9.dp, SilverPrimary.copy(alpha = 0.7f)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = primaryText),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp)
-                            .testTag("btn_share_ios_html")
-                    ) {
-                        Icon(Icons.Default.IosShare, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text("Safari File", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    }
-
-                    OutlinedButton(
-                        onClick = { showIosWebAppPreviewDialog = true },
-                        shape = RoundedCornerShape(10.dp),
-                        border = androidx.compose.foundation.BorderStroke(0.9.dp, SilverPrimary.copy(alpha = 0.7f)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = primaryText),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp)
-                            .testTag("btn_open_ios_webapp")
-                    ) {
-                        Icon(Icons.Default.OpenInBrowser, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text("Preview Web App", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1136,7 +1356,7 @@ fun SettingsView(
             completedReleaseKeys = completedReleaseKeys,
             completedVersionName = completedUpdateVersionName
         )
-        LiquidGlassCard(
+        TerminalCard(
             shape = RoundedCornerShape(18.dp),
             accentTint = if (hasRemoteUpdate) MarketGreen else null,
             elevated = true,
@@ -1227,8 +1447,9 @@ fun SettingsView(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .liquidGlassSurface(
+                            .terminalSurface(
                                 shape = RoundedCornerShape(10.dp),
+                                isDarkMode = isDarkMode,
                                 accentTint = if (appUpdateConfig.isUpdateEnabled) MarketGreen else null,
                                 borderWidth = 0.85.dp
                             )
@@ -1398,8 +1619,9 @@ fun SettingsView(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = 3.dp)
-                                .liquidGlassSurface(
+                                .terminalSurface(
                                     shape = RoundedCornerShape(12.dp),
+                                    isDarkMode = isDarkMode,
                                     accentTint = if (rel.isUpdateEnabled && !isInstalledOrOlder) MarketGreen else null,
                                     borderWidth = 0.85.dp
                                 )
@@ -1666,7 +1888,7 @@ fun SettingsView(
             }
 
             val updatedAdminsCount = adminStatusRows.count { it.isUpdated }
-            LiquidGlassCard(
+            TerminalCard(
                 shape = RoundedCornerShape(18.dp),
                 accentTint = GoldPrimary,
                 elevated = true,
@@ -1719,8 +1941,9 @@ fun SettingsView(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .liquidGlassSurface(
+                                .terminalSurface(
                                     shape = RoundedCornerShape(12.dp),
+                                    isDarkMode = isDarkMode,
                                     accentTint = if (row.isUpdated) MarketGreen else GoldPrimary,
                                     borderWidth = 0.85.dp
                                 )
@@ -1804,7 +2027,7 @@ fun SettingsView(
 
         // 5d. ADMIN CLOUD UPDATE PUBLISHER (STORES IN `/updates` COLLECTION + NOTIFIES USERS)
         if (isAdminAccount) {
-            LiquidGlassCard(
+            TerminalCard(
                 shape = RoundedCornerShape(18.dp),
                 accentTint = GoldPrimary,
                 elevated = true,
@@ -2071,8 +2294,9 @@ fun SettingsView(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .liquidGlassSurface(
+                            .terminalSurface(
                                 shape = RoundedCornerShape(12.dp),
+                                isDarkMode = isDarkMode,
                                 accentTint = MarketGreen,
                                 borderWidth = 0.85.dp
                             )
@@ -2283,8 +2507,9 @@ fun SettingsView(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(vertical = 3.dp)
-                                        .liquidGlassSurface(
+                                        .terminalSurface(
                                             shape = RoundedCornerShape(12.dp),
+                                            isDarkMode = isDarkMode,
                                             accentTint = if (isAdminEntry) GoldPrimary else MarketGreen,
                                             borderWidth = 0.85.dp
                                         )
@@ -2386,7 +2611,7 @@ fun SettingsView(
 
         // 5B. ALL REGISTERED USERS DIRECTORY (/user_accounts) — Strictly Admin-only
         if (isAdminAccount || isGoogleAdmin) {
-        LiquidGlassCard(
+        TerminalCard(
             shape = RoundedCornerShape(18.dp),
             accentTint = GoldPrimary,
             elevated = true,
@@ -2498,8 +2723,9 @@ fun SettingsView(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .liquidGlassSurface(
+                            .terminalSurface(
                                 shape = RoundedCornerShape(12.dp),
+                                isDarkMode = isDarkMode,
                                 accentTint = MarketRed,
                                 borderWidth = 0.85.dp
                             )
@@ -2584,8 +2810,9 @@ fun SettingsView(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 6.dp)
-                            .liquidGlassSurface(
+                            .terminalSurface(
                                 shape = RoundedCornerShape(12.dp),
+                                isDarkMode = isDarkMode,
                                 borderWidth = 0.85.dp
                             )
                     ) {
@@ -2608,8 +2835,29 @@ fun SettingsView(
                         }
                     }
                 } else {
+                    var showAllDirectoryUsers by remember { mutableStateOf(false) }
+                    val visibleUsers = if (showAllDirectoryUsers || userSearchQuery.isNotBlank()) {
+                        filteredUsers.take(60)
+                    } else {
+                        filteredUsers.take(12)
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        filteredUsers.take(60).forEach { userEntry ->
+                        if (!showAllDirectoryUsers && userSearchQuery.isBlank() && filteredUsers.size > 12) {
+                            OutlinedButton(
+                                onClick = { showAllDirectoryUsers = true },
+                                shape = RoundedCornerShape(10.dp),
+                                border = androidx.compose.foundation.BorderStroke(0.9.dp, goldAccent.copy(alpha = 0.55f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = goldAccent),
+                                modifier = Modifier.fillMaxWidth().height(38.dp).testTag("btn_show_all_registered_users")
+                            ) {
+                                Text(
+                                    text = "Showing 12 of ${filteredUsers.size} users • Tap to Show All",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        visibleUsers.forEach { userEntry ->
                             val isEntryAdmin = userEntry.role.contains("Admin", ignoreCase = true) ||
                                 AdminCloudDatabaseRepository.isAuthorizedAdminUsernameOrEmail(userEntry.username, userEntry.email) ||
                                 userEntry.username.equals("jashwanth", ignoreCase = true)
@@ -2623,8 +2871,9 @@ fun SettingsView(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .liquidGlassSurface(
+                                    .terminalSurface(
                                         shape = RoundedCornerShape(12.dp),
+                                        isDarkMode = isDarkMode,
                                         accentTint = if (isEntryAdmin) GoldPrimary else null,
                                         borderWidth = 0.85.dp
                                     )
@@ -2828,8 +3077,55 @@ fun SettingsView(
         }
         }
 
+        // 5c. PRIVACY POLICY, DATA SAFETY & FINANCIAL DISCLAIMER (Google Play Store Compliance)
+        TerminalCard(
+            shape = RoundedCornerShape(18.dp),
+            accentTint = GoldPrimary,
+            elevated = true,
+            borderWidth = 0.9.dp,
+            modifier = Modifier.fillMaxWidth().testTag("privacy_policy_settings_card")
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PrivacyTip,
+                        contentDescription = "Privacy and Policies",
+                        tint = goldAccent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "Privacy, Data Safety & Disclaimer",
+                        color = primaryText,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Market rates, charts, calculators, and AI insights are for informational purposes only and do not constitute financial, investment, or trading advice.",
+                    color = secondaryText,
+                    fontSize = 11.sp,
+                    lineHeight = 15.5.sp
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = { showPrivacyPolicyDialog = true },
+                    shape = RoundedCornerShape(10.dp),
+                    border = androidx.compose.foundation.BorderStroke(0.9.dp, goldAccent),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("btn_open_privacy_policy")
+                ) {
+                    Icon(Icons.Default.Policy, contentDescription = null, tint = goldAccent, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("View Privacy Policy & Data Safety", color = goldAccent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
         // 6. JASHX AI ENGINE BRANDING & LOGO CARD
-        LiquidGlassCard(
+        TerminalCard(
             shape = RoundedCornerShape(18.dp),
             accentTint = GoldPrimary,
             elevated = true,
@@ -2911,6 +3207,178 @@ fun SettingsView(
             dismissButton = {
                 OutlinedButton(onClick = { accountToDelete = null }) {
                     Text("Cancel", color = secondaryText)
+                }
+            },
+            containerColor = dialogGlassBg
+        )
+    }
+
+    // USER-INITIATED ACCOUNT DELETION DIALOG (Google Play Account Deletion Policy)
+    if (showSelfDeleteAccountDialog) {
+        val activeProfile = currentUser
+        val activeUsername = activeProfile?.username.orEmpty().trim().removePrefix("@")
+        val activeEmail = activeProfile?.email.orEmpty().ifBlank { googleSignedInEmail }
+        val isProtected = UserAccountManager.isProtectedAdminAccount(activeUsername, activeEmail)
+
+        AlertDialog(
+            onDismissRequest = { showSelfDeleteAccountDialog = false },
+            title = {
+                Text("Delete Account & Data", fontWeight = FontWeight.Bold, color = redAccent)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (isProtected) {
+                            "This account is protected as an administrator account. You can sign out on this device or email support to request administrative account changes."
+                        } else {
+                            "Deleting '@${activeUsername.ifBlank { "account" }}' permanently removes your local account profile, saved settings, and history from this device and signs you out immediately.\n\nTo also erase your cloud-synced account records, tap \"Request Cloud Erasure\" below to email our support team."
+                        },
+                        color = primaryText,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
+                }
+            },
+            confirmButton = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (!isProtected && activeUsername.isNotBlank()) {
+                        Button(
+                            onClick = {
+                                val deleted = UserAccountManager.deleteUserAccountPermanently(activeUsername)
+                                runCatching { Firebase.auth.signOut() }
+                                showSelfDeleteAccountDialog = false
+                                if (deleted) {
+                                    Toast.makeText(
+                                        context,
+                                        "Account '@$activeUsername' removed from this device.",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                    onSignOut()
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = MarketRed, contentColor = Color.White),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("btn_confirm_delete_my_account")
+                        ) {
+                            Text("Delete Local Account & Sign Out", fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val mailIntent = Intent(Intent.ACTION_SENDTO).apply {
+                                data = Uri.parse("mailto:krsmcxofficial@gmail.com")
+                                putExtra(Intent.EXTRA_SUBJECT, "Account Deletion Request - @${activeUsername.ifBlank { "user" }}")
+                                putExtra(
+                                    Intent.EXTRA_TEXT,
+                                    "Please permanently delete my KRS Gold & Silver account and all associated cloud records.\n\nUsername: @${activeUsername}\nEmail: ${activeEmail}"
+                                )
+                            }
+                            runCatching { context.startActivity(Intent.createChooser(mailIntent, "Send Deletion Request")) }
+                                .onFailure {
+                                    Toast.makeText(context, "Email krsmcxofficial@gmail.com to delete cloud records.", Toast.LENGTH_LONG).show()
+                                }
+                            showSelfDeleteAccountDialog = false
+                        },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("btn_request_cloud_deletion")
+                    ) {
+                        Text("Request Cloud Erasure (Email)", color = goldAccent, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showSelfDeleteAccountDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cancel", color = secondaryText)
+                }
+            },
+            containerColor = dialogGlassBg
+        )
+    }
+
+    // PRIVACY POLICY, DATA SAFETY & FINANCIAL DISCLAIMER DIALOG
+    if (showPrivacyPolicyDialog) {
+        AlertDialog(
+            onDismissRequest = { showPrivacyPolicyDialog = false },
+            title = {
+                Text("Privacy Policy & Disclaimer", fontWeight = FontWeight.Bold, color = goldAccent)
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 380.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "1. Financial & Market Data Disclaimer",
+                        color = goldAccent,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    )
+                    Text(
+                        text = "KRS Gold & Silver provides bullion rate updates, historical charts, calculators, and AI-assisted commentary strictly for informational and educational purposes. It is not a trading platform and does not provide SEBI-registered financial, legal, or investment advice. Always verify rates with your bullion dealer or exchange before executing transactions.",
+                        color = primaryText,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp
+                    )
+                    Text(
+                        text = "2. Data Collected & Purpose",
+                        color = goldAccent,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    )
+                    Text(
+                        text = "• Account Profile: Username, name, city, role, and optional email/Google Sign-In identity for app login and preferences.\n• Optional Location (Foreground Only): Used to display local city weather and regional rate context. The app works even if denied.\n• Biometrics: Verified strictly on-device via Android BiometricPrompt; biometric templates are never stored or uploaded.\n• Diagnostics: Firebase Crashlytics collects anonymous crash logs to keep the app stable.",
+                        color = primaryText,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp
+                    )
+                    Text(
+                        text = "3. AI-Generated Content Notice",
+                        color = goldAccent,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    )
+                    Text(
+                        text = "Insights generated by JASHX AI are automated and may occasionally be inaccurate or delayed. Verify all figures independently.",
+                        color = primaryText,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp
+                    )
+                    Text(
+                        text = "4. Account Deletion & Contact",
+                        color = goldAccent,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    )
+                    Text(
+                        text = "You can delete your local account anytime via Settings → Delete My Account & Data. For full cloud record erasure or privacy questions, contact krsmcxofficial@gmail.com.",
+                        color = primaryText,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp
+                    )
+                    Text(
+                        text = "5. No Broad Storage or Background Location",
+                        color = goldAccent,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    )
+                    Text(
+                        text = "KRS Gold & Silver does not request broad media/storage permissions, SMS, call logs, contacts, or background location.",
+                        color = primaryText,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { showPrivacyPolicyDialog = false },
+                    colors = ButtonDefaults.buttonColors(containerColor = goldAccent, contentColor = Color.Black),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("btn_close_privacy_policy")
+                ) {
+                    Text("Close", fontWeight = FontWeight.Bold)
                 }
             },
             containerColor = dialogGlassBg
@@ -3158,184 +3626,6 @@ fun SettingsView(
             },
             containerColor = dialogGlassBg
         )
-    }
-
-    if (showIosWebAppPreviewDialog) {
-        Dialog(onDismissRequest = { showIosWebAppPreviewDialog = false }) {
-            LiquidGlassCard(
-                shape = RoundedCornerShape(20.dp),
-                accentTint = SilverPrimary,
-                elevated = true,
-                borderWidth = 1.0.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 400.dp, max = 580.dp)
-                    .testTag("ios_webapp_preview_dialog")
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "iPhone Safari Web App Preview",
-                            color = primaryText,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        IconButton(
-                            onClick = { showIosWebAppPreviewDialog = false },
-                            modifier = Modifier.testTag("btn_close_ios_preview")
-                        ) {
-                            Icon(Icons.Default.Close, contentDescription = "Close Preview", tint = secondaryText)
-                        }
-                    }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color(0xFF070A10))
-                            .border(0.8.dp, hairline, RoundedCornerShape(14.dp))
-                            .verticalScroll(rememberScrollState())
-                            .padding(12.dp)
-                            .testTag("ios_webapp_native_preview"),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        // Top Rights Attribution Banner matching iOS Safari Web App
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color.White.copy(alpha = 0.08f))
-                                .border(0.8.dp, GoldPrimary.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Text(
-                                text = "All Rights Reserved By JASHX AI",
-                                color = GoldLight,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        }
-
-                        // Brand & Live Market Status Header
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color.White.copy(alpha = 0.06f))
-                                .border(0.8.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(14.dp))
-                                .padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "K.R.S. Gold & Silver",
-                                    color = GoldPrimary,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.ExtraBold
-                                )
-                                Text(
-                                    text = "Apple Liquid Glass • Developed by Jashwanth",
-                                    color = Color(0xFF94A3B8),
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = MarketGreen.copy(alpha = 0.24f),
-                                border = androidx.compose.foundation.BorderStroke(0.8.dp, MarketGreen.copy(alpha = 0.55f))
-                            ) {
-                                Text(
-                                    text = "LIVE 1s",
-                                    color = Color(0xFF86EFAC),
-                                    fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-
-                        // Safari Feed Architecture Summary
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color.White.copy(alpha = 0.05f))
-                                .border(0.8.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = "INCLUDED LIVE FEEDS & CONTRACTS",
-                                color = Color(0xFF94A3B8),
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "• Primary (1s): Live 1-second & HTTPS live mirror\n• Market Schedule: Mon–Fri 09:00 AM–12:00 AM IST • Closed on Weekends\n• Gold 999 (10g), Silver 1KG, Gold/Silver MCX, Spot Cent ($), USD/INR & Live 1s Curve\n• Developed by Jashwanth",
-                                color = Color(0xFFE2E8F0),
-                                fontSize = 11.sp,
-                                lineHeight = 16.sp
-                            )
-                        }
-
-                        // Install Steps on iPhone/iPad Safari
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(GoldPrimary.copy(alpha = 0.08f))
-                                .border(0.8.dp, GoldPrimary.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                text = "INSTALL ON IPHONE & IPAD",
-                                color = GoldLight,
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "1. Tap Share File or Save HTML below.\n2. Open KRS_Bullion_iPhone_Safari_App.html in Apple Safari.\n3. Tap Safari Share -> Add to Home Screen.",
-                                color = Color(0xFFF8FAFC),
-                                fontSize = 11.sp,
-                                lineHeight = 16.sp
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = { AppleWebAppHelper.saveIosHtmlToDownloads(context) },
-                            shape = RoundedCornerShape(10.dp),
-                            border = androidx.compose.foundation.BorderStroke(0.9.dp, goldAccent),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = goldSubtle),
-                            modifier = Modifier.weight(1f).height(44.dp)
-                        ) {
-                            Text("Save HTML", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        }
-                        Button(
-                            onClick = { AppleWebAppHelper.shareIosStandaloneHtmlFile(context) },
-                            colors = ButtonDefaults.buttonColors(containerColor = goldAccent, contentColor = Color.Black),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.weight(1f).height(44.dp)
-                        ) {
-                            Text("Share File", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 

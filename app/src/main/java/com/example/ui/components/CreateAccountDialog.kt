@@ -97,7 +97,7 @@ fun CreateAccountDialog(
                     Text("Cancel", color = secondaryText)
                 }
             },
-            containerColor = if (isDark) Color(0xEB07090D) else Color(0xF5FFFFFF)
+            containerColor = if (isDark) TerminalCardElevated else TerminalLightCard
         )
     }
 
@@ -105,7 +105,7 @@ fun CreateAccountDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        LiquidGlassDialogShell(
+        TerminalDialogShell(
             isDarkMode = isDark,
             accentTint = GoldPrimary,
             shape = RoundedCornerShape(26.dp),
@@ -156,7 +156,7 @@ fun CreateAccountDialog(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .size(34.dp)
-                                .liquidGlassSurface(shape = androidx.compose.foundation.shape.CircleShape, isDarkMode = isDark)
+                                .terminalSurface(shape = androidx.compose.foundation.shape.CircleShape, isDarkMode = isDark)
                         ) {
                             Icon(Icons.Default.Close, contentDescription = "Close", tint = secondaryText, modifier = Modifier.size(18.dp))
                         }
@@ -284,7 +284,7 @@ fun CreateAccountDialog(
                 ) {
                     roles.take(2).forEach { r ->
                         val isSel = r == selectedRole
-                        LiquidGlassPill(
+                        TerminalPill(
                             selected = isSel,
                             onClick = { selectedRole = r },
                             isDarkMode = isDark,
@@ -310,7 +310,7 @@ fun CreateAccountDialog(
                 ) {
                     roles.drop(2).forEach { r ->
                         val isSel = r == selectedRole
-                        LiquidGlassPill(
+                        TerminalPill(
                             selected = isSel,
                             onClick = { selectedRole = r },
                             isDarkMode = isDark,

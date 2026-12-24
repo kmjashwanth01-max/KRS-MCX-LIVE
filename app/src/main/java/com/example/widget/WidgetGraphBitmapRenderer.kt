@@ -76,6 +76,19 @@ object WidgetGraphBitmapRenderer {
         }
         val linePath = Path()
         val fillPath = Path()
+        var xs = FloatArray(120)
+        var ys = FloatArray(120)
+        var cachedGradIsUp: Boolean? = null
+        var cachedGradTop: Float = -1f
+        var cachedGradBottom: Float = -1f
+        var cachedGradShader: LinearGradient? = null
+
+        fun ensureCapacity(n: Int) {
+            if (xs.size < n) {
+                xs = FloatArray(n)
+                ys = FloatArray(n)
+            }
+        }
     }
 
     private val threadScratch = ThreadLocal<RenderScratch>()
@@ -90,8 +103,9 @@ object WidgetGraphBitmapRenderer {
         prevClose: Double,
         openPrice: Double,
         direction: PriceTickDirection,
-        widthPx: Int = 640,
-        heightPx: Int = 220
+        widthPx: Int = 480,
+        heightPx: Int = 165,
+        frameBorderColor: Int? = null
     ): Bitmap {
         val safeW = widthPx.coerceIn(240, 1400)
         val safeH = heightPx.coerceIn(100, 700)
@@ -111,9 +125,10 @@ object WidgetGraphBitmapRenderer {
         val gradTopColor = if (isUp) Color.argb(110, 0, 230, 118) else Color.argb(110, 255, 82, 82)
         val gradBottomColor = if (isUp) Color.argb(8, 0, 230, 118) else Color.argb(8, 255, 82, 82)
 
-        // Frosted Apple Liquid Glass plot container
+        // Clean KRS Terminal plot container
         s.bgRect.set(1f, 1f, safeW - 1f, safeH - 1f)
         canvas.drawRoundRect(s.bgRect, 22f, 22f, s.bgPaint)
+        s.borderPaint.color = frameBorderColor ?: Color.argb(92, 255, 255, 255)
         canvas.drawRoundRect(s.bgRect, 22f, 22f, s.borderPaint)
         canvas.drawLine(24f, 2.5f, safeW - 24f, 2.5f, s.topHighlightPaint)
 
@@ -190,8 +205,9 @@ object WidgetGraphBitmapRenderer {
         val linePath = s.linePath.apply { reset() }
         val fillPath = s.fillPath.apply { reset() }
         val n = effectivePoints.size
-        val xs = FloatArray(n)
-        val ys = FloatArray(n)
+        s.ensureCapacity(n)
+        val xs = s.xs
+        val ys = s.ys
         for (i in 0 until n) {
             val frac = if (n > 1) i.toFloat() / (n - 1).toFloat() else 1f
             xs[i] = plotLeft + frac * plotW
@@ -210,15 +226,30 @@ object WidgetGraphBitmapRenderer {
         fillPath.lineTo(xs[n - 1], plotBottom)
         fillPath.close()
 
-        s.fillPaint.shader = LinearGradient(
-            0f,
-            plotTop,
-            0f,
-            plotBottom,
-            gradTopColor,
-            gradBottomColor,
-            Shader.TileMode.CLAMP
-        )
+        val shader = if (
+            s.cachedGradShader != null &&
+            s.cachedGradIsUp == isUp &&
+            s.cachedGradTop == plotTop &&
+            s.cachedGradBottom == plotBottom
+        ) {
+            s.cachedGradShader!!
+        } else {
+            LinearGradient(
+                0f,
+                plotTop,
+                0f,
+                plotBottom,
+                gradTopColor,
+                gradBottomColor,
+                Shader.TileMode.CLAMP
+            ).also {
+                s.cachedGradShader = it
+                s.cachedGradIsUp = isUp
+                s.cachedGradTop = plotTop
+                s.cachedGradBottom = plotBottom
+            }
+        }
+        s.fillPaint.shader = shader
         canvas.drawPath(fillPath, s.fillPaint)
 
         s.linePaint.color = lineColor
@@ -242,15 +273,23 @@ object WidgetGraphBitmapRenderer {
         prevClose: Double,
         openPrice: Double
     ): List<PricePoint> {
-        val valid = points.filter { it.price > 0.0 && it.price.isFinite() }.toMutableList()
-        if (currentPrice > 0.0 && currentPrice.isFinite()) {
+        val hasValidCurrent = currentPrice > 0.0 && currentPrice.isFinite()
+        val tailStart = (points.size - 90).coerceAtLeast(0)
+        val valid = ArrayList<PricePoint>(min(points.size - tailStart, 90) + 1)
+        for (i in tailStart until points.size) {
+            val pt = points[i]
+            if (pt.price > 0.0 && pt.price.isFinite()) {
+                valid.add(pt)
+            }
+        }
+        if (hasValidCurrent) {
             val last = valid.lastOrNull()
             if (last == null || kotlin.math.abs(last.price - currentPrice) > 0.01) {
                 valid.add(PricePoint(System.currentTimeMillis(), currentPrice))
             }
         }
         if (valid.size >= 2) {
-            return valid.takeLast(90)
+            return if (valid.size > 90) valid.subList(valid.size - 90, valid.size) else valid
         }
         val now = System.currentTimeMillis()
         val endVal = when {

@@ -25,6 +25,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Dedicated Silver 1kg (Physical) 1-Second Live Graph Home Screen Widget.
@@ -54,6 +55,8 @@ class SilverGraphAppWidgetProvider : AppWidgetProvider() {
         @Volatile
         private var cachedGraphBitmap: android.graphics.Bitmap? = null
 
+        private val lastWidgetSignatures = ConcurrentHashMap<Int, String>()
+
         fun startOneSecondWidgetTicker(context: Context) {
             WidgetLiveTickerService.startSharedWidgetTicker(context.applicationContext)
         }
@@ -67,23 +70,27 @@ class SilverGraphAppWidgetProvider : AppWidgetProvider() {
             points: List<PricePoint> = emptyList(),
             statusMode: MarketStatusMode = MarketStatusMode.LIVE_MARKET,
             scheduleNote: String = "Closes 12:00 AM",
-            lastValidSyncMs: Long = 0L
+            lastValidSyncMs: Long = 0L,
+            tickDeltas: WidgetTickDeltas = WidgetTickDeltas()
         ): GraphWidgetDisplay {
             val price = feed.silverBarRate1kg
             val prevClose = (baselines?.silver1kg ?: 0.0).takeIf { it > 0.0 } ?: price
             val open = (sessionOpens?.silver1kg ?: 0.0).takeIf { it > 0.0 } ?: prevClose
-            val pointsMax = points.maxOfOrNull { it.price } ?: 0.0
-            val pointsMin = points.minOfOrNull { it.price } ?: 0.0
-            val high = maxOf(
-                price,
-                open,
-                dailyHighLow?.silver1kgHigh?.takeIf { it > 0.0 } ?: price,
-                pointsMax
-            )
+            val pointsMax = points.maxOfOrNull { it.price }?.takeIf { price <= 0.0 || it in (price * 0.92)..(price * 1.08) } ?: 0.0
+            val pointsMin = points.minOfOrNull { it.price }?.takeIf { price <= 0.0 || it in (price * 0.92)..(price * 1.08) } ?: 0.0
+            val safeOpenHl = open.takeIf { price <= 0.0 || it in (price * 0.92)..(price * 1.08) } ?: price
+            val safeDailyHigh = dailyHighLow?.silver1kgHigh?.takeIf { it > 0.0 && (price <= 0.0 || it in (price * 0.92)..(price * 1.08)) } ?: 0.0
+            val safeDailyLow = dailyHighLow?.silver1kgLow?.takeIf { it > 0.0 && (price <= 0.0 || it in (price * 0.92)..(price * 1.08)) } ?: 0.0
+            val safeApiHigh = feed.silverBarHigh1kg.takeIf { it > 0.0 && (price <= 0.0 || it in (price * 0.92)..(price * 1.08)) } ?: 0.0
+            val safeApiLow = feed.silverBarLow1kg.takeIf { it > 0.0 && (price <= 0.0 || it in (price * 0.92)..(price * 1.08)) } ?: 0.0
+            val safeBuyHl = feed.silverBarBuy1kg.takeIf { it > 10000.0 && (price <= 0.0 || it in (price * 0.92)..(price * 1.08)) } ?: 0.0
+            val high = maxOf(price, safeOpenHl, safeDailyHigh, safeApiHigh, safeBuyHl, pointsMax)
             val lowCandidates = listOfNotNull(
                 price.takeIf { it > 0.0 },
-                open.takeIf { it > 0.0 },
-                dailyHighLow?.silver1kgLow?.takeIf { it > 0.0 },
+                safeOpenHl.takeIf { it > 0.0 },
+                safeDailyLow.takeIf { it > 0.0 },
+                safeApiLow.takeIf { it > 0.0 },
+                safeBuyHl.takeIf { it > 0.0 },
                 pointsMin.takeIf { it > 0.0 }
             )
             val low = lowCandidates.minOrNull() ?: price
@@ -119,7 +126,9 @@ class SilverGraphAppWidgetProvider : AppWidgetProvider() {
                 footerText = footerStr,
                 badgeText = "● ${statusMode.label}",
                 displayDirection = displayDir,
-                changeMetrics = metrics
+                changeMetrics = metrics,
+                tickMoveText = WidgetPriceTracker.formatTickDeltaLine(tickDeltas.silver1kg, twoDecimals = false, currencySymbol = "₹"),
+                tickDelta = tickDeltas.silver1kg
             )
         }
 
@@ -128,9 +137,9 @@ class SilverGraphAppWidgetProvider : AppWidgetProvider() {
             appWidgetManager: AppWidgetManager,
             appWidgetId: Int,
             feed: VijayBullionFeed,
-            directions: WidgetTickDirections = lastDirections
+            directions: WidgetTickDirections = lastDirections,
+            forceRender: Boolean = true
         ) {
-            val views = RemoteViews(context.packageName, R.layout.widget_silver_graph)
             val realResponseSeen = hasReceivedRealApiResponse || WidgetPriceTracker.hasReceivedRealResponse(context)
             val serverClosed = realResponseSeen && feed.isServerExplicitlyClosed
             val lastValidSyncMs = WidgetPriceTracker.getLastValidSyncMs(context)
@@ -146,6 +155,7 @@ class SilverGraphAppWidgetProvider : AppWidgetProvider() {
             val sessionOpens = WidgetPriceTracker.loadSessionOpenPrices(context)
             val dailyHighLow = WidgetPriceTracker.loadDailyCommodityHighLow(context)
             val history = WidgetPriceTracker.loadGraphHistory(context, "silver_1kg")
+            val tickDeltas = WidgetPriceTracker.getCachedTickDeltas(context)
 
             val display = formatSilverGraphDisplay(
                 feed = feed,
@@ -156,8 +166,21 @@ class SilverGraphAppWidgetProvider : AppWidgetProvider() {
                 points = history,
                 statusMode = mode,
                 scheduleNote = marketStatus.nextTransitionShort,
-                lastValidSyncMs = lastValidSyncMs
+                lastValidSyncMs = lastValidSyncMs,
+                tickDeltas = tickDeltas
             )
+
+            val prevClose = baselines.silver1kg.takeIf { it > 0.0 } ?: feed.silverBarRate1kg
+            val openPrice = sessionOpens.silver1kg.takeIf { it > 0.0 } ?: prevClose
+            val firstPtPrice = history.firstOrNull()?.price ?: 0.0
+            val prevPtPrice = if (history.size >= 2) history[history.size - 2].price else 0.0
+            val lastPtPrice = history.lastOrNull()?.price ?: 0.0
+            val renderKey = "${sessionOpens.sessionDateKey}|${dailyHighLow?.sessionDateKey}|${feed.silverBarRate1kg}|$prevClose|$openPrice|${display.displayDirection}|${history.size}|$firstPtPrice|$prevPtPrice|$lastPtPrice"
+            val widgetSig = "$renderKey|${display.tickMoveText}|${display.statusText}|${display.footerText}|${display.badgeText}|${display.highLowText}"
+            if (!forceRender && lastWidgetSignatures[appWidgetId] == widgetSig) {
+                return
+            }
+            val views = RemoteViews(context.packageName, R.layout.widget_silver_graph)
 
             val badgeBgRes = when (mode) {
                 MarketStatusMode.LIVE_MARKET -> R.drawable.bg_widget_market_open
@@ -186,15 +209,14 @@ class SilverGraphAppWidgetProvider : AppWidgetProvider() {
                 R.id.silver_graph_widget_price,
                 WidgetPriceTracker.colorForDirection(display.displayDirection)
             )
-            views.setViewVisibility(R.id.silver_graph_widget_move, View.GONE)
+            views.setViewVisibility(R.id.silver_graph_widget_move, View.VISIBLE)
+            views.setTextViewText(R.id.silver_graph_widget_move, display.tickMoveText)
+            views.setTextColor(R.id.silver_graph_widget_move, WidgetPriceTracker.colorForTickDelta(display.tickDelta))
             views.setViewVisibility(R.id.silver_graph_widget_chg, View.GONE)
             views.setTextViewText(R.id.silver_graph_widget_open, display.openText)
             views.setTextViewText(R.id.silver_graph_widget_hl, display.highLowText)
             views.setTextViewText(R.id.silver_graph_widget_footer, display.footerText)
 
-            val prevClose = baselines.silver1kg.takeIf { it > 0.0 } ?: feed.silverBarRate1kg
-            val openPrice = sessionOpens.silver1kg.takeIf { it > 0.0 } ?: prevClose
-            val renderKey = "${feed.silverBarRate1kg}|$prevClose|$openPrice|${display.displayDirection}|${history.size}|${history.lastOrNull()?.timestamp ?: 0L}|${history.lastOrNull()?.price ?: 0.0}"
             val cachedBmp = cachedGraphBitmap
             val bitmap = if (cachedBmp != null && !cachedBmp.isRecycled && cachedGraphKey == renderKey) {
                 cachedBmp
@@ -204,7 +226,8 @@ class SilverGraphAppWidgetProvider : AppWidgetProvider() {
                     currentPrice = feed.silverBarRate1kg,
                     prevClose = prevClose,
                     openPrice = openPrice,
-                    direction = display.displayDirection
+                    direction = display.displayDirection,
+                    frameBorderColor = Color.argb(135, 147, 197, 253)
                 ).also {
                     cachedGraphKey = renderKey
                     cachedGraphBitmap = it
@@ -237,6 +260,7 @@ class SilverGraphAppWidgetProvider : AppWidgetProvider() {
             views.setOnClickPendingIntent(R.id.silver_graph_widget_btn_refresh, pendingRefresh)
 
             appWidgetManager.updateAppWidget(appWidgetId, views)
+            lastWidgetSignatures[appWidgetId] = widgetSig
         }
 
         fun updateAllWidgets(
@@ -281,7 +305,7 @@ class SilverGraphAppWidgetProvider : AppWidgetProvider() {
 
                 for (id in allWidgetIds) {
                     try {
-                        updateWidgetViews(context, appWidgetManager, id, feed, directions)
+                        updateWidgetViews(context, appWidgetManager, id, feed, directions, forceRender = false)
                     } catch (_: Throwable) {}
                 }
             } catch (_: Throwable) {}
@@ -321,6 +345,7 @@ class SilverGraphAppWidgetProvider : AppWidgetProvider() {
             WidgetPriceTracker.invalidateActiveWidgetsCache()
             cachedGraphBitmap = null
             cachedGraphKey = ""
+            lastWidgetSignatures.clear()
             WidgetLiveTickerService.stopSharedTickerIfNoWidgets(context)
         }
     }

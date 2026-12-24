@@ -101,6 +101,133 @@ private data class PromoDiskSnapshot(
     val silverHistory: List<PricePoint> = emptyList()
 )
 
+@Volatile
+private var cachedPromoDiskSnapshot: PromoDiskSnapshot? = null
+
+fun prewarmPromoDiskSnapshot(context: Context) {
+    if (cachedPromoDiskSnapshot != null) return
+    runCatching {
+        val appCtx = context.applicationContext
+        cachedPromoDiskSnapshot = PromoDiskSnapshot(
+            lastFeed = WidgetPriceTracker.loadLastFeed(appCtx),
+            baselines = WidgetPriceTracker.loadSessionBaselines(appCtx),
+            sessionOpens = WidgetPriceTracker.loadSessionOpenPrices(appCtx),
+            indicative = WidgetPriceTracker.loadIndicativeRates(appCtx),
+            syncMs = WidgetPriceTracker.getLastValidSyncMs(appCtx),
+            goldHistory = WidgetPriceTracker.loadGraphHistory(appCtx, "gold_999"),
+            silverHistory = WidgetPriceTracker.loadGraphHistory(appCtx, "silver_1kg")
+        )
+    }
+}
+
+private data class PromoBadgeAppearance(
+    val resolvedMode: com.example.model.MarketStatusMode,
+    val badgeBg: Color,
+    val badgeTextColor: Color,
+    val badgeBorder: Color,
+    val scheduleText: String,
+    val statusTextColor: Color,
+    val validTimeCompact: String
+)
+
+@Composable
+private fun rememberPromoBadgeAppearance(
+    isMarketOpen: Boolean,
+    marketStatusMode: com.example.model.MarketStatusMode,
+    effectiveSyncMs: Long
+): PromoBadgeAppearance {
+    val syncMinuteBucket = effectiveSyncMs / 60_000L
+    val widgetMarketStatus = remember(isMarketOpen, syncMinuteBucket, marketStatusMode) {
+        com.example.data.McxRatesRepository.getWidgetMarketStatusInfo(
+            serverExplicitlyClosed = !isMarketOpen && com.example.data.McxRatesRepository.isMcxMarketOpenForCalendar(
+                com.example.data.McxRatesRepository.getIstCalendar()
+            ),
+            lastValidSyncMs = effectiveSyncMs,
+            isLastFetchFailed = (marketStatusMode == com.example.model.MarketStatusMode.DATA_DELAYED)
+        )
+    }
+    val resolvedMode = when {
+        marketStatusMode == com.example.model.MarketStatusMode.DATA_DELAYED -> com.example.model.MarketStatusMode.DATA_DELAYED
+        isMarketOpen -> com.example.model.MarketStatusMode.LIVE_MARKET
+        else -> com.example.model.MarketStatusMode.MARKET_CLOSED
+    }
+    val badgeBg = when (resolvedMode) {
+        com.example.model.MarketStatusMode.LIVE_MARKET -> Color(0xFF0E3B22)
+        com.example.model.MarketStatusMode.DATA_DELAYED -> Color(0xFF422209)
+        com.example.model.MarketStatusMode.MARKET_CLOSED -> Color(0xFF450A0A)
+    }
+    val badgeTextColor = when (resolvedMode) {
+        com.example.model.MarketStatusMode.LIVE_MARKET -> MarketGreen
+        com.example.model.MarketStatusMode.DATA_DELAYED -> Color(0xFFFF9800)
+        com.example.model.MarketStatusMode.MARKET_CLOSED -> Color(0xFFFF5252)
+    }
+    val statusTextColor = when (resolvedMode) {
+        com.example.model.MarketStatusMode.LIVE_MARKET -> Color(0xFF69F0AE)
+        com.example.model.MarketStatusMode.DATA_DELAYED -> Color(0xFFFFB74D)
+        com.example.model.MarketStatusMode.MARKET_CLOSED -> Color(0xFFFF8A80)
+    }
+    val validTimeCompact = remember(syncMinuteBucket) {
+        WidgetPriceTracker.formatCompactIstTime(effectiveSyncMs)
+    }
+    return remember(resolvedMode, badgeBg, badgeTextColor, widgetMarketStatus.nextTransitionShort, statusTextColor, validTimeCompact) {
+        PromoBadgeAppearance(
+            resolvedMode = resolvedMode,
+            badgeBg = badgeBg,
+            badgeTextColor = badgeTextColor,
+            badgeBorder = badgeTextColor.copy(alpha = 0.65f),
+            scheduleText = widgetMarketStatus.nextTransitionShort,
+            statusTextColor = statusTextColor,
+            validTimeCompact = validTimeCompact
+        )
+    }
+}
+
+@Composable
+private fun rememberPromoDiskSnapshot(
+    isMarketOpen: Boolean,
+    needGoldHistory: Boolean,
+    needSilverHistory: Boolean,
+    hasIndicative: Boolean
+): PromoDiskSnapshot {
+    val context = LocalContext.current
+    val currentSessionKey = WidgetPriceTracker.getTradingSessionDateKey()
+    val initial = cachedPromoDiskSnapshot
+    val sessionStale = initial != null &&
+        initial.sessionOpens.sessionDateKey != currentSessionKey &&
+        initial.baselines.sessionDateKey != currentSessionKey
+    val shouldLoad = initial == null ||
+        sessionStale ||
+        (needGoldHistory && initial.goldHistory.isEmpty()) ||
+        (needSilverHistory && initial.silverHistory.isEmpty()) ||
+        (!hasIndicative && initial.indicative == null)
+
+    if (!shouldLoad && initial != null) {
+        return initial
+    }
+
+    val snapshot by produceState(
+        initialValue = initial ?: PromoDiskSnapshot(),
+        key1 = shouldLoad,
+        key2 = currentSessionKey
+    ) {
+        if (!shouldLoad) return@produceState
+        val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            PromoDiskSnapshot(
+                lastFeed = WidgetPriceTracker.loadLastFeed(context),
+                baselines = WidgetPriceTracker.loadSessionBaselines(context),
+                sessionOpens = WidgetPriceTracker.loadSessionOpenPrices(context),
+                indicative = if (!hasIndicative) WidgetPriceTracker.loadIndicativeRates(context) else initial?.indicative,
+                syncMs = WidgetPriceTracker.getLastValidSyncMs(context),
+                goldHistory = if (needGoldHistory) WidgetPriceTracker.loadGraphHistory(context, "gold_999") else initial?.goldHistory.orEmpty(),
+                silverHistory = if (needSilverHistory) WidgetPriceTracker.loadGraphHistory(context, "silver_1kg") else initial?.silverHistory.orEmpty()
+            )
+        }
+        cachedPromoDiskSnapshot = loaded
+        value = loaded
+    }
+    return snapshot
+}
+
 @Composable
 fun HomeScreenWidgetPromoCard(
     goldContract: CommodityContract?,
@@ -125,79 +252,112 @@ fun HomeScreenWidgetPromoCard(
     liveIstClockProvider: (@Composable () -> String)? = null,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    val needGoldDiskHistory = goldHistory.isEmpty()
-    val needSilverDiskHistory = silverHistory.isEmpty()
-    val diskSnapshot by produceState(
-        initialValue = PromoDiskSnapshot(),
-        key1 = isMarketOpen,
-        key2 = needGoldDiskHistory,
-        key3 = needSilverDiskHistory
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            PromoDiskSnapshot(
-                lastFeed = WidgetPriceTracker.loadLastFeed(context),
-                baselines = WidgetPriceTracker.loadSessionBaselines(context),
-                sessionOpens = WidgetPriceTracker.loadSessionOpenPrices(context),
-                indicative = if (indicativeRates == null) WidgetPriceTracker.loadIndicativeRates(context) else null,
-                syncMs = WidgetPriceTracker.getLastValidSyncMs(context),
-                goldHistory = if (needGoldDiskHistory) WidgetPriceTracker.loadGraphHistory(context, "gold_999") else emptyList(),
-                silverHistory = if (needSilverDiskHistory) WidgetPriceTracker.loadGraphHistory(context, "silver_1kg") else emptyList()
-            )
-        }
+        BullionRatesWidgetPromoCard(
+            goldContract = goldContract,
+            silverContract = silverContract,
+            mcxSilverContract = mcxSilverContract,
+            spotGoldContract = spotGoldContract,
+            spotSilverContract = spotSilverContract,
+            spotInrContract = spotInrContract,
+            isMarketOpen = isMarketOpen,
+            isPhysicalBullionOpen = isPhysicalBullionOpen,
+            liveIstClock = liveIstClock,
+            marketSessionDetail = marketSessionDetail,
+            marketStatusMode = marketStatusMode,
+            indicativeRates = indicativeRates,
+            lastValidSyncMs = lastValidSyncMs,
+            liveIstClockProvider = liveIstClockProvider
+        )
+        GoldGraphWidgetPromoCard(
+            goldContract = goldContract,
+            goldHistory = goldHistory,
+            isMarketOpen = isMarketOpen,
+            marketStatusMode = marketStatusMode,
+            lastValidSyncMs = lastValidSyncMs
+        )
+        SilverGraphWidgetPromoCard(
+            silverContract = silverContract,
+            silverHistory = silverHistory,
+            isMarketOpen = isMarketOpen,
+            marketStatusMode = marketStatusMode,
+            lastValidSyncMs = lastValidSyncMs
+        )
     }
+}
+
+@Composable
+fun BullionRatesWidgetPromoCard(
+    goldContract: CommodityContract?,
+    silverContract: CommodityContract?,
+    mcxSilverContract: CommodityContract? = null,
+    spotGoldContract: CommodityContract? = null,
+    spotSilverContract: CommodityContract? = null,
+    spotInrContract: CommodityContract? = null,
+    isMarketOpen: Boolean = true,
+    isPhysicalBullionOpen: Boolean = true,
+    liveIstClock: String = "",
+    marketSessionDetail: String = "",
+    marketStatusMode: com.example.model.MarketStatusMode = if (isMarketOpen) {
+        com.example.model.MarketStatusMode.LIVE_MARKET
+    } else {
+        com.example.model.MarketStatusMode.MARKET_CLOSED
+    },
+    indicativeRates: com.example.model.IndicativeInrRates? = null,
+    lastValidSyncMs: Long = 0L,
+    liveIstClockProvider: (@Composable () -> String)? = null,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val diskSnapshot = rememberPromoDiskSnapshot(
+        isMarketOpen = isMarketOpen,
+        needGoldHistory = false,
+        needSilverHistory = false,
+        hasIndicative = indicativeRates != null
+    )
     val persistedFeed = diskSnapshot.lastFeed
     val baselines = diskSnapshot.baselines
     val sessionOpens = diskSnapshot.sessionOpens
-    val effectiveIndicative = indicativeRates ?: diskSnapshot.indicative
     val effectiveSyncMs = if (lastValidSyncMs > 0L) lastValidSyncMs else diskSnapshot.syncMs
+    val tickDeltas = remember(
+        goldContract?.ltp,
+        silverContract?.ltp,
+        mcxSilverContract?.ltp,
+        spotGoldContract?.ltp,
+        spotSilverContract?.ltp
+    ) {
+        WidgetPriceTracker.getCachedTickDeltas(context)
+    }
 
-    val widgetMarketStatus = com.example.data.McxRatesRepository.getWidgetMarketStatusInfo(
-        serverExplicitlyClosed = !isMarketOpen && com.example.data.McxRatesRepository.isMcxMarketOpenForCalendar(
-            com.example.data.McxRatesRepository.getIstCalendar()
-        ),
-        lastValidSyncMs = effectiveSyncMs,
-        isLastFetchFailed = (marketStatusMode == com.example.model.MarketStatusMode.DATA_DELAYED)
+    val badge = rememberPromoBadgeAppearance(
+        isMarketOpen = isMarketOpen,
+        marketStatusMode = marketStatusMode,
+        effectiveSyncMs = effectiveSyncMs
     )
-    val resolvedMode = when {
-        marketStatusMode == com.example.model.MarketStatusMode.DATA_DELAYED -> com.example.model.MarketStatusMode.DATA_DELAYED
-        isMarketOpen -> com.example.model.MarketStatusMode.LIVE_MARKET
-        else -> com.example.model.MarketStatusMode.MARKET_CLOSED
-    }
-    val badgeBg = when (resolvedMode) {
-        com.example.model.MarketStatusMode.LIVE_MARKET -> Color(0xFF0E3B22)
-        com.example.model.MarketStatusMode.DATA_DELAYED -> Color(0xFF422209)
-        com.example.model.MarketStatusMode.MARKET_CLOSED -> Color(0xFF450A0A)
-    }
-    val badgeTextColor = when (resolvedMode) {
-        com.example.model.MarketStatusMode.LIVE_MARKET -> MarketGreen
-        com.example.model.MarketStatusMode.DATA_DELAYED -> Color(0xFFFF9800)
-        com.example.model.MarketStatusMode.MARKET_CLOSED -> Color(0xFFFF5252)
-    }
-    val badgeBorder = badgeTextColor.copy(alpha = 0.65f)
-    val scheduleText = widgetMarketStatus.nextTransitionShort
-    val statusTextColor = when (resolvedMode) {
-        com.example.model.MarketStatusMode.LIVE_MARKET -> Color(0xFF69F0AE)
-        com.example.model.MarketStatusMode.DATA_DELAYED -> Color(0xFFFFB74D)
-        com.example.model.MarketStatusMode.MARKET_CLOSED -> Color(0xFFFF8A80)
-    }
-    val validTimeCompact = remember(effectiveSyncMs / 60_000L) {
-        WidgetPriceTracker.formatCompactIstTime(effectiveSyncMs)
-    }
+    val resolvedMode = badge.resolvedMode
+    val badgeBg = badge.badgeBg
+    val badgeTextColor = badge.badgeTextColor
+    val badgeBorder = badge.badgeBorder
+    val scheduleText = badge.scheduleText
+    val statusTextColor = badge.statusTextColor
+    val validTimeCompact = badge.validTimeCompact
     val innerTileShape = remember { RoundedCornerShape(10.dp) }
 
     val isDark = LocalIsDarkTheme.current
-    LiquidGlassCard(
+    TerminalCard(
         shape = RoundedCornerShape(22.dp),
         isDarkMode = isDark,
         accentTint = GoldPrimary,
         elevated = true,
-        borderWidth = 0.9.dp,
+        borderWidth = 1.dp,
         modifier = modifier
             .fillMaxWidth()
             .testTag("home_screen_widget_promo_card")
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+            Column(modifier = Modifier.padding(14.dp)) {
             // Header Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -264,12 +424,12 @@ fun HomeScreenWidgetPromoCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .liquidGlassSurface(
+                    .terminalSurface(
                         shape = RoundedCornerShape(16.dp),
                         isDarkMode = true,
                         accentTint = GoldPrimary,
                         elevated = false,
-                        borderWidth = 0.85.dp
+                        borderWidth = 1.dp
                     )
                     .padding(10.dp)
             ) {
@@ -356,6 +516,16 @@ fun HomeScreenWidgetPromoCard(
                                 modifier = Modifier.testTag("promo_gold_price")
                             )
                             Text(
+                                text = WidgetPriceTracker.formatTickDeltaLine(tickDeltas.gold999, twoDecimals = false, currencySymbol = "₹"),
+                                color = Color(WidgetPriceTracker.colorForTickDelta(tickDeltas.gold999)),
+                                style = TabularNumeralStyle,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("promo_gold_move")
+                            )
+                            Text(
                                 text = "Open: ₹${String.format(java.util.Locale.US, "%,.0f", goldOpenVal)}",
                                 color = Color(0xFFCBD5E1),
                                 style = TabularNumeralStyle,
@@ -388,6 +558,16 @@ fun HomeScreenWidgetPromoCard(
                                 fontSize = 17.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 modifier = Modifier.testTag("promo_silver_price")
+                            )
+                            Text(
+                                text = WidgetPriceTracker.formatTickDeltaLine(tickDeltas.silver1kg, twoDecimals = false, currencySymbol = "₹"),
+                                color = Color(WidgetPriceTracker.colorForTickDelta(tickDeltas.silver1kg)),
+                                style = TabularNumeralStyle,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("promo_silver_move")
                             )
                             Text(
                                 text = "Open: ₹${String.format(java.util.Locale.US, "%,.0f", silverOpenVal)}",
@@ -432,6 +612,16 @@ fun HomeScreenWidgetPromoCard(
                                 modifier = Modifier.testTag("promo_gold_cent_price")
                             )
                             Text(
+                                text = WidgetPriceTracker.formatTickDeltaLine(tickDeltas.spotGoldCent, twoDecimals = true, currencySymbol = "$"),
+                                color = Color(WidgetPriceTracker.colorForTickDelta(tickDeltas.spotGoldCent)),
+                                style = TabularNumeralStyle,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("promo_gold_cent_move")
+                            )
+                            Text(
                                 text = "Open: \$${String.format(java.util.Locale.US, "%,.2f", spotGoldOpenVal)}",
                                 color = Color(0xFFCBD5E1),
                                 style = TabularNumeralStyle,
@@ -464,6 +654,16 @@ fun HomeScreenWidgetPromoCard(
                                 fontSize = 17.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 modifier = Modifier.testTag("promo_silver_cent_price")
+                            )
+                            Text(
+                                text = WidgetPriceTracker.formatTickDeltaLine(tickDeltas.spotSilverCent, twoDecimals = true, currencySymbol = "$"),
+                                color = Color(WidgetPriceTracker.colorForTickDelta(tickDeltas.spotSilverCent)),
+                                style = TabularNumeralStyle,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("promo_silver_cent_move")
                             )
                             Text(
                                 text = "Open: \$${String.format(java.util.Locale.US, "%,.2f", spotSilverOpenVal)}",
@@ -571,12 +771,12 @@ fun HomeScreenWidgetPromoCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .liquidGlassSurface(
+                    .terminalSurface(
                         shape = RoundedCornerShape(16.dp),
                         isDarkMode = true,
                         accentTint = SilverPrimary,
                         elevated = false,
-                        borderWidth = 0.85.dp
+                        borderWidth = 1.dp
                     )
                     .padding(10.dp)
                     .testTag("silver_only_widget_preview")
@@ -676,6 +876,15 @@ fun HomeScreenWidgetPromoCard(
                                 fontWeight = FontWeight.ExtraBold
                             )
                             Text(
+                                text = WidgetPriceTracker.formatTickDeltaLine(tickDeltas.mcxSilver, twoDecimals = false, currencySymbol = "₹"),
+                                color = Color(WidgetPriceTracker.colorForTickDelta(tickDeltas.mcxSilver)),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("promo_mcx_silver_move")
+                            )
+                            Text(
                                 text = "Open: ₹${String.format(java.util.Locale.US, "%,.0f", mcxSilverOpenVal)}",
                                 color = Color(0xFFCBD5E1),
                                 fontSize = 10.sp,
@@ -711,6 +920,15 @@ fun HomeScreenWidgetPromoCard(
                                 color = physSilverColor,
                                 fontSize = 17.sp,
                                 fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                text = WidgetPriceTracker.formatTickDeltaLine(tickDeltas.silver1kg, twoDecimals = false, currencySymbol = "₹"),
+                                color = Color(WidgetPriceTracker.colorForTickDelta(tickDeltas.silver1kg)),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("promo_phys_silver_move")
                             )
                             Text(
                                 text = "Open: ₹${String.format(java.util.Locale.US, "%,.0f", physSilverOpenVal)}",
@@ -772,6 +990,15 @@ fun HomeScreenWidgetPromoCard(
                                 fontSize = 21.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )
+                            Text(
+                                text = WidgetPriceTracker.formatTickDeltaLine(tickDeltas.spotSilverCent, twoDecimals = true, currencySymbol = "$"),
+                                color = Color(WidgetPriceTracker.colorForTickDelta(tickDeltas.spotSilverCent)),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("promo_cent_silver_move")
+                            )
                         }
                     }
                 }
@@ -807,35 +1034,72 @@ fun HomeScreenWidgetPromoCard(
                     fontSize = 12.sp
                 )
             }
+        }
+    }
+}
 
-            Spacer(modifier = Modifier.height(14.dp))
+@Composable
+fun GoldGraphWidgetPromoCard(
+    goldContract: CommodityContract?,
+    goldHistory: List<PricePoint> = emptyList(),
+    isMarketOpen: Boolean = true,
+    marketStatusMode: com.example.model.MarketStatusMode = if (isMarketOpen) {
+        com.example.model.MarketStatusMode.LIVE_MARKET
+    } else {
+        com.example.model.MarketStatusMode.MARKET_CLOSED
+    },
+    lastValidSyncMs: Long = 0L,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val isDark = LocalIsDarkTheme.current
+    val diskSnapshot = rememberPromoDiskSnapshot(
+        isMarketOpen = isMarketOpen,
+        needGoldHistory = goldHistory.isEmpty(),
+        needSilverHistory = false,
+        hasIndicative = true
+    )
+    val effectiveSyncMs = if (lastValidSyncMs > 0L) lastValidSyncMs else diskSnapshot.syncMs
+    val badge = rememberPromoBadgeAppearance(
+        isMarketOpen = isMarketOpen,
+        marketStatusMode = marketStatusMode,
+        effectiveSyncMs = effectiveSyncMs
+    )
+    val tickDelta = remember(goldContract?.ltp) {
+        WidgetPriceTracker.getCachedTickDeltas(context).gold999
+    }
+    val effectiveGoldGraph = goldHistory.ifEmpty { diskSnapshot.goldHistory }
 
-            HorizontalDivider(color = TitaniumBorder.copy(alpha = 0.7f))
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Dedicated 1s Live Graph Home Screen Widgets (Gold 999 & Silver 1kg)
-            val effectiveGoldGraph = goldHistory.ifEmpty { diskSnapshot.goldHistory }
-            val effectiveSilverGraph = silverHistory.ifEmpty { diskSnapshot.silverHistory }
-
+    TerminalCard(
+        shape = RoundedCornerShape(22.dp),
+        isDarkMode = isDark,
+        accentTint = GoldPrimary,
+        elevated = true,
+        borderWidth = 1.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("gold_graph_widget_card")
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
             LiveGraphWidgetPromoSection(
                 title = "Gold 999 (10g) 1s Graph Widget",
-                subtitle = "Real-time 1s trend curve on Home Screen (Open 24/7)",
+                subtitle = "Separate Gold trend curve on Home Screen (1s Live)",
                 badgeLabel = "GOLD 1s GRAPH",
                 accentTint = GoldPrimary,
                 titleColor = if (isDark) GoldLight else GoldLightMode,
                 contract = goldContract,
-                fallbackPrice = persistedFeed?.goldBarRate10g ?: 126650.0,
-                baselinePrice = baselines.gold999,
-                openBaseline = sessionOpens.gold999,
+                fallbackPrice = diskSnapshot.lastFeed?.goldBarRate10g ?: 126650.0,
+                baselinePrice = diskSnapshot.baselines.gold999,
+                openBaseline = diskSnapshot.sessionOpens.gold999,
                 historyPoints = effectiveGoldGraph,
-                resolvedMode = resolvedMode,
-                badgeBg = badgeBg,
-                badgeTextColor = badgeTextColor,
-                badgeBorder = badgeBorder,
+                resolvedMode = badge.resolvedMode,
+                badgeBg = badge.badgeBg,
+                badgeTextColor = badge.badgeTextColor,
+                badgeBorder = badge.badgeBorder,
                 previewTestTag = "gold_graph_widget_preview",
                 buttonTestTag = "pin_gold_graph_widget_button",
                 buttonLabel = "Add Gold 999 1s Graph Widget",
+                tickDelta = tickDelta,
                 onPinClick = {
                     com.example.util.AndroidOemCompatibility.pinWidgetSafely(
                         context = context,
@@ -844,27 +1108,72 @@ fun HomeScreenWidgetPromoCard(
                     )
                 }
             )
+        }
+    }
+}
 
-            Spacer(modifier = Modifier.height(12.dp))
+@Composable
+fun SilverGraphWidgetPromoCard(
+    silverContract: CommodityContract?,
+    silverHistory: List<PricePoint> = emptyList(),
+    isMarketOpen: Boolean = true,
+    marketStatusMode: com.example.model.MarketStatusMode = if (isMarketOpen) {
+        com.example.model.MarketStatusMode.LIVE_MARKET
+    } else {
+        com.example.model.MarketStatusMode.MARKET_CLOSED
+    },
+    lastValidSyncMs: Long = 0L,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val isDark = LocalIsDarkTheme.current
+    val diskSnapshot = rememberPromoDiskSnapshot(
+        isMarketOpen = isMarketOpen,
+        needGoldHistory = false,
+        needSilverHistory = silverHistory.isEmpty(),
+        hasIndicative = true
+    )
+    val effectiveSyncMs = if (lastValidSyncMs > 0L) lastValidSyncMs else diskSnapshot.syncMs
+    val badge = rememberPromoBadgeAppearance(
+        isMarketOpen = isMarketOpen,
+        marketStatusMode = marketStatusMode,
+        effectiveSyncMs = effectiveSyncMs
+    )
+    val tickDelta = remember(silverContract?.ltp) {
+        WidgetPriceTracker.getCachedTickDeltas(context).silver1kg
+    }
+    val effectiveSilverGraph = silverHistory.ifEmpty { diskSnapshot.silverHistory }
 
+    TerminalCard(
+        shape = RoundedCornerShape(22.dp),
+        isDarkMode = isDark,
+        accentTint = SilverPrimary,
+        elevated = true,
+        borderWidth = 1.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("silver_graph_widget_card")
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
             LiveGraphWidgetPromoSection(
                 title = "Silver 1kg 1s Graph Widget",
-                subtitle = "Real-time 1s silver bar trend curve on Home Screen (Open 24/7)",
+                subtitle = "Separate Silver trend curve on Home Screen (1s Live)",
                 badgeLabel = "SILVER 1s GRAPH",
                 accentTint = SilverPrimary,
                 titleColor = if (isDark) SilverLight else SilverLightMode,
                 contract = silverContract,
-                fallbackPrice = persistedFeed?.silverBarRate1kg ?: 153611.0,
-                baselinePrice = baselines.silver1kg,
-                openBaseline = sessionOpens.silver1kg,
+                fallbackPrice = diskSnapshot.lastFeed?.silverBarRate1kg ?: 153611.0,
+                baselinePrice = diskSnapshot.baselines.silver1kg,
+                openBaseline = diskSnapshot.sessionOpens.silver1kg,
                 historyPoints = effectiveSilverGraph,
-                resolvedMode = resolvedMode,
-                badgeBg = badgeBg,
-                badgeTextColor = badgeTextColor,
-                badgeBorder = badgeBorder,
+                resolvedMode = badge.resolvedMode,
+                badgeBg = badge.badgeBg,
+                badgeTextColor = badge.badgeTextColor,
+                badgeBorder = badge.badgeBorder,
                 previewTestTag = "silver_graph_widget_preview",
                 buttonTestTag = "pin_silver_graph_widget_button",
                 buttonLabel = "Add Silver 1kg 1s Graph Widget",
+                tickDelta = tickDelta,
                 onPinClick = {
                     com.example.util.AndroidOemCompatibility.pinWidgetSafely(
                         context = context,
@@ -930,6 +1239,7 @@ private fun LiveGraphWidgetPromoSection(
     previewTestTag: String,
     buttonTestTag: String,
     buttonLabel: String,
+    tickDelta: Double = 0.0,
     onPinClick: () -> Unit
 ) {
     val isDark = LocalIsDarkTheme.current
@@ -942,7 +1252,10 @@ private fun LiveGraphWidgetPromoSection(
         previousClosePrice = prevClose,
         openPrice = openVal
     )
-    val priceColor = if (displayDir == PriceTickDirection.DOWN) Color(0xFFFF5252) else MarketGreen
+    val targetPriceColor = if (displayDir == PriceTickDirection.DOWN) Color(0xFFFF5252) else MarketGreen
+    val priceColorState = rememberSmoothMarketColor(targetPriceColor)
+    val priceColor by priceColorState
+    val tickDeltaColor by rememberSmoothMarketColor(Color(WidgetPriceTracker.colorForTickDelta(tickDelta)))
     val series = remember(historyPoints, currentVal, prevClose, openVal) {
         WidgetGraphBitmapRenderer.buildEffectiveSeries(historyPoints, currentVal, prevClose, openVal)
     }
@@ -990,12 +1303,12 @@ private fun LiveGraphWidgetPromoSection(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .liquidGlassSurface(
+            .terminalSurface(
                 shape = RoundedCornerShape(16.dp),
                 isDarkMode = true,
                 accentTint = accentTint,
                 elevated = false,
-                borderWidth = 0.85.dp
+                borderWidth = 1.dp
             )
             .padding(10.dp)
             .testTag(previewTestTag)
@@ -1013,6 +1326,14 @@ private fun LiveGraphWidgetPromoSection(
                         style = TabularNumeralStyle,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.ExtraBold
+                    )
+                    Text(
+                        text = WidgetPriceTracker.formatTickDeltaLine(tickDelta, twoDecimals = false, currencySymbol = "₹"),
+                        color = tickDeltaColor,
+                        style = TabularNumeralStyle,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
                     )
                 }
                 Column(horizontalAlignment = Alignment.End) {
@@ -1049,10 +1370,13 @@ private fun LiveGraphWidgetPromoSection(
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            val currentSeriesState by rememberUpdatedState(series)
-            val currentColorState by rememberUpdatedState(priceColor)
-            val currentValState by rememberUpdatedState(currentVal)
             val shape10 = remember { RoundedCornerShape(10.dp) }
+            val linePath = remember { Path() }
+            val fillPath = remember { Path() }
+            val xsScratch = remember { FloatArray(128) }
+            val ysScratch = remember { FloatArray(128) }
+            val currentSeriesState by rememberUpdatedState(series)
+            val currentValState by rememberUpdatedState(currentVal)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1062,32 +1386,40 @@ private fun LiveGraphWidgetPromoSection(
                     .border(0.7.dp, Color(0xFF243045), shape10)
                     .padding(6.dp)
                     .drawWithCache {
-                        val s = currentSeriesState
-                        val col = currentColorState
-                        val cur = currentValState
-                        val minP = s.minOfOrNull { it.price } ?: cur
-                        val maxP = s.maxOfOrNull { it.price } ?: cur
-                        val span = (maxP - minP).coerceAtLeast(maxOf(1.0, maxP * 0.00035))
-                        val padMin = minP - span * 0.12
-                        val padMax = maxP + span * 0.12
-                        val range = (padMax - padMin).coerceAtLeast(1e-4)
+                        val lineStroke = Stroke(
+                            width = 2.6.dp.toPx(),
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round
+                        )
+                        val dotRadius = 3.8.dp.toPx()
 
-                        fun yAt(p: Double): Float {
-                            val norm = ((p - padMin) / range).toFloat().coerceIn(0f, 1f)
-                            return size.height - norm * size.height
-                        }
+                        onDrawBehind {
+                            val s = currentSeriesState
+                            val count = s.size
+                            if (count <= 0) return@onDrawBehind
+                            val col = priceColorState.value
+                            val cur = currentValState
+                            var minP = s[0].price
+                            var maxP = s[0].price
+                            for (i in 1 until count) {
+                                val p = s[i].price
+                                if (p < minP) minP = p
+                                if (p > maxP) maxP = p
+                            }
+                            val span = (maxP - minP).coerceAtLeast(maxOf(1.0, maxP * 0.00035))
+                            val padMin = minP - span * 0.12
+                            val padMax = maxP + span * 0.12
+                            val range = (padMax - padMin).coerceAtLeast(1e-4)
 
-                        val linePath = Path()
-                        val fillPath = Path()
-                        val count = s.size
-                        var endOffset = Offset(size.width, size.height * 0.5f)
-                        if (count > 0) {
-                            val xs = FloatArray(count)
-                            val ys = FloatArray(count)
+                            val xs = if (xsScratch.size >= count) xsScratch else FloatArray(count)
+                            val ys = if (ysScratch.size >= count) ysScratch else FloatArray(count)
                             for (i in 0 until count) {
                                 xs[i] = if (count > 1) (i.toFloat() / (count - 1).toFloat()) * size.width else size.width
-                                ys[i] = yAt(s[i].price)
+                                val norm = ((s[i].price - padMin) / range).toFloat().coerceIn(0f, 1f)
+                                ys[i] = size.height - norm * size.height
                             }
+                            linePath.reset()
+                            fillPath.reset()
                             linePath.moveTo(xs[0], ys[0])
                             fillPath.moveTo(xs[0], size.height)
                             fillPath.lineTo(xs[0], ys[0])
@@ -1098,25 +1430,11 @@ private fun LiveGraphWidgetPromoSection(
                             }
                             fillPath.lineTo(xs[count - 1], size.height)
                             fillPath.close()
-                            endOffset = Offset(xs[count - 1], ys[count - 1])
-                        }
+                            val endOffset = Offset(xs[count - 1], ys[count - 1])
 
-                        val fillBrush = Brush.verticalGradient(
-                            colors = listOf(col.copy(alpha = 0.32f), col.copy(alpha = 0.02f))
-                        )
-                        val lineStroke = Stroke(
-                            width = 2.6.dp.toPx(),
-                            cap = StrokeCap.Round,
-                            join = StrokeJoin.Round
-                        )
-                        val dotRadius = 3.8.dp.toPx()
-
-                        onDrawBehind {
-                            if (count > 0) {
-                                drawPath(path = fillPath, brush = fillBrush)
-                                drawPath(path = linePath, color = col, style = lineStroke)
-                                drawCircle(color = col, radius = dotRadius, center = endOffset)
-                            }
+                            drawPath(path = fillPath, color = col.copy(alpha = 0.16f))
+                            drawPath(path = linePath, color = col, style = lineStroke)
+                            drawCircle(color = col, radius = dotRadius, center = endOffset)
                         }
                     }
             )

@@ -86,6 +86,14 @@ fun JashxAiMarketAnalystView(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val isDarkMode = LocalIsDarkTheme.current
+    val primaryText = if (isDarkMode) TextWhitePrimary else TerminalLightTextPrimary
+    val secondaryText = if (isDarkMode) TextMutedSecondary else TerminalLightTextSecondary
+    val subtleText = if (isDarkMode) TextDimTertiary else Color(0xFF64748B)
+    val goldAccent = if (isDarkMode) GoldPrimary else GoldDark
+    val goldSubtle = if (isDarkMode) GoldLight else GoldLightModeDark
+    val greenAccent = if (isDarkMode) MarketGreen else MarketGreenDark
+    val redAccent = if (isDarkMode) MarketRed else MarketRedDark
     var customQuery by remember { mutableStateOf("") }
     val locationState by com.example.util.LocationServiceManager.locationState.collectAsState()
     val liveTrendingFeeds by JashxKnowledgeDatabase.liveTrendingFeeds.collectAsState()
@@ -222,8 +230,9 @@ fun JashxAiMarketAnalystView(
     ) {
         // 0. JASHX AI Hero Brand Showcase Banner
         item(key = "jashx_hero_banner", contentType = "hero_banner") {
-            LiquidGlassCard(
+            TerminalCard(
                 shape = RoundedCornerShape(20.dp),
+                isDarkMode = isDarkMode,
                 accentTint = GoldPrimary,
                 elevated = true,
                 borderWidth = 1.4.dp,
@@ -240,7 +249,7 @@ fun JashxAiMarketAnalystView(
                         modifier = Modifier
                             .size(58.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .border(1.5.dp, GoldPrimary, RoundedCornerShape(12.dp))
+                            .border(1.5.dp, goldAccent, RoundedCornerShape(12.dp))
                     )
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
@@ -254,7 +263,7 @@ fun JashxAiMarketAnalystView(
                                     text = "JashX AI",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = GoldPrimary,
+                                    color = goldAccent,
                                     fontSize = 18.sp,
                                     letterSpacing = 0.5.sp
                                 )
@@ -262,11 +271,11 @@ fun JashxAiMarketAnalystView(
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
                                     color = GoldPrimary.copy(alpha = 0.2f),
-                                    border = androidx.compose.foundation.BorderStroke(0.5.dp, GoldPrimary)
+                                    border = androidx.compose.foundation.BorderStroke(0.5.dp, goldAccent)
                                 ) {
                                     Text(
                                         text = "HUMAN AI",
-                                        color = GoldLight,
+                                        color = goldSubtle,
                                         fontSize = 8.5.sp,
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -276,13 +285,13 @@ fun JashxAiMarketAnalystView(
                         }
                         Text(
                             text = "Human-Speaking AI • All-Source Internet & AI Feeds",
-                            color = Color.White,
+                            color = primaryText,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
                             text = "Jashwanth is the Founder of JASHX AI",
-                            color = GoldLight,
+                            color = goldSubtle,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -290,12 +299,12 @@ fun JashxAiMarketAnalystView(
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
-                                .liquidGlassSurface(
+                                .terminalSurface(
                                     shape = RoundedCornerShape(10.dp),
-                                    isDarkMode = true,
+                                    isDarkMode = isDarkMode,
                                     accentTint = MarketGreen,
                                     elevated = false,
-                                    borderWidth = 0.75.dp
+                                    borderWidth = 0.85.dp
                                 )
                                 .clickable {
                                     com.example.util.LocationServiceManager.refreshLocation(context)
@@ -307,14 +316,14 @@ fun JashxAiMarketAnalystView(
                             Icon(
                                 imageVector = Icons.Default.LocationOn,
                                 contentDescription = "Detected Location",
-                                tint = MarketGreen,
+                                tint = greenAccent,
                                 modifier = Modifier.size(12.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = "${locationState.city}: ${String.format("%.1f", locationState.temperatureC)}°C • ${locationState.weatherCondition}",
                                 style = TabularNumeralStyle,
-                                color = TextWhitePrimary,
+                                color = primaryText,
                                 fontSize = 9.5.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -343,7 +352,7 @@ fun JashxAiMarketAnalystView(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = "ALL-SOURCE LIVE + AI FEEDS (${liveTrendingFeeds.size}) • $liveFeedSyncTime",
-                            color = GoldLight,
+                            color = goldSubtle,
                             fontSize = 9.5.sp,
                             fontWeight = FontWeight.ExtraBold,
                             maxLines = 1,
@@ -353,7 +362,7 @@ fun JashxAiMarketAnalystView(
                     }
                     Text(
                         text = if (isSyncingGeminiFeeds) "↻ Syncing..." else "↻ Refresh All Feeds",
-                        color = GoldPrimary,
+                        color = goldAccent,
                         fontSize = 9.5.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
@@ -379,12 +388,12 @@ fun JashxAiMarketAnalystView(
                         Box(
                             modifier = Modifier
                                 .width(245.dp)
-                                .liquidGlassSurface(
+                                .terminalSurface(
                                     shape = RoundedCornerShape(14.dp),
-                                    isDarkMode = LocalIsDarkTheme.current,
+                                    isDarkMode = isDarkMode,
                                     accentTint = GoldPrimary,
                                     elevated = false,
-                                    borderWidth = 0.8.dp
+                                    borderWidth = 0.9.dp
                                 )
                                 .clickable {
                                     onAskQuestion("Tell me the latest live update about: ${item.title}")
@@ -398,7 +407,7 @@ fun JashxAiMarketAnalystView(
                                 ) {
                                     Text(
                                         text = item.category,
-                                        color = GoldPrimary,
+                                        color = goldAccent,
                                         fontSize = 8.5.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         maxLines = 1,
@@ -408,7 +417,7 @@ fun JashxAiMarketAnalystView(
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = item.pubDate.ifBlank { item.source },
-                                        color = MarketGreen,
+                                        color = greenAccent,
                                         fontSize = 7.5.sp,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1,
@@ -418,7 +427,7 @@ fun JashxAiMarketAnalystView(
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
                                     text = item.title,
-                                    color = if (LocalIsDarkTheme.current) TextWhitePrimary else Color(0xFF0F172A),
+                                    color = primaryText,
                                     fontSize = 10.sp,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
@@ -427,7 +436,7 @@ fun JashxAiMarketAnalystView(
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
                                     text = item.source,
-                                    color = TextDimTertiary,
+                                    color = subtleText,
                                     fontSize = 8.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -469,8 +478,9 @@ fun JashxAiMarketAnalystView(
 
         // 1. Live Market Predictions Card
         item(key = "jashx_prediction_card", contentType = "prediction_card") {
-            LiquidGlassCard(
+            TerminalCard(
                 shape = RoundedCornerShape(18.dp),
+                isDarkMode = isDarkMode,
                 accentTint = GoldPrimary,
                 elevated = true,
                 borderWidth = 1.1.dp,
@@ -490,19 +500,19 @@ fun JashxAiMarketAnalystView(
                             modifier = Modifier
                                 .size(34.dp)
                                 .clip(CircleShape)
-                                .border(1.dp, GoldPrimary, CircleShape)
+                                .border(1.dp, goldAccent, CircleShape)
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
                             Text(
                                 text = "JASHX AI Market Predictions",
-                                color = TextWhitePrimary,
+                                color = primaryText,
                                 fontSize = 14.5.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
                                 text = "Autonomous Trend Bias • Pivot Points • Targets • Stop-Loss",
-                                color = GoldLight,
+                                color = goldSubtle,
                                 fontSize = 10.sp
                             )
                         }
@@ -515,7 +525,7 @@ fun JashxAiMarketAnalystView(
                         Icon(
                             imageVector = Icons.Default.Refresh,
                             contentDescription = "Refresh",
-                            tint = GoldPrimary,
+                            tint = goldAccent,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -553,7 +563,7 @@ fun JashxAiMarketAnalystView(
                                 )
                                 Text(
                                     text = "Confidence: ${pred.confidencePercent}% • ${pred.horizon}",
-                                    color = TextWhitePrimary.copy(alpha = 0.8f),
+                                    color = primaryText.copy(alpha = 0.8f),
                                     fontSize = 10.sp
                                 )
                             }
@@ -562,13 +572,13 @@ fun JashxAiMarketAnalystView(
                         Column(horizontalAlignment = Alignment.End) {
                             Text(
                                 text = "Current LTP",
-                                color = TextMutedSecondary,
+                                color = secondaryText,
                                 fontSize = 9.sp
                             )
                             Text(
                                 text = "₹${String.format("%,.0f", pred.currentPrice)}",
                                 style = TabularNumeralStyle,
-                                color = TextWhitePrimary,
+                                color = primaryText,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -585,24 +595,24 @@ fun JashxAiMarketAnalystView(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .liquidGlassSurface(
+                                .terminalSurface(
                                     shape = RoundedCornerShape(12.dp),
-                                    isDarkMode = LocalIsDarkTheme.current,
+                                    isDarkMode = isDarkMode,
                                     accentTint = GoldLight,
                                     elevated = false,
-                                    borderWidth = 0.75.dp
+                                    borderWidth = 0.9.dp
                                 )
                         ) {
                             Column(
                                 modifier = Modifier.fillMaxWidth().padding(8.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                Text("TARGET 1", color = GoldLight, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                Text("TARGET 1", color = goldSubtle, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
                                     text = "₹${String.format("%,.0f", pred.target1)}",
                                     style = TabularNumeralStyle,
-                                    color = TextWhitePrimary,
+                                    color = primaryText,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.ExtraBold
                                 )
@@ -612,24 +622,24 @@ fun JashxAiMarketAnalystView(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .liquidGlassSurface(
+                                .terminalSurface(
                                     shape = RoundedCornerShape(12.dp),
-                                    isDarkMode = LocalIsDarkTheme.current,
+                                    isDarkMode = isDarkMode,
                                     accentTint = MarketGreen,
                                     elevated = false,
-                                    borderWidth = 0.75.dp
+                                    borderWidth = 0.9.dp
                                 )
                         ) {
                             Column(
                                 modifier = Modifier.fillMaxWidth().padding(8.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                Text("TARGET 2", color = MarketGreen, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                Text("TARGET 2", color = greenAccent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
                                     text = "₹${String.format("%,.0f", pred.target2)}",
                                     style = TabularNumeralStyle,
-                                    color = TextWhitePrimary,
+                                    color = primaryText,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.ExtraBold
                                 )
@@ -639,24 +649,24 @@ fun JashxAiMarketAnalystView(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .liquidGlassSurface(
+                                .terminalSurface(
                                     shape = RoundedCornerShape(12.dp),
-                                    isDarkMode = LocalIsDarkTheme.current,
+                                    isDarkMode = isDarkMode,
                                     accentTint = MarketRed,
                                     elevated = false,
-                                    borderWidth = 0.75.dp
+                                    borderWidth = 0.9.dp
                                 )
                         ) {
                             Column(
                                 modifier = Modifier.fillMaxWidth().padding(8.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                Text("STOP LOSS", color = MarketRed, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                Text("STOP LOSS", color = redAccent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
                                     text = "₹${String.format("%,.0f", pred.stopLoss)}",
                                     style = TabularNumeralStyle,
-                                    color = TextWhitePrimary,
+                                    color = primaryText,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.ExtraBold
                                 )
@@ -670,12 +680,12 @@ fun JashxAiMarketAnalystView(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .liquidGlassSurface(
+                            .terminalSurface(
                                 shape = RoundedCornerShape(12.dp),
-                                isDarkMode = LocalIsDarkTheme.current,
+                                isDarkMode = isDarkMode,
                                 accentTint = SilverPrimary,
                                 elevated = false,
-                                borderWidth = 0.75.dp
+                                borderWidth = 0.9.dp
                             )
                     ) {
                         Row(
@@ -686,24 +696,24 @@ fun JashxAiMarketAnalystView(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("S2", color = MarketRed, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                                Text("₹${String.format("%,.0f", pred.support2)}", style = TabularNumeralStyle, color = TextWhitePrimary, fontSize = 10.5.sp)
+                                Text("S2", color = redAccent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                Text("₹${String.format("%,.0f", pred.support2)}", style = TabularNumeralStyle, color = primaryText, fontSize = 10.5.sp)
                             }
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("S1", color = MarketRed.copy(alpha = 0.8f), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                                Text("₹${String.format("%,.0f", pred.support1)}", style = TabularNumeralStyle, color = TextWhitePrimary, fontSize = 10.5.sp)
+                                Text("S1", color = redAccent.copy(alpha = 0.85f), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                Text("₹${String.format("%,.0f", pred.support1)}", style = TabularNumeralStyle, color = primaryText, fontSize = 10.5.sp)
                             }
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("PIVOT (P)", color = GoldPrimary, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
-                                Text("₹${String.format("%,.0f", pred.pivotPoint)}", style = TabularNumeralStyle, color = GoldLight, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                Text("PIVOT (P)", color = goldAccent, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
+                                Text("₹${String.format("%,.0f", pred.pivotPoint)}", style = TabularNumeralStyle, color = goldSubtle, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                             }
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("R1", color = MarketGreen.copy(alpha = 0.8f), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                                Text("₹${String.format("%,.0f", pred.resistance1)}", style = TabularNumeralStyle, color = TextWhitePrimary, fontSize = 10.5.sp)
+                                Text("R1", color = greenAccent.copy(alpha = 0.85f), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                Text("₹${String.format("%,.0f", pred.resistance1)}", style = TabularNumeralStyle, color = primaryText, fontSize = 10.5.sp)
                             }
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("R2", color = MarketGreen, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                                Text("₹${String.format("%,.0f", pred.resistance2)}", style = TabularNumeralStyle, color = TextWhitePrimary, fontSize = 10.5.sp)
+                                Text("R2", color = greenAccent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                Text("₹${String.format("%,.0f", pred.resistance2)}", style = TabularNumeralStyle, color = primaryText, fontSize = 10.5.sp)
                             }
                         }
                     }
@@ -717,12 +727,12 @@ fun JashxAiMarketAnalystView(
                     ) {
                         Text(
                             text = "RSI(14): ${pred.rsi14} • ${pred.macdStatus}",
-                            color = TextDimTertiary,
+                            color = subtleText,
                             fontSize = 9.5.sp
                         )
                         Text(
                             text = "Sync: ${pred.generatedTimeStr}",
-                            color = GoldLight,
+                            color = goldSubtle,
                             fontSize = 9.5.sp
                         )
                     }
@@ -731,7 +741,7 @@ fun JashxAiMarketAnalystView(
 
                     Text(
                         text = pred.summaryInsight,
-                        color = Color.LightGray,
+                        color = if (isDarkMode) Color.LightGray else TerminalLightTextSecondary,
                         fontSize = 11.sp,
                         lineHeight = 15.sp
                     )
@@ -777,8 +787,9 @@ fun JashxAiMarketAnalystView(
 
         // 2. Multi-Turn Conversational Human-Speaking JASHX AI Assistant
         item(key = "jashx_chat_card", contentType = "chat_card") {
-            LiquidGlassCard(
+            TerminalCard(
                 shape = RoundedCornerShape(18.dp),
+                isDarkMode = isDarkMode,
                 elevated = true,
                 modifier = Modifier.fillMaxWidth().testTag("jashx_chat_card")
             ) {
@@ -795,19 +806,19 @@ fun JashxAiMarketAnalystView(
                             modifier = Modifier
                                 .size(24.dp)
                                 .clip(CircleShape)
-                                .border(1.dp, GoldPrimary, CircleShape)
+                                .border(1.dp, goldAccent, CircleShape)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Column {
                             Text(
                                 text = "JASHX AI Human-Speaking Assistant",
-                                color = TextWhitePrimary,
+                                color = primaryText,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
                                 text = "Real-Time Voice & Chat • Live 1s Feed • Up-to-Date Web",
-                                color = GoldLight,
+                                color = goldSubtle,
                                 fontSize = 9.sp
                             )
                         }
@@ -826,7 +837,7 @@ fun JashxAiMarketAnalystView(
                             ) {
                                 Text(
                                     text = "⏹ Stop Voice",
-                                    color = MarketRed,
+                                    color = redAccent,
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
@@ -835,7 +846,7 @@ fun JashxAiMarketAnalystView(
                         }
                         Text(
                             text = "jashx-ai-v2.0",
-                            color = GoldLight,
+                            color = goldSubtle,
                             fontSize = 9.sp
                         )
                     }
@@ -847,11 +858,11 @@ fun JashxAiMarketAnalystView(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .liquidGlassSurface(
+                        .terminalSurface(
                             shape = RoundedCornerShape(14.dp),
-                            isDarkMode = LocalIsDarkTheme.current,
+                            isDarkMode = isDarkMode,
                             elevated = false,
-                            borderWidth = 0.75.dp
+                            borderWidth = 0.9.dp
                         )
                         .padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -869,24 +880,32 @@ fun JashxAiMarketAnalystView(
                                     modifier = Modifier
                                         .size(20.dp)
                                         .clip(CircleShape)
-                                        .border(0.5.dp, GoldPrimary, CircleShape)
+                                        .border(0.5.dp, goldAccent, CircleShape)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                             }
 
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
-                                color = if (msg.isFromUser) GoldPrimary else Color.White.copy(alpha = 0.08f),
+                                color = when {
+                                    msg.isFromUser -> GoldPrimary
+                                    isDarkMode -> TerminalCardElevated
+                                    else -> TerminalLightBg
+                                },
                                 border = androidx.compose.foundation.BorderStroke(
-                                    0.7.dp,
-                                    if (msg.isFromUser) GoldLight.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.16f)
+                                    0.8.dp,
+                                    when {
+                                        msg.isFromUser -> GoldLight.copy(alpha = 0.85f)
+                                        isDarkMode -> TerminalDivider
+                                        else -> TerminalLightDivider
+                                    }
                                 ),
                                 modifier = Modifier.widthIn(max = 285.dp)
                             ) {
                                 Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
                                     Text(
                                         text = if (msg.isFromUser) msg.text else formatCleanDisplay(msg.text),
-                                        color = if (msg.isFromUser) Color.Black else TextWhitePrimary,
+                                        color = if (msg.isFromUser) Color.Black else primaryText,
                                         fontSize = 11.5.sp,
                                         lineHeight = 16.sp
                                     )
@@ -902,13 +921,13 @@ fun JashxAiMarketAnalystView(
                                             Icon(
                                                 imageVector = Icons.Default.VolumeUp,
                                                 contentDescription = "Speak answer aloud",
-                                                tint = GoldPrimary,
+                                                tint = goldAccent,
                                                 modifier = Modifier.size(13.dp)
                                             )
                                             Spacer(modifier = Modifier.width(4.dp))
                                             Text(
                                                 text = "Speak aloud",
-                                                color = GoldLight,
+                                                color = goldSubtle,
                                                 fontSize = 9.5.sp,
                                                 fontWeight = FontWeight.SemiBold
                                             )
@@ -931,11 +950,11 @@ fun JashxAiMarketAnalystView(
                             Spacer(modifier = Modifier.width(6.dp))
                             CircularProgressIndicator(
                                 strokeWidth = 2.dp,
-                                color = GoldPrimary,
+                                color = goldAccent,
                                 modifier = Modifier.size(12.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("JASHX AI is responding...", color = GoldLight, fontSize = 10.sp)
+                            Text("JASHX AI is responding...", color = goldSubtle, fontSize = 10.sp)
                         }
                     }
 
@@ -993,14 +1012,15 @@ fun JashxAiMarketAnalystView(
                         items = promptSuggestions,
                         key = { it }
                     ) { suggestion ->
-                        LiquidGlassPill(
+                        TerminalPill(
                             selected = false,
                             onClick = { onAskQuestion(suggestion) },
+                            isDarkMode = isDarkMode,
                             shape = RoundedCornerShape(18.dp)
                         ) {
                             Text(
                                 text = suggestion,
-                                color = GoldLight,
+                                color = goldSubtle,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Medium,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
@@ -1015,9 +1035,9 @@ fun JashxAiMarketAnalystView(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .liquidGlassSurface(
+                        .terminalSurface(
                             shape = RoundedCornerShape(14.dp),
-                            isDarkMode = LocalIsDarkTheme.current,
+                            isDarkMode = isDarkMode,
                             accentTint = GoldPrimary,
                             elevated = false,
                             borderWidth = 1.dp
@@ -1041,15 +1061,15 @@ fun JashxAiMarketAnalystView(
                             }
                         ),
                         placeholder = {
-                            Text("Talk or ask JASHX AI anything (feeds, rates, politics...)", fontSize = 11.sp, color = TextDimTertiary)
+                            Text("Talk or ask JASHX AI anything (feeds, rates, politics...)", fontSize = 11.sp, color = subtleText)
                         },
                         colors = TextFieldDefaults.colors(
                             focusedContainerColor = Color.Transparent,
                             unfocusedContainerColor = Color.Transparent,
                             focusedIndicatorColor = Color.Transparent,
                             unfocusedIndicatorColor = Color.Transparent,
-                            focusedTextColor = TextWhitePrimary,
-                            unfocusedTextColor = TextWhitePrimary
+                            focusedTextColor = primaryText,
+                            unfocusedTextColor = primaryText
                         ),
                         modifier = Modifier
                             .weight(1f)
@@ -1106,8 +1126,9 @@ fun JashxAiMarketAnalystView(
         // 3. Full Commentary & Insights Card
         item(key = "jashx_response_card", contentType = "response_card") {
             AnimatedVisibility(visible = aiAnalysisText.isNotBlank() || errorMessage != null) {
-                LiquidGlassCard(
+                TerminalCard(
                     shape = RoundedCornerShape(18.dp),
+                    isDarkMode = isDarkMode,
                     accentTint = if (errorMessage != null) MarketRed else GoldPrimary,
                     elevated = true,
                     borderWidth = 1.1.dp,
@@ -1125,13 +1146,13 @@ fun JashxAiMarketAnalystView(
                             Icon(
                                 imageVector = Icons.Default.Psychology,
                                 contentDescription = "JASHX AI Output",
-                                tint = GoldPrimary,
+                                tint = goldAccent,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = "JASHX AI Live Commentary",
-                                color = TextWhitePrimary,
+                                color = primaryText,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -1146,7 +1167,7 @@ fun JashxAiMarketAnalystView(
                                     Icon(
                                         imageVector = Icons.Default.VolumeUp,
                                         contentDescription = "Speak Commentary",
-                                        tint = GoldPrimary,
+                                        tint = goldAccent,
                                         modifier = Modifier.size(16.dp)
                                     )
                                 }
@@ -1161,7 +1182,7 @@ fun JashxAiMarketAnalystView(
                                     Icon(
                                         imageVector = Icons.Default.ContentCopy,
                                         contentDescription = "Copy Analysis",
-                                        tint = TextMutedSecondary,
+                                        tint = secondaryText,
                                         modifier = Modifier.size(15.dp)
                                     )
                                 }
@@ -1174,14 +1195,14 @@ fun JashxAiMarketAnalystView(
                     if (errorMessage != null) {
                         Text(
                             text = BrandSanitizer.sanitizeForUserDisplay(errorMessage),
-                            color = Color(0xFFFF5252),
+                            color = redAccent,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Medium
                         )
                     } else {
                         Text(
                             text = formatCleanDisplay(aiAnalysisText),
-                            color = TextWhitePrimary,
+                            color = primaryText,
                             fontSize = 12.sp,
                             lineHeight = 18.sp
                         )
@@ -1189,6 +1210,10 @@ fun JashxAiMarketAnalystView(
                 }
             }
             }
+        }
+
+        item(key = "jashx_rates_disclaimer", contentType = "rates_disclaimer") {
+            RatesDisclaimerBanner(tag = "jashx_ai_rates_disclaimer_card")
         }
     }
 }
@@ -1204,6 +1229,10 @@ private fun JashxLiveVoiceConsoleCard(
     onSelectVoicePersona: (JashxVoicePersona) -> Unit,
     onClearVoiceError: () -> Unit
 ) {
+    val isDarkMode = LocalIsDarkTheme.current
+    val primaryText = if (isDarkMode) TextWhitePrimary else TerminalLightTextPrimary
+    val secondaryText = if (isDarkMode) TextMutedSecondary else TerminalLightTextSecondary
+    val goldSubtle = if (isDarkMode) GoldLight else GoldLightModeDark
     val isActive = liveVoiceState.status == LiveVoiceStatus.CONNECTING ||
         liveVoiceState.status == LiveVoiceStatus.LISTENING ||
         liveVoiceState.status == LiveVoiceStatus.THINKING ||
@@ -1242,8 +1271,9 @@ private fun JashxLiveVoiceConsoleCard(
         LiveVoiceStatus.ERROR -> "ATTENTION"
     }
 
-    LiquidGlassCard(
+    TerminalCard(
         shape = RoundedCornerShape(20.dp),
+        isDarkMode = isDarkMode,
         accentTint = if (isActive) statusColor else GoldPrimary,
         elevated = true,
         borderWidth = if (isActive) 1.6.dp else 1.2.dp,
@@ -1314,13 +1344,13 @@ private fun JashxLiveVoiceConsoleCard(
                     Column {
                         Text(
                             text = "JASHX AI Live Voice",
-                            color = TextWhitePrimary,
+                            color = primaryText,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.ExtraBold
                         )
                         Text(
                             text = "Real-time two-way conversation • Interrupt anytime",
-                            color = GoldLight,
+                            color = goldSubtle,
                             fontSize = 10.sp
                         )
                     }
@@ -1345,12 +1375,12 @@ private fun JashxLiveVoiceConsoleCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .liquidGlassSurface(
+                    .terminalSurface(
                         shape = RoundedCornerShape(12.dp),
-                        isDarkMode = LocalIsDarkTheme.current,
+                        isDarkMode = isDarkMode,
                         accentTint = GoldPrimary,
                         elevated = false,
-                        borderWidth = 0.75.dp
+                        borderWidth = 0.9.dp
                     )
             ) {
                 Row(
@@ -1373,7 +1403,7 @@ private fun JashxLiveVoiceConsoleCard(
                         Text(
                             text = "1s Feed Linked • Gold $goldRateText • Silver $silverRateText",
                             style = TabularNumeralStyle,
-                            color = TextWhitePrimary,
+                            color = primaryText,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -1401,12 +1431,12 @@ private fun JashxLiveVoiceConsoleCard(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .liquidGlassSurface(
+                        .terminalSurface(
                             shape = RoundedCornerShape(14.dp),
-                            isDarkMode = LocalIsDarkTheme.current,
+                            isDarkMode = isDarkMode,
                             accentTint = statusColor,
                             elevated = false,
-                            borderWidth = 0.85.dp
+                            borderWidth = 0.9.dp
                         )
                 ) {
                     Column(
@@ -1424,7 +1454,7 @@ private fun JashxLiveVoiceConsoleCard(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = BrandSanitizer.sanitizeForUserDisplay(toolLabel),
-                                    color = GoldLight,
+                                    color = goldSubtle,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -1454,7 +1484,7 @@ private fun JashxLiveVoiceConsoleCard(
                                 LinearProgressIndicator(
                                     progress = { liveVoiceState.micLevel.coerceIn(0.06f, 1f) },
                                     color = if (liveVoiceState.micLevel > 0.12f) MarketGreen else GoldPrimary,
-                                    trackColor = TitaniumCardSurface,
+                                    trackColor = if (isDarkMode) TitaniumCardSurface else TerminalLightDivider,
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(5.dp)
@@ -1466,7 +1496,7 @@ private fun JashxLiveVoiceConsoleCard(
                         if (liveVoiceState.liveUserTranscript.isNotBlank()) {
                             Text(
                                 text = "You: ${BrandSanitizer.sanitizeForUserDisplay(liveVoiceState.liveUserTranscript)}",
-                                color = GoldLight,
+                                color = goldSubtle,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 lineHeight = 15.sp
@@ -1476,7 +1506,7 @@ private fun JashxLiveVoiceConsoleCard(
                         if (liveVoiceState.liveAiTranscript.isNotBlank()) {
                             Text(
                                 text = "JASHX AI: ${BrandSanitizer.sanitizeForUserDisplay(liveVoiceState.liveAiTranscript)}",
-                                color = TextWhitePrimary,
+                                color = primaryText,
                                 fontSize = 11.5.sp,
                                 lineHeight = 16.sp
                             )
@@ -1487,7 +1517,7 @@ private fun JashxLiveVoiceConsoleCard(
                                 } else {
                                     "Listening now — ask about gold/silver rates, today's latest news, weather, or anything!"
                                 },
-                                color = TextMutedSecondary,
+                                color = secondaryText,
                                 fontSize = 11.sp
                             )
                         }

@@ -189,6 +189,55 @@ data class CommodityContract(
     }
     val spread: Double get() = (askPrice - bidPrice).coerceAtLeast(0.0)
     val isPositive: Boolean get() = change > 0.0001
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is CommodityContract) return false
+        return id == other.id &&
+            symbol == other.symbol &&
+            name == other.name &&
+            expiry == other.expiry &&
+            type == other.type &&
+            unit == other.unit &&
+            ltp == other.ltp &&
+            previousClose == other.previousClose &&
+            high == other.high &&
+            low == other.low &&
+            open == other.open &&
+            volume == other.volume &&
+            openInterest == other.openInterest &&
+            bidPrice == other.bidPrice &&
+            bidQty == other.bidQty &&
+            askPrice == other.askPrice &&
+            askQty == other.askQty &&
+            lastTickDirection == other.lastTickDirection &&
+            bidTickDirection == other.bidTickDirection &&
+            askTickDirection == other.askTickDirection
+    }
+
+    override fun hashCode(): Int {
+        var result = id.hashCode()
+        result = 31 * result + symbol.hashCode()
+        result = 31 * result + name.hashCode()
+        result = 31 * result + expiry.hashCode()
+        result = 31 * result + type.hashCode()
+        result = 31 * result + unit.hashCode()
+        result = 31 * result + ltp.hashCode()
+        result = 31 * result + previousClose.hashCode()
+        result = 31 * result + high.hashCode()
+        result = 31 * result + low.hashCode()
+        result = 31 * result + open.hashCode()
+        result = 31 * result + volume.hashCode()
+        result = 31 * result + openInterest.hashCode()
+        result = 31 * result + bidPrice.hashCode()
+        result = 31 * result + bidQty
+        result = 31 * result + askPrice.hashCode()
+        result = 31 * result + askQty
+        result = 31 * result + lastTickDirection.hashCode()
+        result = 31 * result + bidTickDirection.hashCode()
+        result = 31 * result + askTickDirection.hashCode()
+        return result
+    }
 }
 
 enum class MarketTrendBias(val label: String, val signalColorHex: Long) {

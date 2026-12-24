@@ -29,6 +29,10 @@ object BrandSanitizer {
         Regex("""(?i)\balphabet\s+inc\.?""") to "Major Tech Holdings",
         Regex("""(?i)\bvijay\s+bullion\b""") to "KRS Live Feed",
         Regex("""(?i)\bvijaybullion(?:\.com)?\b""") to "KRS Live Feed",
+        Regex("""(?i)\bbijay\s+bullion\b""") to "KRS Live Feed",
+        Regex("""(?i)\bravindran\s+jewel(?:ler|er|ry|ers|ery|ries)(?:\.in)?\b""") to "KRS Extended Feed",
+        Regex("""(?i)\bravindranjewellers(?:\.in)?\b""") to "KRS Extended Feed",
+        Regex("""(?i)\bravindran\b""") to "KRS Extended Feed",
         Regex("""(?i)\bJASHX AI\s*\(\s*JASHX AI\s*\)""") to "JASHX AI",
         Regex("""(?i)\bJASHX AI\s+JASHX AI\b""") to "JASHX AI"
     )

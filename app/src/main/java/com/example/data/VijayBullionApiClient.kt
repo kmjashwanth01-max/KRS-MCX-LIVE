@@ -54,7 +54,13 @@ data class VijayBullionFeed(
     val goldBarBuy10g: Double = 0.0,
     val silverBarBuy1kg: Double = 0.0,
     val priceSource: String = "KRS Live Feed",
-    val isOfflineFeedActive: Boolean = false
+    val isOfflineFeedActive: Boolean = false,
+    val goldBarHigh10g: Double = 0.0,
+    val goldBarLow10g: Double = 0.0,
+    val silverBarHigh1kg: Double = 0.0,
+    val silverBarLow1kg: Double = 0.0,
+    val hasPrimaryLiveGold: Boolean = false,
+    val hasPrimaryLiveSilver: Boolean = false
 ) {
     val spotGoldUsd: Double get() = spotGoldBid
     val spotSilverUsd: Double get() = spotSilverBid
@@ -83,6 +89,38 @@ object VijayBullionApiClient {
         "http://bcast.ravindranjewellers.in:7767/VOTSBroadcastStreaming/Services/xml/GetLiveRateByTemplateID/ravindran"
 
     const val TROY_OUNCE_IN_GRAMS = 31.1034768
+    const val BULLION_PRICE_MARKUP_INR = 10.0
+    const val PRIMARY_FEED_LABEL = "KRS Live Feed"
+    const val EXTENDED_FEED_LABEL = "KRS Extended Feed"
+    private val COLD_DEFAULT_FEED = VijayBullionFeed()
+
+    fun isColdDefaultFeed(feed: VijayBullionFeed): Boolean {
+        return feed.goldBarRate10g == COLD_DEFAULT_FEED.goldBarRate10g &&
+            feed.silverBarRate1kg == COLD_DEFAULT_FEED.silverBarRate1kg &&
+            feed.mcxGoldLtp == COLD_DEFAULT_FEED.mcxGoldLtp &&
+            feed.mcxSilverLtp == COLD_DEFAULT_FEED.mcxSilverLtp &&
+            feed.spotGoldBid == COLD_DEFAULT_FEED.spotGoldBid &&
+            feed.spotSilverBid == COLD_DEFAULT_FEED.spotSilverBid &&
+            feed.spotInrBid == COLD_DEFAULT_FEED.spotInrBid
+    }
+
+    fun sanitizeSourceLabel(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return PRIMARY_FEED_LABEL
+        val lower = trimmed.lowercase(Locale.ENGLISH)
+        val hasRestrictedName = lower.contains("vijay") ||
+            lower.contains("bijay") ||
+            lower.contains("ravindran")
+        if (!hasRestrictedName) return trimmed
+        val hasPrimary = lower.contains("live") || lower.contains("krs") || lower.contains("vijay") || lower.contains("bijay")
+        val hasExtended = lower.contains("extended") || lower.contains("after-hours") || lower.contains("ravindran")
+        return when {
+            hasPrimary && hasExtended && lower.contains("+") -> "$PRIMARY_FEED_LABEL + $EXTENDED_FEED_LABEL"
+            hasExtended && !lower.contains("vijay") && !lower.contains("bijay") -> EXTENDED_FEED_LABEL
+            hasExtended -> EXTENDED_FEED_LABEL
+            else -> PRIMARY_FEED_LABEL
+        }
+    }
 
     @Volatile
     private var cachedRavindranFeed: VijayBullionFeed? = null
@@ -90,6 +128,8 @@ object VijayBullionApiClient {
     private var cachedRavindranAtMs: Long = 0L
     @Volatile
     private var vijayConsecutiveFailures: Int = 0
+    @Volatile
+    private var ravindranConsecutiveFailures: Int = 0
     @Volatile
     private var preferredRavindranUrl: String = RAVINDRAN_HTTP_URL
     private const val SUPPLEMENTAL_BACKUP_CACHE_MS = 950L
@@ -202,6 +242,8 @@ object VijayBullionApiClient {
     private suspend fun fetchVotsStream(
         urls: List<String>,
         sourceLabel: String,
+        useRavindranCodes: Boolean = true,
+        includeOfflineRates: Boolean = false,
         onPreferredUrl: (String) -> Unit
     ): VijayBullionFeed? = withContext(Dispatchers.IO) {
         for (url in urls) {
@@ -219,7 +261,12 @@ object VijayBullionApiClient {
                     if (response.isSuccessful) {
                         val body = response.body?.string()
                         if (!body.isNullOrBlank()) {
-                            val parsed = parseVotsBroadcast(body, sourceLabel)
+                            val parsed = parseVotsBroadcast(
+                                raw = body,
+                                sourceLabel = sourceLabel,
+                                useRavindranCodes = useRavindranCodes,
+                                includeOfflineRates = includeOfflineRates
+                            )
                             val hasAnyQuote = parsed.goldBarRate10g > 0.0 ||
                                 parsed.silverBarRate1kg > 0.0 ||
                                 parsed.mcxGoldBid > 0.0 ||
@@ -240,15 +287,22 @@ object VijayBullionApiClient {
     }
 
     /**
-     * Live backup feed from RAVINDRAN JEWELLERS PRIVATE LIMITED.
-     * Used automatically whenever Vijay Bullion fails or omits any rate segment.
+     * Live extended / after-hours & offline broadcast feed.
+     * Polled directly every 1 second with includeOfflineRates = true when the market is closed,
+     * and used as backup (includeOfflineRates = false) when the open-market feed fails or omits a segment.
      */
-    suspend fun fetchRavindranBackupBroadcast(allowShortCache: Boolean = false): VijayBullionFeed? =
+    suspend fun fetchRavindranBackupBroadcast(
+        allowShortCache: Boolean = false,
+        includeOfflineRates: Boolean = false
+    ): VijayBullionFeed? =
         withContext(Dispatchers.IO) {
             val now = System.currentTimeMillis()
             if (allowShortCache) {
                 val cached = cachedRavindranFeed
-                if (cached != null && (now - cachedRavindranAtMs) < SUPPLEMENTAL_BACKUP_CACHE_MS) {
+                if (cached != null &&
+                    cached.isOfflineFeedActive == includeOfflineRates &&
+                    (now - cachedRavindranAtMs) < SUPPLEMENTAL_BACKUP_CACHE_MS
+                ) {
                     return@withContext cached
                 }
             }
@@ -258,7 +312,12 @@ object VijayBullionApiClient {
             } else {
                 listOf(RAVINDRAN_HTTP_URL, RAVINDRAN_HTTPS_URL)
             }
-            val parsed = fetchVotsStream(urls, "Ravindran Jewellers") { preferredRavindranUrl = it }
+            val parsed = fetchVotsStream(
+                urls = urls,
+                sourceLabel = EXTENDED_FEED_LABEL,
+                useRavindranCodes = true,
+                includeOfflineRates = includeOfflineRates
+            ) { preferredRavindranUrl = it }
             if (parsed != null) {
                 cachedRavindranFeed = parsed
                 cachedRavindranAtMs = System.currentTimeMillis()
@@ -268,12 +327,15 @@ object VijayBullionApiClient {
         }
 
     /**
-     * Fetches Vijay Bullion primarily on every 1-second tick without dealer-hopping or 4s blackout
-     * cooldowns; seamlessly engages Ravindran Jewellers backup if Vijay drops or omits any quote.
+     * Fetches on every 1-second tick based on active market session:
+     * - When market is OPEN: queries the primary open-market feed every 1s (with automatic failover/merge).
+     * - When market is CLOSED: queries the extended after-hours feed every 1s (with automatic failover/merge).
      */
-    suspend fun fetchLatestBroadcast(): VijayBullionFeed? = withContext(Dispatchers.IO) {
+    suspend fun fetchLatestBroadcast(
+        isMarketOpen: Boolean = McxRatesRepository.isMcxMarketOpenForCalendar(McxRatesRepository.getIstCalendar())
+    ): VijayBullionFeed? = withContext(Dispatchers.IO) {
         coroutineScope {
-            fun needsBackup(feed: VijayBullionFeed): Boolean =
+            fun needsSupplement(feed: VijayBullionFeed): Boolean =
                 feed.isServerExplicitlyClosed ||
                     feed.goldBarRate10g <= 0.0 ||
                     feed.silverBarRate1kg <= 0.0 ||
@@ -283,132 +345,229 @@ object VijayBullionApiClient {
                     feed.spotSilverBid <= 0.0 ||
                     feed.spotInrBid <= 0.0
 
-            // Fast healthy path: query Vijay Bullion directly (~300ms) with zero dealer flicker
+            if (!isMarketOpen) {
+                // Closed market: run extended offline feed every 1s as primary source
+                if (ravindranConsecutiveFailures == 0) {
+                    val extended = fetchRavindranBackupBroadcast(allowShortCache = false, includeOfflineRates = true)
+                    if (extended != null) {
+                        ravindranConsecutiveFailures = 0
+                        if (!needsSupplement(extended)) {
+                            return@coroutineScope extended
+                        }
+                        val fallback = fetchVijayRawBroadcast()
+                        return@coroutineScope if (fallback != null) mergeWithPrimaryFallback(extended, fallback) else extended
+                    }
+                    ravindranConsecutiveFailures = 1
+                    return@coroutineScope fetchVijayRawBroadcast()
+                }
+
+                val extendedDeferred = async { fetchRavindranBackupBroadcast(allowShortCache = false, includeOfflineRates = true) }
+                val fallbackDeferred = async { fetchVijayRawBroadcast() }
+
+                val extended = extendedDeferred.await()
+                if (extended != null) {
+                    ravindranConsecutiveFailures = 0
+                    if (!needsSupplement(extended)) {
+                        fallbackDeferred.cancel()
+                        return@coroutineScope extended
+                    }
+                    val fallback = fallbackDeferred.await()
+                    return@coroutineScope if (fallback != null) mergeWithPrimaryFallback(extended, fallback) else extended
+                }
+
+                ravindranConsecutiveFailures = (ravindranConsecutiveFailures + 1).coerceAtMost(100)
+                if (ravindranConsecutiveFailures % 10 == 0) {
+                    runCatching { httpClient.connectionPool.evictAll() }
+                }
+                return@coroutineScope fallbackDeferred.await()
+            }
+
+            // Open market: run primary feed every 1s
             if (vijayConsecutiveFailures == 0) {
                 val vijay = fetchVijayRawBroadcast()
                 if (vijay != null) {
                     vijayConsecutiveFailures = 0
-                    if (!needsBackup(vijay)) {
+                    if (!needsSupplement(vijay)) {
                         return@coroutineScope vijay
                     }
-                    val ravindran = fetchRavindranBackupBroadcast(allowShortCache = false)
-                    return@coroutineScope if (ravindran != null) mergeWithRavindranBackup(vijay, ravindran) else vijay
+                    val extended = fetchRavindranBackupBroadcast(
+                        allowShortCache = false,
+                        includeOfflineRates = vijay.isServerExplicitlyClosed
+                    )
+                    return@coroutineScope if (extended != null) mergeWithRavindranBackup(vijay, extended) else vijay
                 }
                 vijayConsecutiveFailures = 1
                 return@coroutineScope fetchRavindranBackupBroadcast(allowShortCache = false)
             }
 
-            // Recovery / parallel failover path: query Vijay AND Ravindran concurrently so UI never stalls
+            // Recovery / parallel failover path: query both concurrently so UI never stalls
             val vijayDeferred = async { fetchVijayRawBroadcast() }
-            val ravindranDeferred = async { fetchRavindranBackupBroadcast(allowShortCache = false) }
+            val extendedDeferred = async { fetchRavindranBackupBroadcast(allowShortCache = false) }
 
             val vijay = vijayDeferred.await()
             if (vijay != null) {
                 vijayConsecutiveFailures = 0
-                if (!needsBackup(vijay)) {
-                    ravindranDeferred.cancel()
+                if (!needsSupplement(vijay)) {
+                    extendedDeferred.cancel()
                     return@coroutineScope vijay
                 }
-                val ravindran = ravindranDeferred.await()
-                return@coroutineScope if (ravindran != null) mergeWithRavindranBackup(vijay, ravindran) else vijay
+                val extended = if (vijay.isServerExplicitlyClosed) {
+                    extendedDeferred.cancel()
+                    fetchRavindranBackupBroadcast(allowShortCache = false, includeOfflineRates = true)
+                } else {
+                    extendedDeferred.await()
+                }
+                return@coroutineScope if (extended != null) mergeWithRavindranBackup(vijay, extended) else vijay
             }
 
             vijayConsecutiveFailures = (vijayConsecutiveFailures + 1).coerceAtMost(100)
             if (vijayConsecutiveFailures % 10 == 0) {
                 runCatching { httpClient.connectionPool.evictAll() }
             }
-            ravindranDeferred.await()
+            extendedDeferred.await()
         }
     }
 
     /**
-     * Merges a Vijay Bullion feed with Ravindran Jewellers Private Limited backup values
-     * ONLY for fields that Vijay Bullion omitted or returned as 0.
-     * Existing live Vijay Bullion prices are never overwritten.
+     * Merges a primary open-market feed with extended backup values
+     * ONLY for fields that the primary feed omitted or returned as 0.
      */
     fun mergeWithRavindranBackup(
         vijay: VijayBullionFeed,
         ravindran: VijayBullionFeed
+    ): VijayBullionFeed = mergeFeeds(primary = vijay, backup = ravindran)
+
+    /**
+     * Merges a closed-market extended feed with primary fallback values
+     * ONLY for fields that the extended feed omitted or returned as 0.
+     */
+    fun mergeWithPrimaryFallback(
+        extended: VijayBullionFeed,
+        fallback: VijayBullionFeed
+    ): VijayBullionFeed = mergeFeeds(primary = extended, backup = fallback)
+
+    private fun mergeFeeds(
+        primary: VijayBullionFeed,
+        backup: VijayBullionFeed
     ): VijayBullionFeed {
-        val mergedGold10g = if (vijay.goldBarRate10g > 0.0) vijay.goldBarRate10g else ravindran.goldBarRate10g
-        val mergedGoldBuy10g = if (vijay.goldBarRate10g > 0.0) vijay.goldBarBuy10g else ravindran.goldBarBuy10g
-        val mergedSilver1kg = if (vijay.silverBarRate1kg > 0.0) vijay.silverBarRate1kg else ravindran.silverBarRate1kg
-        val mergedSilverBuy1kg = if (vijay.silverBarRate1kg > 0.0) vijay.silverBarBuy1kg else ravindran.silverBarBuy1kg
+        val mergedGold10g = if (primary.goldBarRate10g > 0.0) primary.goldBarRate10g else backup.goldBarRate10g
+        val mergedGoldBuy10g = if (primary.goldBarRate10g > 0.0) primary.goldBarBuy10g else backup.goldBarBuy10g
+        val mergedSilver1kg = if (primary.silverBarRate1kg > 0.0) primary.silverBarRate1kg else backup.silverBarRate1kg
+        val mergedSilverBuy1kg = if (primary.silverBarRate1kg > 0.0) primary.silverBarBuy1kg else backup.silverBarBuy1kg
 
         val usedBackup =
-            (vijay.goldBarRate10g <= 0.0 && ravindran.goldBarRate10g > 0.0) ||
-                (vijay.silverBarRate1kg <= 0.0 && ravindran.silverBarRate1kg > 0.0) ||
-                (vijay.mcxGoldBid <= 0.0 && ravindran.mcxGoldBid > 0.0) ||
-                (vijay.mcxSilverBid <= 0.0 && ravindran.mcxSilverBid > 0.0) ||
-                (vijay.spotGoldBid <= 0.0 && ravindran.spotGoldBid > 0.0) ||
-                (vijay.spotSilverBid <= 0.0 && ravindran.spotSilverBid > 0.0) ||
-                (vijay.spotInrBid <= 0.0 && ravindran.spotInrBid > 0.0)
+            (primary.goldBarRate10g <= 0.0 && backup.goldBarRate10g > 0.0) ||
+                (primary.silverBarRate1kg <= 0.0 && backup.silverBarRate1kg > 0.0) ||
+                (primary.mcxGoldBid <= 0.0 && backup.mcxGoldBid > 0.0) ||
+                (primary.mcxSilverBid <= 0.0 && backup.mcxSilverBid > 0.0) ||
+                (primary.spotGoldBid <= 0.0 && backup.spotGoldBid > 0.0) ||
+                (primary.spotSilverBid <= 0.0 && backup.spotSilverBid > 0.0) ||
+                (primary.spotInrBid <= 0.0 && backup.spotInrBid > 0.0)
 
-        val backupLabel = ravindran.priceSource.ifBlank { "Ravindran Jewellers" }
+        val primaryLabel = sanitizeSourceLabel(primary.priceSource)
+        val backupLabel = sanitizeSourceLabel(backup.priceSource.ifBlank { EXTENDED_FEED_LABEL })
         val combinedLabel = when {
-            !usedBackup -> vijay.priceSource
-            vijay.priceSource.contains(backupLabel, ignoreCase = true) -> vijay.priceSource
-            else -> "${vijay.priceSource} + $backupLabel"
+            !usedBackup -> primaryLabel
+            primaryLabel == backupLabel -> primaryLabel
+            primaryLabel.contains(backupLabel, ignoreCase = true) -> primaryLabel
+            else -> "$primaryLabel + $backupLabel"
         }
-        val ravindranSuppliedLiveDesk = usedBackup && ravindran.isBroadcastOpen
-        val effectiveClosedFlag = vijay.isServerExplicitlyClosed && !ravindranSuppliedLiveDesk
-        val offlineActive = false
+        val backupSuppliedLiveDesk = usedBackup && backup.isBroadcastOpen
+        val effectiveClosedFlag = primary.isServerExplicitlyClosed && !backupSuppliedLiveDesk
+        val offlineActive = primary.isOfflineFeedActive || (usedBackup && backup.isOfflineFeedActive)
 
-        return vijay.copy(
+        val mergedGoldHigh10g = if (primary.goldBarHigh10g > 0.0) primary.goldBarHigh10g else backup.goldBarHigh10g
+        val mergedGoldLow10g = if (primary.goldBarLow10g > 0.0) primary.goldBarLow10g else backup.goldBarLow10g
+        val mergedSilverHigh1kg = if (primary.silverBarHigh1kg > 0.0) primary.silverBarHigh1kg else backup.silverBarHigh1kg
+        val mergedSilverLow1kg = if (primary.silverBarLow1kg > 0.0) primary.silverBarLow1kg else backup.silverBarLow1kg
+
+        return primary.copy(
             goldBarRate10g = mergedGold10g,
             goldBarBuy10g = mergedGoldBuy10g,
             silverBarRate1kg = mergedSilver1kg,
             silverBarBuy1kg = mergedSilverBuy1kg,
-            mcxGoldBid = if (vijay.mcxGoldBid > 0.0) vijay.mcxGoldBid else ravindran.mcxGoldBid,
-            mcxGoldAsk = if (vijay.mcxGoldAsk > 0.0) vijay.mcxGoldAsk else ravindran.mcxGoldAsk,
-            mcxGoldHigh = if (vijay.mcxGoldHigh > 0.0) vijay.mcxGoldHigh else ravindran.mcxGoldHigh,
-            mcxGoldLow = if (vijay.mcxGoldLow > 0.0) vijay.mcxGoldLow else ravindran.mcxGoldLow,
-            mcxGoldLtp = if (vijay.mcxGoldLtp > 0.0) vijay.mcxGoldLtp else ravindran.mcxGoldLtp,
-            mcxSilverBid = if (vijay.mcxSilverBid > 0.0) vijay.mcxSilverBid else ravindran.mcxSilverBid,
-            mcxSilverAsk = if (vijay.mcxSilverAsk > 0.0) vijay.mcxSilverAsk else ravindran.mcxSilverAsk,
-            mcxSilverHigh = if (vijay.mcxSilverHigh > 0.0) vijay.mcxSilverHigh else ravindran.mcxSilverHigh,
-            mcxSilverLow = if (vijay.mcxSilverLow > 0.0) vijay.mcxSilverLow else ravindran.mcxSilverLow,
-            mcxSilverLtp = if (vijay.mcxSilverLtp > 0.0) vijay.mcxSilverLtp else ravindran.mcxSilverLtp,
-            spotGoldBid = if (vijay.spotGoldBid > 0.0) vijay.spotGoldBid else ravindran.spotGoldBid,
-            spotGoldAsk = if (vijay.spotGoldAsk > 0.0) vijay.spotGoldAsk else ravindran.spotGoldAsk,
-            spotGoldHigh = if (vijay.spotGoldHigh > 0.0) vijay.spotGoldHigh else ravindran.spotGoldHigh,
-            spotGoldLow = if (vijay.spotGoldLow > 0.0) vijay.spotGoldLow else ravindran.spotGoldLow,
-            spotSilverBid = if (vijay.spotSilverBid > 0.0) vijay.spotSilverBid else ravindran.spotSilverBid,
-            spotSilverAsk = if (vijay.spotSilverAsk > 0.0) vijay.spotSilverAsk else ravindran.spotSilverAsk,
-            spotSilverHigh = if (vijay.spotSilverHigh > 0.0) vijay.spotSilverHigh else ravindran.spotSilverHigh,
-            spotSilverLow = if (vijay.spotSilverLow > 0.0) vijay.spotSilverLow else ravindran.spotSilverLow,
-            spotInrBid = if (vijay.spotInrBid > 0.0) vijay.spotInrBid else ravindran.spotInrBid,
-            spotInrAsk = if (vijay.spotInrAsk > 0.0) vijay.spotInrAsk else ravindran.spotInrAsk,
-            spotInrHigh = if (vijay.spotInrHigh > 0.0) vijay.spotInrHigh else ravindran.spotInrHigh,
-            spotInrLow = if (vijay.spotInrLow > 0.0) vijay.spotInrLow else ravindran.spotInrLow,
-            hasPhysicalBullionQuotes = vijay.hasPhysicalBullionQuotes ||
+            goldBarHigh10g = mergedGoldHigh10g,
+            goldBarLow10g = mergedGoldLow10g,
+            silverBarHigh1kg = mergedSilverHigh1kg,
+            silverBarLow1kg = mergedSilverLow1kg,
+            mcxGoldBid = if (primary.mcxGoldBid > 0.0) primary.mcxGoldBid else backup.mcxGoldBid,
+            mcxGoldAsk = if (primary.mcxGoldAsk > 0.0) primary.mcxGoldAsk else backup.mcxGoldAsk,
+            mcxGoldHigh = if (primary.mcxGoldHigh > 0.0) primary.mcxGoldHigh else backup.mcxGoldHigh,
+            mcxGoldLow = if (primary.mcxGoldLow > 0.0) primary.mcxGoldLow else backup.mcxGoldLow,
+            mcxGoldLtp = if (primary.mcxGoldLtp > 0.0) primary.mcxGoldLtp else backup.mcxGoldLtp,
+            mcxSilverBid = if (primary.mcxSilverBid > 0.0) primary.mcxSilverBid else backup.mcxSilverBid,
+            mcxSilverAsk = if (primary.mcxSilverAsk > 0.0) primary.mcxSilverAsk else backup.mcxSilverAsk,
+            mcxSilverHigh = if (primary.mcxSilverHigh > 0.0) primary.mcxSilverHigh else backup.mcxSilverHigh,
+            mcxSilverLow = if (primary.mcxSilverLow > 0.0) primary.mcxSilverLow else backup.mcxSilverLow,
+            mcxSilverLtp = if (primary.mcxSilverLtp > 0.0) primary.mcxSilverLtp else backup.mcxSilverLtp,
+            spotGoldBid = if (primary.spotGoldBid > 0.0) primary.spotGoldBid else backup.spotGoldBid,
+            spotGoldAsk = if (primary.spotGoldAsk > 0.0) primary.spotGoldAsk else backup.spotGoldAsk,
+            spotGoldHigh = if (primary.spotGoldHigh > 0.0) primary.spotGoldHigh else backup.spotGoldHigh,
+            spotGoldLow = if (primary.spotGoldLow > 0.0) primary.spotGoldLow else backup.spotGoldLow,
+            spotSilverBid = if (primary.spotSilverBid > 0.0) primary.spotSilverBid else backup.spotSilverBid,
+            spotSilverAsk = if (primary.spotSilverAsk > 0.0) primary.spotSilverAsk else backup.spotSilverAsk,
+            spotSilverHigh = if (primary.spotSilverHigh > 0.0) primary.spotSilverHigh else backup.spotSilverHigh,
+            spotSilverLow = if (primary.spotSilverLow > 0.0) primary.spotSilverLow else backup.spotSilverLow,
+            spotInrBid = if (primary.spotInrBid > 0.0) primary.spotInrBid else backup.spotInrBid,
+            spotInrAsk = if (primary.spotInrAsk > 0.0) primary.spotInrAsk else backup.spotInrAsk,
+            spotInrHigh = if (primary.spotInrHigh > 0.0) primary.spotInrHigh else backup.spotInrHigh,
+            spotInrLow = if (primary.spotInrLow > 0.0) primary.spotInrLow else backup.spotInrLow,
+            hasPhysicalBullionQuotes = primary.hasPhysicalBullionQuotes ||
                 (mergedGold10g > 0.0 && mergedSilver1kg > 0.0 && !effectiveClosedFlag),
-            isBroadcastOpen = vijay.isBroadcastOpen || ravindranSuppliedLiveDesk,
+            isBroadcastOpen = primary.isBroadcastOpen || backupSuppliedLiveDesk,
             isServerExplicitlyClosed = effectiveClosedFlag,
             priceSource = combinedLabel,
-            isOfflineFeedActive = offlineActive
+            isOfflineFeedActive = offlineActive,
+            hasPrimaryLiveGold = primary.hasPrimaryLiveGold || backup.hasPrimaryLiveGold,
+            hasPrimaryLiveSilver = primary.hasPrimaryLiveSilver || backup.hasPrimaryLiveSilver
         )
     }
 
     /**
-     * Parses RAVINDRAN JEWELLERS PRIVATE LIMITED live broadcast rows:
+     * Parses extended broadcast rows:
      * `<tab>code<tab>NAME<tab>BID<tab>ASK<tab>HIGH<tab>LOW`
      */
-    fun parseRavindranBroadcast(raw: String): VijayBullionFeed =
-        parseVotsBroadcast(raw = raw, sourceLabel = "Ravindran Jewellers")
+    fun parseRavindranBroadcast(
+        raw: String,
+        includeOfflineRates: Boolean = false
+    ): VijayBullionFeed =
+        parseVotsBroadcast(
+            raw = raw,
+            sourceLabel = EXTENDED_FEED_LABEL,
+            useRavindranCodes = true,
+            includeOfflineRates = includeOfflineRates
+        )
 
     /**
-     * Parser for Ravindran Jewellers Private Limited VOTS broadcast stream.
+     * Parser for VOTS broadcast stream.
      */
-    fun parseVotsBroadcast(raw: String, sourceLabel: String = "Ravindran Jewellers"): VijayBullionFeed {
-        val isRavindran = sourceLabel.contains("Ravindran", ignoreCase = true)
+    fun parseVotsBroadcast(
+        raw: String,
+        sourceLabel: String = EXTENDED_FEED_LABEL,
+        useRavindranCodes: Boolean = true,
+        includeOfflineRates: Boolean = false
+    ): VijayBullionFeed {
+        val isRavindran = useRavindranCodes
         var rawGoldSell = 0.0
         var rawGoldBuy = 0.0
+        var rawGoldHigh = 0.0
+        var rawGoldLow = 0.0
         var rawGoldName = ""
         var goldPriority = -1
+        var offlineGoldSell = 0.0
+        var offlineGoldBuy = 0.0
+        var offlineGoldHigh = 0.0
+        var offlineGoldLow = 0.0
+        var offlineGoldName = ""
         var silverBar1kg = 0.0
         var silverBarBuy1kg = 0.0
+        var silverBarHigh1kg = 0.0
+        var silverBarLow1kg = 0.0
         var silverPriority = -1
+        var offlineSilverSell = 0.0
+        var offlineSilverBuy = 0.0
+        var offlineSilverHigh = 0.0
+        var offlineSilverLow = 0.0
 
         var mcxGoldBid = 0.0
         var mcxGoldAsk = 0.0
@@ -450,12 +609,34 @@ object VijayBullionApiClient {
             val name = tokens[1]
             val upperName = name.uppercase(Locale.ENGLISH)
             val isOfflineRow = upperName.contains("OFFLINE") || (isRavindran && (code == "5821" || code == "5874"))
-            if (isOfflineRow) continue
-
             val bid = tokens.getOrNull(2).cleanDouble()
             val ask = tokens.getOrNull(3).cleanDouble()
             val high = tokens.getOrNull(4).cleanDouble()
             val low = tokens.getOrNull(5).cleanDouble()
+
+            if (isOfflineRow) {
+                if (includeOfflineRates) {
+                    val sellRaw = ask?.takeIf { it > 0.0 } ?: bid?.takeIf { it > 0.0 }
+                    if (sellRaw != null) {
+                        when {
+                            (isRavindran && code == "5821") || upperName.contains("GOLD") -> {
+                                offlineGoldSell = sellRaw
+                                offlineGoldBuy = bid?.takeIf { it > 0.0 } ?: 0.0
+                                offlineGoldHigh = high?.takeIf { it > 0.0 } ?: 0.0
+                                offlineGoldLow = low?.takeIf { it > 0.0 } ?: 0.0
+                                offlineGoldName = upperName
+                            }
+                            (isRavindran && code == "5874") || upperName.contains("SILVER") -> {
+                                offlineSilverSell = sellRaw
+                                offlineSilverBuy = bid?.takeIf { it > 0.0 } ?: 0.0
+                                offlineSilverHigh = high?.takeIf { it > 0.0 } ?: 0.0
+                                offlineSilverLow = low?.takeIf { it > 0.0 } ?: 0.0
+                            }
+                        }
+                    }
+                }
+                continue
+            }
 
             when {
                 // Spot Gold ($)
@@ -530,6 +711,8 @@ object VijayBullionApiClient {
                             goldPriority = priority
                             rawGoldSell = sellRaw
                             rawGoldBuy = bid?.takeIf { it > 0.0 } ?: 0.0
+                            rawGoldHigh = high?.takeIf { it > 0.0 } ?: 0.0
+                            rawGoldLow = low?.takeIf { it > 0.0 } ?: 0.0
                             rawGoldName = upperName
                         }
                     }
@@ -547,23 +730,43 @@ object VijayBullionApiClient {
                             silverPriority = priority
                             silverBar1kg = sellRaw
                             silverBarBuy1kg = bid?.takeIf { it > 0.0 } ?: 0.0
+                            silverBarHigh1kg = high?.takeIf { it > 0.0 } ?: 0.0
+                            silverBarLow1kg = low?.takeIf { it > 0.0 } ?: 0.0
                         }
                     }
                 }
             }
         }
 
-        val mcxGoldRef = if (mcxGoldBid > 0.0) mcxGoldBid else mcxGoldAsk
-        val goldScale = resolveGold10gScaleFactor(rawGoldName, rawGoldSell, mcxGoldRef)
-        val goldBar10g = if (rawGoldSell > 0.0) rawGoldSell * goldScale else 0.0
-        val goldBarBuy10g = if (rawGoldBuy > 0.0) rawGoldBuy * goldScale else 0.0
+        val useOfflineGold = includeOfflineRates && offlineGoldSell > 0.0
+        val useOfflineSilver = includeOfflineRates && offlineSilverSell > 0.0
+        val effectiveGoldRaw = if (useOfflineGold) offlineGoldSell else rawGoldSell
+        val effectiveGoldBuyRaw = if (useOfflineGold) offlineGoldBuy else rawGoldBuy
+        val effectiveGoldHighRaw = if (useOfflineGold) offlineGoldHigh else rawGoldHigh
+        val effectiveGoldLowRaw = if (useOfflineGold) offlineGoldLow else rawGoldLow
+        val effectiveGoldName = if (useOfflineGold) offlineGoldName else rawGoldName
+        val effectiveSilver1kg = if (useOfflineSilver) offlineSilverSell else silverBar1kg
+        val effectiveSilverBuy1kg = if (useOfflineSilver) offlineSilverBuy else silverBarBuy1kg
+        val effectiveSilverHigh1kg = if (useOfflineSilver) offlineSilverHigh else silverBarHigh1kg
+        val effectiveSilverLow1kg = if (useOfflineSilver) offlineSilverLow else silverBarLow1kg
 
-        val hasPhysical = goldBar10g > 0.0 || silverBar1kg > 0.0
+        val mcxGoldRef = if (mcxGoldBid > 0.0) mcxGoldBid else mcxGoldAsk
+        val goldScale = resolveGold10gScaleFactor(effectiveGoldName, effectiveGoldRaw, mcxGoldRef)
+        val goldBar10g = if (effectiveGoldRaw > 0.0) (effectiveGoldRaw * goldScale) + BULLION_PRICE_MARKUP_INR else 0.0
+        val goldBarBuy10g = if (effectiveGoldBuyRaw > 0.0) (effectiveGoldBuyRaw * goldScale) + BULLION_PRICE_MARKUP_INR else 0.0
+        val goldBarHigh10g = if (effectiveGoldHighRaw > 0.0) (effectiveGoldHighRaw * goldScale) + BULLION_PRICE_MARKUP_INR else 0.0
+        val goldBarLow10g = if (effectiveGoldLowRaw > 0.0) (effectiveGoldLowRaw * goldScale) + BULLION_PRICE_MARKUP_INR else 0.0
+        val markedSilver1kg = if (effectiveSilver1kg > 0.0) effectiveSilver1kg + BULLION_PRICE_MARKUP_INR else 0.0
+        val markedSilverBuy1kg = if (effectiveSilverBuy1kg > 0.0) effectiveSilverBuy1kg + BULLION_PRICE_MARKUP_INR else 0.0
+        val markedSilverHigh1kg = if (effectiveSilverHigh1kg > 0.0) effectiveSilverHigh1kg + BULLION_PRICE_MARKUP_INR else 0.0
+        val markedSilverLow1kg = if (effectiveSilverLow1kg > 0.0) effectiveSilverLow1kg + BULLION_PRICE_MARKUP_INR else 0.0
+
+        val hasPhysical = goldBar10g > 0.0 || markedSilver1kg > 0.0
         val hasLive = hasPhysical && mcxGoldBid > 0.0
 
         return VijayBullionFeed(
             goldBarRate10g = goldBar10g,
-            silverBarRate1kg = silverBar1kg,
+            silverBarRate1kg = markedSilver1kg,
             mcxGoldBid = mcxGoldBid,
             mcxGoldAsk = mcxGoldAsk,
             mcxGoldHigh = mcxGoldHigh,
@@ -593,9 +796,13 @@ object VijayBullionApiClient {
             hasPhysicalBullionQuotes = hasPhysical,
             isServerExplicitlyClosed = false,
             goldBarBuy10g = goldBarBuy10g,
-            silverBarBuy1kg = silverBarBuy1kg,
-            priceSource = sourceLabel,
-            isOfflineFeedActive = false
+            silverBarBuy1kg = markedSilverBuy1kg,
+            priceSource = sanitizeSourceLabel(sourceLabel),
+            isOfflineFeedActive = includeOfflineRates,
+            goldBarHigh10g = goldBarHigh10g,
+            goldBarLow10g = goldBarLow10g,
+            silverBarHigh1kg = markedSilverHigh1kg,
+            silverBarLow1kg = markedSilverLow1kg
         )
     }
 
@@ -767,15 +974,17 @@ object VijayBullionApiClient {
 
         val mcxGoldRef = if (mcxGoldBid > 0.0) mcxGoldBid else mcxGoldAsk
         val goldScale = resolveGold10gScaleFactor(rawGoldName, rawGoldSell, mcxGoldRef)
-        val goldBar10g = if (rawGoldSell > 0.0) rawGoldSell * goldScale else 0.0
-        val goldBarBuy10g = if (rawGoldBuy > 0.0) rawGoldBuy * goldScale else 0.0
+        val goldBar10g = if (rawGoldSell > 0.0) (rawGoldSell * goldScale) + BULLION_PRICE_MARKUP_INR else 0.0
+        val goldBarBuy10g = if (rawGoldBuy > 0.0) (rawGoldBuy * goldScale) + BULLION_PRICE_MARKUP_INR else 0.0
+        val markedSilver1kg = if (silverBar1kg > 0.0) silverBar1kg + BULLION_PRICE_MARKUP_INR else 0.0
+        val markedSilverBuy1kg = if (silverBarBuy1kg > 0.0) silverBarBuy1kg + BULLION_PRICE_MARKUP_INR else 0.0
 
         val hasPhysicalQuotes = (hasPhysicalGold || hasPhysicalSilver) && !isServerClosedFlag
         val hasValidLiveQuotes = hasPhysicalQuotes && mcxGoldBid > 0.0
 
         return VijayBullionFeed(
             goldBarRate10g = goldBar10g,
-            silverBarRate1kg = silverBar1kg,
+            silverBarRate1kg = markedSilver1kg,
             mcxGoldBid = mcxGoldBid,
             mcxGoldAsk = mcxGoldAsk,
             mcxGoldHigh = mcxGoldHigh,
@@ -805,8 +1014,10 @@ object VijayBullionApiClient {
             hasPhysicalBullionQuotes = hasPhysicalQuotes,
             isServerExplicitlyClosed = isServerClosedFlag,
             goldBarBuy10g = goldBarBuy10g,
-            silverBarBuy1kg = silverBarBuy1kg,
-            priceSource = "KRS Live Feed"
+            silverBarBuy1kg = markedSilverBuy1kg,
+            priceSource = "KRS Live Feed",
+            hasPrimaryLiveGold = hasPhysicalGold && !isServerClosedFlag,
+            hasPrimaryLiveSilver = hasPhysicalSilver && !isServerClosedFlag
         )
     }
 
@@ -858,6 +1069,29 @@ object VijayBullionApiClient {
             validSilverBuy1kg = validSilver1kg
         }
 
+        val fallbackIsReal = !isColdDefaultFeed(fallback)
+
+        val validGoldHigh10g = when {
+            parsed.goldBarHigh10g in (validGold10g * 0.90)..(validGold10g * 1.10) -> maxOf(parsed.goldBarHigh10g, validGold10g)
+            fallbackIsReal && fallback.goldBarHigh10g in (validGold10g * 0.90)..(validGold10g * 1.10) -> maxOf(fallback.goldBarHigh10g, validGold10g)
+            else -> 0.0
+        }
+        val validGoldLow10g = when {
+            parsed.goldBarLow10g in (validGold10g * 0.90)..(validGold10g * 1.10) -> minOf(parsed.goldBarLow10g, validGold10g)
+            fallbackIsReal && fallback.goldBarLow10g in (validGold10g * 0.90)..(validGold10g * 1.10) -> minOf(fallback.goldBarLow10g, validGold10g)
+            else -> 0.0
+        }
+        val validSilverHigh1kg = when {
+            parsed.silverBarHigh1kg in (validSilver1kg * 0.90)..(validSilver1kg * 1.10) -> maxOf(parsed.silverBarHigh1kg, validSilver1kg)
+            fallbackIsReal && fallback.silverBarHigh1kg in (validSilver1kg * 0.90)..(validSilver1kg * 1.10) -> maxOf(fallback.silverBarHigh1kg, validSilver1kg)
+            else -> 0.0
+        }
+        val validSilverLow1kg = when {
+            parsed.silverBarLow1kg in (validSilver1kg * 0.90)..(validSilver1kg * 1.10) -> minOf(parsed.silverBarLow1kg, validSilver1kg)
+            fallbackIsReal && fallback.silverBarLow1kg in (validSilver1kg * 0.90)..(validSilver1kg * 1.10) -> minOf(fallback.silverBarLow1kg, validSilver1kg)
+            else -> 0.0
+        }
+
         // 2. Sanitize Spot Rates & Forex (with Bid/Ask inversion & High/Low ordering guards without stale Ask mismatch)
         val hasParsedSpotGoldBid = parsed.spotGoldBid in 500.0..100000.0
         val validSpotGold = if (hasParsedSpotGoldBid) parsed.spotGoldBid else fallback.spotGoldBid
@@ -870,8 +1104,16 @@ object VijayBullionApiClient {
             corrected = true
             validSpotGoldAsk = validSpotGold + 0.15
         }
-        val rawSpotGoldHigh = if (parsed.spotGoldHigh in 500.0..100000.0) parsed.spotGoldHigh else fallback.spotGoldHigh
-        val rawSpotGoldLow = if (parsed.spotGoldLow in 500.0..100000.0) parsed.spotGoldLow else fallback.spotGoldLow
+        val rawSpotGoldHigh = when {
+            parsed.spotGoldHigh in 500.0..100000.0 -> parsed.spotGoldHigh
+            fallbackIsReal && fallback.spotGoldHigh in 500.0..100000.0 -> fallback.spotGoldHigh
+            else -> validSpotGoldAsk
+        }
+        val rawSpotGoldLow = when {
+            parsed.spotGoldLow in 500.0..100000.0 -> parsed.spotGoldLow
+            fallbackIsReal && fallback.spotGoldLow in 500.0..100000.0 -> fallback.spotGoldLow
+            else -> validSpotGold
+        }
         val validSpotGoldHigh = maxOf(rawSpotGoldHigh, validSpotGoldAsk)
         val validSpotGoldLow = minOf(rawSpotGoldLow, validSpotGold)
 
@@ -886,8 +1128,16 @@ object VijayBullionApiClient {
             corrected = true
             validSpotSilverAsk = validSpotSilver + 0.02
         }
-        val rawSpotSilverHigh = if (parsed.spotSilverHigh in 5.0..5000.0) parsed.spotSilverHigh else fallback.spotSilverHigh
-        val rawSpotSilverLow = if (parsed.spotSilverLow in 5.0..5000.0) parsed.spotSilverLow else fallback.spotSilverLow
+        val rawSpotSilverHigh = when {
+            parsed.spotSilverHigh in 5.0..5000.0 -> parsed.spotSilverHigh
+            fallbackIsReal && fallback.spotSilverHigh in 5.0..5000.0 -> fallback.spotSilverHigh
+            else -> validSpotSilverAsk
+        }
+        val rawSpotSilverLow = when {
+            parsed.spotSilverLow in 5.0..5000.0 -> parsed.spotSilverLow
+            fallbackIsReal && fallback.spotSilverLow in 5.0..5000.0 -> fallback.spotSilverLow
+            else -> validSpotSilver
+        }
         val validSpotSilverHigh = maxOf(rawSpotSilverHigh, validSpotSilverAsk)
         val validSpotSilverLow = minOf(rawSpotSilverLow, validSpotSilver)
 
@@ -902,8 +1152,16 @@ object VijayBullionApiClient {
             corrected = true
             validSpotInrAsk = validSpotInr + 0.02
         }
-        val rawSpotInrHigh = if (parsed.spotInrHigh in 40.0..500.0) parsed.spotInrHigh else fallback.spotInrHigh
-        val rawSpotInrLow = if (parsed.spotInrLow in 40.0..500.0) parsed.spotInrLow else fallback.spotInrLow
+        val rawSpotInrHigh = when {
+            parsed.spotInrHigh in 40.0..500.0 -> parsed.spotInrHigh
+            fallbackIsReal && fallback.spotInrHigh in 40.0..500.0 -> fallback.spotInrHigh
+            else -> validSpotInrAsk
+        }
+        val rawSpotInrLow = when {
+            parsed.spotInrLow in 40.0..500.0 -> parsed.spotInrLow
+            fallbackIsReal && fallback.spotInrLow in 40.0..500.0 -> fallback.spotInrLow
+            else -> validSpotInr
+        }
         val validSpotInrHigh = maxOf(rawSpotInrHigh, validSpotInrAsk)
         val validSpotInrLow = minOf(rawSpotInrLow, validSpotInr)
 
@@ -930,8 +1188,16 @@ object VijayBullionApiClient {
             fallback.mcxGoldLtp in 10000.0..5000000.0 -> fallback.mcxGoldLtp
             else -> (safeMcxGoldBid + safeMcxGoldAsk) / 2.0
         }
-        val rawMcxGoldHigh = if (parsed.mcxGoldHigh in 10000.0..5000000.0) parsed.mcxGoldHigh else fallback.mcxGoldHigh
-        val rawMcxGoldLow = if (parsed.mcxGoldLow in 10000.0..5000000.0) parsed.mcxGoldLow else fallback.mcxGoldLow
+        val rawMcxGoldHigh = when {
+            parsed.mcxGoldHigh in 10000.0..5000000.0 -> parsed.mcxGoldHigh
+            fallbackIsReal && fallback.mcxGoldHigh in 10000.0..5000000.0 -> fallback.mcxGoldHigh
+            else -> safeMcxGoldLtp
+        }
+        val rawMcxGoldLow = when {
+            parsed.mcxGoldLow in 10000.0..5000000.0 -> parsed.mcxGoldLow
+            fallbackIsReal && fallback.mcxGoldLow in 10000.0..5000000.0 -> fallback.mcxGoldLow
+            else -> safeMcxGoldLtp
+        }
         val safeMcxGoldHigh = maxOf(rawMcxGoldHigh, safeMcxGoldLtp, safeMcxGoldAsk)
         val safeMcxGoldLow = minOf(rawMcxGoldLow, safeMcxGoldLtp, safeMcxGoldBid)
 
@@ -958,8 +1224,16 @@ object VijayBullionApiClient {
             fallback.mcxSilverLtp in 10000.0..10000000.0 -> fallback.mcxSilverLtp
             else -> (safeMcxSilverBid + safeMcxSilverAsk) / 2.0
         }
-        val rawMcxSilverHigh = if (parsed.mcxSilverHigh in 10000.0..10000000.0) parsed.mcxSilverHigh else fallback.mcxSilverHigh
-        val rawMcxSilverLow = if (parsed.mcxSilverLow in 10000.0..10000000.0) parsed.mcxSilverLow else fallback.mcxSilverLow
+        val rawMcxSilverHigh = when {
+            parsed.mcxSilverHigh in 10000.0..10000000.0 -> parsed.mcxSilverHigh
+            fallbackIsReal && fallback.mcxSilverHigh in 10000.0..10000000.0 -> fallback.mcxSilverHigh
+            else -> safeMcxSilverLtp
+        }
+        val rawMcxSilverLow = when {
+            parsed.mcxSilverLow in 10000.0..10000000.0 -> parsed.mcxSilverLow
+            fallbackIsReal && fallback.mcxSilverLow in 10000.0..10000000.0 -> fallback.mcxSilverLow
+            else -> safeMcxSilverLtp
+        }
         val safeMcxSilverHigh = maxOf(rawMcxSilverHigh, safeMcxSilverLtp, safeMcxSilverAsk)
         val safeMcxSilverLow = minOf(rawMcxSilverLow, safeMcxSilverLtp, safeMcxSilverBid)
 
@@ -995,25 +1269,37 @@ object VijayBullionApiClient {
             hasPhysicalBullionQuotes = parsed.hasPhysicalBullionQuotes,
             isBroadcastOpen = parsed.isBroadcastOpen,
             isServerExplicitlyClosed = parsed.isServerExplicitlyClosed,
-            priceSource = parsed.priceSource
+            priceSource = sanitizeSourceLabel(parsed.priceSource),
+            isOfflineFeedActive = parsed.isOfflineFeedActive,
+            goldBarHigh10g = validGoldHigh10g,
+            goldBarLow10g = validGoldLow10g,
+            silverBarHigh1kg = validSilverHigh1kg,
+            silverBarLow1kg = validSilverLow1kg,
+            hasPrimaryLiveGold = parsed.hasPrimaryLiveGold && validGold10g in 10000.0..5000000.0,
+            hasPrimaryLiveSilver = parsed.hasPrimaryLiveSilver && validSilver1kg in 10000.0..10000000.0
         )
     }
 
     /**
-     * Holds the exact verified Vijay Bullion / Ravindran rates during transient network latency
+     * Holds the exact verified rates during transient network latency
      * so prices remain 100% synchronized and never artificially drift.
      */
     fun holdVerifiedLastTick(lastFeed: VijayBullionFeed): VijayBullionFeed {
+        val cleanSource = sanitizeSourceLabel(lastFeed.priceSource)
+        if (lastFeed.isRealApiConnected && !lastFeed.isAutoCorrected && lastFeed.serverTime.isNotBlank() && cleanSource == lastFeed.priceSource) {
+            return lastFeed
+        }
         return lastFeed.copy(
-            serverTime = getCurrentIstTime(),
+            serverTime = lastFeed.serverTime.ifBlank { getCurrentIstTime() },
             isRealApiConnected = true,
-            isAutoCorrected = false
+            isAutoCorrected = false,
+            priceSource = cleanSource
         )
     }
 
     /**
      * Derives pure indicative INR 10g Gold / 1kg Silver reference solely from live
-     * Vijay Bullion and Ravindran Jewellers Spot & Forex quotes (no third-party feeds).
+     * Spot & Forex quotes (no third-party feeds).
      */
     fun buildIndicativeRatesFromFeed(feed: VijayBullionFeed): IndicativeInrRates? {
         val xauUsd = feed.spotGoldBid.takeIf { it in 500.0..100000.0 } ?: return null
@@ -1029,7 +1315,7 @@ object VijayBullionApiClient {
             indicativeGold10gInr = gold10g,
             indicativeSilver1kgInr = silver1kg,
             fetchedAtMillis = System.currentTimeMillis(),
-            sourceLabel = feed.priceSource.ifBlank { "KRS Live Feed" },
+            sourceLabel = sanitizeSourceLabel(feed.priceSource),
             xauAsk = feed.spotGoldAsk.takeIf { it in 500.0..100000.0 } ?: 0.0,
             xagAsk = feed.spotSilverAsk.takeIf { it in 5.0..5000.0 } ?: 0.0,
             usdInrAsk = feed.spotInrAsk.takeIf { it in 40.0..500.0 } ?: 0.0,

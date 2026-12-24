@@ -26,6 +26,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 data class GraphWidgetDisplay(
     val priceText: String,
@@ -36,7 +37,9 @@ data class GraphWidgetDisplay(
     val footerText: String,
     val badgeText: String,
     val displayDirection: PriceTickDirection,
-    val changeMetrics: PriceChangeMetrics
+    val changeMetrics: PriceChangeMetrics,
+    val tickMoveText: String = "• ₹0",
+    val tickDelta: Double = 0.0
 )
 
 /**
@@ -57,6 +60,8 @@ class GoldGraphAppWidgetProvider : AppWidgetProvider() {
 
         @Volatile
         private var hasReceivedRealApiResponse: Boolean = false
+
+        private val lastWidgetSignatures = ConcurrentHashMap<Int, String>()
 
         @Volatile
         private var lastDirections: WidgetTickDirections = WidgetTickDirections()
@@ -80,23 +85,27 @@ class GoldGraphAppWidgetProvider : AppWidgetProvider() {
             points: List<PricePoint> = emptyList(),
             statusMode: MarketStatusMode = MarketStatusMode.LIVE_MARKET,
             scheduleNote: String = "Closes 12:00 AM",
-            lastValidSyncMs: Long = 0L
+            lastValidSyncMs: Long = 0L,
+            tickDeltas: WidgetTickDeltas = WidgetTickDeltas()
         ): GraphWidgetDisplay {
             val price = feed.goldBarRate10g
             val prevClose = (baselines?.gold999 ?: 0.0).takeIf { it > 0.0 } ?: price
             val open = (sessionOpens?.gold999 ?: 0.0).takeIf { it > 0.0 } ?: prevClose
-            val pointsMax = points.maxOfOrNull { it.price } ?: 0.0
-            val pointsMin = points.minOfOrNull { it.price } ?: 0.0
-            val high = maxOf(
-                price,
-                open,
-                dailyHighLow?.gold999High?.takeIf { it > 0.0 } ?: price,
-                pointsMax
-            )
+            val pointsMax = points.maxOfOrNull { it.price }?.takeIf { price <= 0.0 || it in (price * 0.92)..(price * 1.08) } ?: 0.0
+            val pointsMin = points.minOfOrNull { it.price }?.takeIf { price <= 0.0 || it in (price * 0.92)..(price * 1.08) } ?: 0.0
+            val safeOpenHl = open.takeIf { price <= 0.0 || it in (price * 0.92)..(price * 1.08) } ?: price
+            val safeDailyHigh = dailyHighLow?.gold999High?.takeIf { it > 0.0 && (price <= 0.0 || it in (price * 0.92)..(price * 1.08)) } ?: 0.0
+            val safeDailyLow = dailyHighLow?.gold999Low?.takeIf { it > 0.0 && (price <= 0.0 || it in (price * 0.92)..(price * 1.08)) } ?: 0.0
+            val safeApiHigh = feed.goldBarHigh10g.takeIf { it > 0.0 && (price <= 0.0 || it in (price * 0.92)..(price * 1.08)) } ?: 0.0
+            val safeApiLow = feed.goldBarLow10g.takeIf { it > 0.0 && (price <= 0.0 || it in (price * 0.92)..(price * 1.08)) } ?: 0.0
+            val safeBuyHl = feed.goldBarBuy10g.takeIf { it > 10000.0 && (price <= 0.0 || it in (price * 0.92)..(price * 1.08)) } ?: 0.0
+            val high = maxOf(price, safeOpenHl, safeDailyHigh, safeApiHigh, safeBuyHl, pointsMax)
             val lowCandidates = listOfNotNull(
                 price.takeIf { it > 0.0 },
-                open.takeIf { it > 0.0 },
-                dailyHighLow?.gold999Low?.takeIf { it > 0.0 },
+                safeOpenHl.takeIf { it > 0.0 },
+                safeDailyLow.takeIf { it > 0.0 },
+                safeApiLow.takeIf { it > 0.0 },
+                safeBuyHl.takeIf { it > 0.0 },
                 pointsMin.takeIf { it > 0.0 }
             )
             val low = lowCandidates.minOrNull() ?: price
@@ -132,7 +141,9 @@ class GoldGraphAppWidgetProvider : AppWidgetProvider() {
                 footerText = footerStr,
                 badgeText = "● ${statusMode.label}",
                 displayDirection = displayDir,
-                changeMetrics = metrics
+                changeMetrics = metrics,
+                tickMoveText = WidgetPriceTracker.formatTickDeltaLine(tickDeltas.gold999, twoDecimals = false, currencySymbol = "₹"),
+                tickDelta = tickDeltas.gold999
             )
         }
 
@@ -141,9 +152,9 @@ class GoldGraphAppWidgetProvider : AppWidgetProvider() {
             appWidgetManager: AppWidgetManager,
             appWidgetId: Int,
             feed: VijayBullionFeed,
-            directions: WidgetTickDirections = lastDirections
+            directions: WidgetTickDirections = lastDirections,
+            forceRender: Boolean = true
         ) {
-            val views = RemoteViews(context.packageName, R.layout.widget_gold_graph)
             val realResponseSeen = hasReceivedRealApiResponse || WidgetPriceTracker.hasReceivedRealResponse(context)
             val serverClosed = realResponseSeen && feed.isServerExplicitlyClosed
             val lastValidSyncMs = WidgetPriceTracker.getLastValidSyncMs(context)
@@ -159,6 +170,7 @@ class GoldGraphAppWidgetProvider : AppWidgetProvider() {
             val sessionOpens = WidgetPriceTracker.loadSessionOpenPrices(context)
             val dailyHighLow = WidgetPriceTracker.loadDailyCommodityHighLow(context)
             val history = WidgetPriceTracker.loadGraphHistory(context, "gold_999")
+            val tickDeltas = WidgetPriceTracker.getCachedTickDeltas(context)
 
             val display = formatGoldGraphDisplay(
                 feed = feed,
@@ -169,8 +181,21 @@ class GoldGraphAppWidgetProvider : AppWidgetProvider() {
                 points = history,
                 statusMode = mode,
                 scheduleNote = marketStatus.nextTransitionShort,
-                lastValidSyncMs = lastValidSyncMs
+                lastValidSyncMs = lastValidSyncMs,
+                tickDeltas = tickDeltas
             )
+
+            val prevClose = baselines.gold999.takeIf { it > 0.0 } ?: feed.goldBarRate10g
+            val openPrice = sessionOpens.gold999.takeIf { it > 0.0 } ?: prevClose
+            val firstPtPrice = history.firstOrNull()?.price ?: 0.0
+            val prevPtPrice = if (history.size >= 2) history[history.size - 2].price else 0.0
+            val lastPtPrice = history.lastOrNull()?.price ?: 0.0
+            val renderKey = "${sessionOpens.sessionDateKey}|${dailyHighLow?.sessionDateKey}|${feed.goldBarRate10g}|$prevClose|$openPrice|${display.displayDirection}|${history.size}|$firstPtPrice|$prevPtPrice|$lastPtPrice"
+            val widgetSig = "$renderKey|${display.tickMoveText}|${display.statusText}|${display.footerText}|${display.badgeText}|${display.highLowText}"
+            if (!forceRender && lastWidgetSignatures[appWidgetId] == widgetSig) {
+                return
+            }
+            val views = RemoteViews(context.packageName, R.layout.widget_gold_graph)
 
             val badgeBgRes = when (mode) {
                 MarketStatusMode.LIVE_MARKET -> R.drawable.bg_widget_market_open
@@ -199,15 +224,14 @@ class GoldGraphAppWidgetProvider : AppWidgetProvider() {
                 R.id.gold_graph_widget_price,
                 WidgetPriceTracker.colorForDirection(display.displayDirection)
             )
-            views.setViewVisibility(R.id.gold_graph_widget_move, View.GONE)
+            views.setViewVisibility(R.id.gold_graph_widget_move, View.VISIBLE)
+            views.setTextViewText(R.id.gold_graph_widget_move, display.tickMoveText)
+            views.setTextColor(R.id.gold_graph_widget_move, WidgetPriceTracker.colorForTickDelta(display.tickDelta))
             views.setViewVisibility(R.id.gold_graph_widget_chg, View.GONE)
             views.setTextViewText(R.id.gold_graph_widget_open, display.openText)
             views.setTextViewText(R.id.gold_graph_widget_hl, display.highLowText)
             views.setTextViewText(R.id.gold_graph_widget_footer, display.footerText)
 
-            val prevClose = baselines.gold999.takeIf { it > 0.0 } ?: feed.goldBarRate10g
-            val openPrice = sessionOpens.gold999.takeIf { it > 0.0 } ?: prevClose
-            val renderKey = "${feed.goldBarRate10g}|$prevClose|$openPrice|${display.displayDirection}|${history.size}|${history.lastOrNull()?.timestamp ?: 0L}|${history.lastOrNull()?.price ?: 0.0}"
             val cachedBmp = cachedGraphBitmap
             val bitmap = if (cachedBmp != null && !cachedBmp.isRecycled && cachedGraphKey == renderKey) {
                 cachedBmp
@@ -217,7 +241,8 @@ class GoldGraphAppWidgetProvider : AppWidgetProvider() {
                     currentPrice = feed.goldBarRate10g,
                     prevClose = prevClose,
                     openPrice = openPrice,
-                    direction = display.displayDirection
+                    direction = display.displayDirection,
+                    frameBorderColor = Color.argb(135, 255, 215, 0)
                 ).also {
                     cachedGraphKey = renderKey
                     cachedGraphBitmap = it
@@ -250,6 +275,7 @@ class GoldGraphAppWidgetProvider : AppWidgetProvider() {
             views.setOnClickPendingIntent(R.id.gold_graph_widget_btn_refresh, pendingRefresh)
 
             appWidgetManager.updateAppWidget(appWidgetId, views)
+            lastWidgetSignatures[appWidgetId] = widgetSig
         }
 
         fun updateAllWidgets(
@@ -289,7 +315,7 @@ class GoldGraphAppWidgetProvider : AppWidgetProvider() {
 
                 for (id in allWidgetIds) {
                     try {
-                        updateWidgetViews(context, appWidgetManager, id, feed, directions)
+                        updateWidgetViews(context, appWidgetManager, id, feed, directions, forceRender = false)
                     } catch (_: Throwable) {}
                 }
             } catch (_: Throwable) {}
@@ -329,6 +355,7 @@ class GoldGraphAppWidgetProvider : AppWidgetProvider() {
             WidgetPriceTracker.invalidateActiveWidgetsCache()
             cachedGraphBitmap = null
             cachedGraphKey = ""
+            lastWidgetSignatures.clear()
             WidgetLiveTickerService.stopSharedTickerIfNoWidgets(context)
         }
     }

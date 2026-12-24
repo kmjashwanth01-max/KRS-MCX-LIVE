@@ -51,11 +51,11 @@ fun JewelryCalculatorView(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // Purity Selector
-        LiquidGlassCard(
+        TerminalCard(
             shape = RoundedCornerShape(20.dp),
             isDarkMode = isDark,
             elevated = true,
-            borderWidth = 0.9.dp,
+            borderWidth = 1.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(14.dp)) {
@@ -73,7 +73,7 @@ fun JewelryCalculatorView(
                 ) {
                     GoldPurity.entries.forEach { p ->
                         val isSel = purity == p
-                        LiquidGlassPill(
+                        TerminalPill(
                             selected = isSel,
                             onClick = { onPurityChange(p) },
                             isDarkMode = isDark,
@@ -101,11 +101,11 @@ fun JewelryCalculatorView(
         }
 
         // Inputs
-        LiquidGlassCard(
+        TerminalCard(
             shape = RoundedCornerShape(20.dp),
             isDarkMode = isDark,
             elevated = true,
-            borderWidth = 0.9.dp,
+            borderWidth = 1.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
@@ -168,7 +168,7 @@ fun JewelryCalculatorView(
 
         // Bill Breakdown
         if (billBreakdown != null) {
-            LiquidGlassCard(
+            TerminalCard(
                 shape = RoundedCornerShape(20.dp),
                 isDarkMode = isDark,
                 accentTint = GoldPrimary,
@@ -214,6 +214,8 @@ fun JewelryCalculatorView(
                 }
             }
         }
+
+        RatesDisclaimerBanner(tag = "calculator_rates_disclaimer_card")
     }
 }
 

@@ -128,7 +128,7 @@ fun AppUpdateBanner(
     modifier: Modifier = Modifier
 ) {
     val isDark = LocalIsDarkTheme.current
-    LiquidGlassCard(
+    TerminalCard(
         shape = RoundedCornerShape(16.dp),
         isDarkMode = isDark,
         accentTint = MarketGreen,
@@ -263,7 +263,7 @@ fun AppUpdateDialog(
             dismissOnClickOutside = !config.isForceUpdate || isPreviewMode
         )
     ) {
-        LiquidGlassDialogShell(
+        TerminalDialogShell(
             isDarkMode = isDark,
             accentTint = GoldPrimary,
             shape = RoundedCornerShape(24.dp),
@@ -367,12 +367,12 @@ fun AppUpdateDialog(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .liquidGlassSurface(
+                        .terminalSurface(
                             shape = RoundedCornerShape(14.dp),
                             isDarkMode = isDark,
                             accentTint = GoldPrimary,
                             elevated = false,
-                            borderWidth = 0.85.dp
+                            borderWidth = 1.dp
                         )
                 ) {
                     Column(
@@ -629,7 +629,7 @@ fun AppUpdateDialog(
                     Text("Cancel", color = Color.LightGray)
                 }
             },
-            containerColor = if (isDark) Color(0xEB07090D) else Color(0xF5FFFFFF)
+            containerColor = if (isDark) TerminalCardElevated else TerminalLightCard
         )
     }
 }
@@ -669,7 +669,7 @@ fun AdminV4PublishPromptDialog(
             dismissOnClickOutside = !isPublishing
         )
     ) {
-        LiquidGlassDialogShell(
+        TerminalDialogShell(
             isDarkMode = isDark,
             accentTint = GoldPrimary,
             shape = RoundedCornerShape(24.dp),

@@ -52,12 +52,12 @@ fun OrderBookDepthView(
         buildMcxMarketDepthSnapshot(contract, isSilverFallback = isSilver)
     }
 
-    LiquidGlassCard(
+    TerminalCard(
         shape = RoundedCornerShape(20.dp),
         isDarkMode = isDark,
         accentTint = if (isMarketOpen) GoldPrimary else MarketRed,
         elevated = true,
-        borderWidth = 0.9.dp,
+        borderWidth = 1.dp,
         onClick = if (onOpenMarketDepthModal != null) {
             { onOpenMarketDepthModal(targetDepthId) }
         } else null,
@@ -91,7 +91,7 @@ fun OrderBookDepthView(
                 }
 
                 if (onOpenMarketDepthModal != null) {
-                    LiquidGlassPill(
+                    TerminalPill(
                         selected = true,
                         onClick = { onOpenMarketDepthModal(targetDepthId) },
                         isDarkMode = isDark,
@@ -129,7 +129,7 @@ fun OrderBookDepthView(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(if (isDark) Color(0x6612141A) else Color(0xCCE8EEF6), RoundedCornerShape(10.dp))
+                    .background(if (isDark) TerminalSecondaryBg else Color(0xFFE8EEF6), RoundedCornerShape(10.dp))
                     .padding(vertical = 7.dp, horizontal = 8.dp)
             ) {
                 Text("ORD", color = dimText, fontSize = 9.sp, modifier = Modifier.weight(0.8f), textAlign = TextAlign.Start)

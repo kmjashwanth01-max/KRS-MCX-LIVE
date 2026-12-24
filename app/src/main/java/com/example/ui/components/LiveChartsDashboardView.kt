@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ShowChart
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -41,9 +42,11 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.CommodityContract
@@ -103,7 +106,10 @@ fun LiveChartsDashboardView(
     var activeFilter by remember { mutableStateOf(ChartFilter.ALL) }
     val reopenNote = marketSessionDetail.ifBlank { "Reopens Today at 09:00 AM IST" }
     val chartsLiveActive = isMarketOpen
-    val pulseRadiusProvider: () -> Float = if (isActiveTab && chartsLiveActive) {
+    val listState = rememberLazyListState()
+    val isDark = LocalIsDarkTheme.current
+    val runPulse = isActiveTab && chartsLiveActive
+    val pulseRadiusProvider: () -> Float = if (runPulse) {
         val pulseTransition = rememberInfiniteTransition(label = "charts_shared_pulse")
         val animRadiusState = pulseTransition.animateFloat(
             initialValue = 4.5f,
@@ -114,7 +120,7 @@ fun LiveChartsDashboardView(
             ),
             label = "shared_pulse_r"
         )
-        val reader: () -> Float = { animRadiusState.value }
+        val reader: () -> Float = { if (listState.isScrollInProgress) 6.5f else animRadiusState.value }
         reader
     } else {
         val staticReader: () -> Float = { 6.5f }
@@ -145,9 +151,6 @@ fun LiveChartsDashboardView(
             }
         }
     }
-
-    val listState = rememberLazyListState()
-    val isDark = LocalIsDarkTheme.current
     LazyColumn(
         state = listState,
         modifier = modifier
@@ -158,12 +161,12 @@ fun LiveChartsDashboardView(
     ) {
         item(key = "charts_header", contentType = "charts_header") {
             // Live 1s Charts Header Card
-            LiquidGlassCard(
+            TerminalCard(
                 shape = RoundedCornerShape(22.dp),
                 isDarkMode = isDark,
                 accentTint = GoldPrimary,
                 elevated = true,
-                borderWidth = 0.9.dp,
+                borderWidth = 1.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
             Column(
@@ -254,7 +257,7 @@ fun LiveChartsDashboardView(
                         key = { it.name }
                     ) { filter ->
                         val selected = activeFilter == filter
-                        LiquidGlassPill(
+                        TerminalPill(
                             selected = selected,
                             onClick = { activeFilter = filter },
                             isDarkMode = isDark,
@@ -290,8 +293,87 @@ fun LiveChartsDashboardView(
                     fallbackClock = liveIstClock,
                     liveIstClockProvider = liveIstClockProvider
                 )
+
+                val chartsCtx = LocalContext.current
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("charts_separate_graph_widgets_row"),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            com.example.util.AndroidOemCompatibility.pinWidgetSafely(
+                                context = chartsCtx,
+                                providerClass = com.example.widget.GoldGraphAppWidgetProvider::class.java,
+                                widgetTitle = "KRS Gold 999 1s Live Graph"
+                            )
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        border = androidx.compose.foundation.BorderStroke(0.9.dp, GoldPrimary.copy(alpha = 0.8f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = if (isDark) GoldLight else GoldLightMode
+                        ),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("charts_pin_gold_graph_widget")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "Add Gold Graph Widget",
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Gold Graph Widget",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            com.example.util.AndroidOemCompatibility.pinWidgetSafely(
+                                context = chartsCtx,
+                                providerClass = com.example.widget.SilverGraphAppWidgetProvider::class.java,
+                                widgetTitle = "KRS Silver 1kg 1s Live Graph"
+                            )
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        border = androidx.compose.foundation.BorderStroke(0.9.dp, SilverPrimary.copy(alpha = 0.8f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = if (isDark) SilverLight else SilverLightMode
+                        ),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("charts_pin_silver_graph_widget")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "Add Silver Graph Widget",
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Silver Graph Widget",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
         }
+        }
+
+        item(key = "charts_disclaimer", contentType = "charts_disclaimer") {
+            RatesDisclaimerBanner(tag = "charts_rates_disclaimer_card")
         }
 
         // Individual Live 1s Graph Card for Each Contract (virtualized via LazyColumn items)
@@ -407,12 +489,12 @@ private fun LiveOneSecondGraphCard(
     }
 
     val isDark = LocalIsDarkTheme.current
-    LiquidGlassCard(
+    TerminalCard(
         shape = RoundedCornerShape(20.dp),
         isDarkMode = isDark,
         accentTint = lineColor,
         elevated = true,
-        borderWidth = 0.9.dp,
+        borderWidth = 1.dp,
         modifier = modifier.fillMaxWidth()
     ) {
         Column(
@@ -512,7 +594,7 @@ private fun LiveOneSecondGraphCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
-                        .background(if (isDark) Color(0x6612141A) else Color(0xCCE8EEF6))
+                        .background(if (isDark) TerminalSecondaryBg else TerminalLightBg)
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -533,14 +615,14 @@ private fun LiveOneSecondGraphCard(
             }
 
             // Live 1-Second Canvas Plot + Right Y-Axis Price Scale
-            val plotBorderBrush = remember(isDark) { liquidGlassBorderBrush(isDarkMode = isDark) }
+            val plotBorderColor = terminalSurfaceBorderColor(isDarkMode = isDark)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(146.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(if (isDark) Color(0xB8040507) else Color(0xE6F7FAFF))
-                    .border(0.75.dp, plotBorderBrush, RoundedCornerShape(14.dp))
+                    .background(if (isDark) TerminalDarkBg else TerminalLightBg)
+                    .border(1.dp, plotBorderColor, RoundedCornerShape(14.dp))
                     .padding(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -770,7 +852,7 @@ private fun LiveOneSecondGraphCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
-                    .background(if (isDark) Color(0x5C12141A) else Color(0xB8E8EEF6))
+                    .background(if (isDark) TerminalSecondaryBg else TerminalLightBg)
                     .padding(horizontal = 10.dp, vertical = 5.dp),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {

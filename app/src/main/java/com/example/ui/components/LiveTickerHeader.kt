@@ -55,11 +55,11 @@ fun LiveTickerHeader(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .liquidGlassSurface(
-                shape = RoundedCornerShape(18.dp),
+            .terminalSurface(
+                shape = RoundedCornerShape(16.dp),
                 isDarkMode = isDark,
                 elevated = true,
-                borderWidth = 0.85.dp
+                borderWidth = 1.dp
             )
     ) {
         // Active Banner (for price alerts or notifications)
@@ -119,12 +119,12 @@ fun LiveTickerHeader(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
-                    .liquidGlassSurface(
-                        shape = RoundedCornerShape(20.dp),
+                    .terminalSurface(
+                        shape = RoundedCornerShape(18.dp),
                         isDarkMode = isDark,
                         accentTint = if (isLiveActive) MarketGreen else null,
                         elevated = false,
-                        borderWidth = 0.8.dp
+                        borderWidth = 0.85.dp
                     )
                     .clickable { onToggleLive() }
                     .padding(horizontal = 10.dp, vertical = 5.dp)
@@ -207,7 +207,7 @@ fun LiveTickerHeader(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(32.dp)
-                            .liquidGlassSurface(shape = CircleShape, isDarkMode = isDark, elevated = false, borderWidth = 0.75.dp)
+                            .terminalSurface(shape = CircleShape, isDarkMode = isDark, elevated = false, borderWidth = 0.85.dp)
                     ) {
                         Icon(
                             imageVector = if (isLiveActive) Icons.Default.Pause else Icons.Default.PlayArrow,
@@ -225,12 +225,12 @@ fun LiveTickerHeader(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 6.dp)
-                .liquidGlassSurface(
-                    shape = RoundedCornerShape(14.dp),
+                .terminalSurface(
+                    shape = RoundedCornerShape(12.dp),
                     isDarkMode = isDark,
                     accentTint = GoldPrimary,
                     elevated = false,
-                    borderWidth = 0.8.dp
+                    borderWidth = 0.9.dp
                 )
                 .padding(horizontal = 12.dp, vertical = 7.dp),
             horizontalArrangement = Arrangement.SpaceBetween,

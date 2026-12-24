@@ -1,13 +1,10 @@
 package com.example.ui.components
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -15,13 +12,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.CommodityContract
 import com.example.model.PriceTickDirection
 import com.example.ui.theme.*
 import com.example.widget.WidgetPriceTracker
-import androidx.compose.ui.text.style.TextOverflow
+import java.util.Locale
 
 enum class BullionBoardCategory(val title: String) {
     ALL("All Products"),
@@ -30,33 +28,36 @@ enum class BullionBoardCategory(val title: String) {
     JEWELRY("RTGS Purity")
 }
 
-@Composable
-fun VijayBullionRateBoard(
+fun filterRateBoardContracts(
     contracts: List<CommodityContract>,
-    selectedContractId: String,
-    onSelectContract: (String) -> Unit,
+    selectedCategory: BullionBoardCategory
+): List<CommodityContract> {
+    val base = when (selectedCategory) {
+        BullionBoardCategory.ALL -> contracts.filter { !it.id.startsWith("spot_", ignoreCase = true) }
+        BullionBoardCategory.GOLD -> contracts.filter { it.id.contains("gold", ignoreCase = true) && !it.id.startsWith("spot_", ignoreCase = true) }
+        BullionBoardCategory.SILVER -> contracts.filter { it.id.contains("silver", ignoreCase = true) && !it.id.startsWith("spot_", ignoreCase = true) }
+        BullionBoardCategory.JEWELRY -> contracts.filter {
+            it.id.contains("999", ignoreCase = true) ||
+                it.id.contains("1kg", ignoreCase = true) ||
+                it.id.contains("22k", ignoreCase = true) ||
+                it.id.contains("18k", ignoreCase = true)
+        }
+    }
+    return base.take(6)
+}
+
+@Composable
+fun VijayBullionRateBoardHeader(
+    selectedCategory: BullionBoardCategory,
+    onSelectCategory: (BullionBoardCategory) -> Unit,
     isMarketOpen: Boolean = true,
-    isPhysicalBullionOpen: Boolean = true,
-    marketSessionDetail: String = "",
     modifier: Modifier = Modifier
 ) {
     val isDark = LocalIsDarkTheme.current
-    var selectedCategory by remember { mutableStateOf(BullionBoardCategory.ALL) }
-
-    val filteredList = remember(contracts, selectedCategory) {
-        when (selectedCategory) {
-            BullionBoardCategory.ALL -> contracts.filter { !it.id.startsWith("spot_", ignoreCase = true) }
-            BullionBoardCategory.GOLD -> contracts.filter { it.id.contains("gold", ignoreCase = true) && !it.id.startsWith("spot_", ignoreCase = true) }
-            BullionBoardCategory.SILVER -> contracts.filter { it.id.contains("silver", ignoreCase = true) && !it.id.startsWith("spot_", ignoreCase = true) }
-            BullionBoardCategory.JEWELRY -> contracts.filter { it.id.contains("999", ignoreCase = true) || it.id.contains("1kg", ignoreCase = true) || it.id.contains("22k", ignoreCase = true) || it.id.contains("18k", ignoreCase = true) }
-        }
-    }
-
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Section Header
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -80,16 +81,15 @@ fun VijayBullionRateBoard(
             )
         }
 
-        // Category Filter Chips
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             BullionBoardCategory.entries.forEach { cat ->
                 val isSelected = selectedCategory == cat
-                LiquidGlassPill(
+                TerminalPill(
                     selected = isSelected,
-                    onClick = { selectedCategory = cat },
+                    onClick = { onSelectCategory(cat) },
                     isDarkMode = isDark,
                     accentColor = if (isDark) GoldPrimary else Color(0xFFB45309),
                     shape = RoundedCornerShape(18.dp),
@@ -98,7 +98,7 @@ fun VijayBullionRateBoard(
                     Text(
                         text = cat.title,
                         color = if (isSelected) {
-                            if (isDark) GoldLight else Color.White
+                            if (isDark) GoldLight else Color(0xFF78350F)
                         } else {
                             if (isDark) TextMutedSecondary else Color(0xFF475569)
                         },
@@ -109,11 +109,37 @@ fun VijayBullionRateBoard(
                 }
             }
         }
+    }
+}
 
-        // Rate Cards (Always show latest updated prices)
+@Composable
+fun VijayBullionRateBoard(
+    contracts: List<CommodityContract>,
+    selectedContractId: String,
+    onSelectContract: (String) -> Unit,
+    isMarketOpen: Boolean = true,
+    isPhysicalBullionOpen: Boolean = true,
+    marketSessionDetail: String = "",
+    modifier: Modifier = Modifier
+) {
+    var selectedCategory by remember { mutableStateOf(BullionBoardCategory.ALL) }
+    val filteredList = remember(contracts, selectedCategory) {
+        filterRateBoardContracts(contracts, selectedCategory)
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        VijayBullionRateBoardHeader(
+            selectedCategory = selectedCategory,
+            onSelectCategory = { selectedCategory = it },
+            isMarketOpen = isMarketOpen
+        )
+
         if (filteredList.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                filteredList.take(6).forEach { contract ->
+                filteredList.forEach { contract ->
                     BullionDualRateCard(
                         contract = contract,
                         isSelected = contract.id == selectedContractId,
@@ -126,10 +152,11 @@ fun VijayBullionRateBoard(
 }
 
 @Composable
-private fun BullionDualRateCard(
+fun BullionDualRateCard(
     contract: CommodityContract,
     isSelected: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val isDark = LocalIsDarkTheme.current
     val isSilver = contract.id.contains("silver", ignoreCase = true)
@@ -146,44 +173,46 @@ private fun BullionDualRateCard(
         previousClosePrice = contract.previousClose,
         openPrice = contract.open
     )
-    val buyColor = if (buyDir == PriceTickDirection.DOWN) {
-        if (isDark) MarketRed else MarketRedDark
-    } else {
-        if (isDark) MarketGreen else MarketGreenDark
-    }
-    val sellColor = if (sellDir == PriceTickDirection.DOWN) {
-        if (isDark) MarketRed else MarketRedDark
-    } else {
-        if (isDark) MarketGreen else MarketGreenDark
-    }
-    val buyFlash by animateColorAsState(
-        targetValue = if (buyDir == PriceTickDirection.DOWN) {
-            if (isDark) MarketRed.copy(alpha = 0.22f) else Color(0xFFFEE2E2)
-        } else {
-            if (isDark) MarketGreen.copy(alpha = 0.22f) else Color(0xFFDCFCE7)
-        },
-        animationSpec = tween(350),
-        label = "buyBoxFlash"
-    )
+    val isBuyDown = buyDir == PriceTickDirection.DOWN
+    val isSellDown = sellDir == PriceTickDirection.DOWN
 
-    val sellFlash by animateColorAsState(
-        targetValue = if (sellDir == PriceTickDirection.DOWN) {
-            if (isDark) MarketRed.copy(alpha = 0.22f) else Color(0xFFFEE2E2)
-        } else {
-            if (isDark) MarketGreen.copy(alpha = 0.22f) else Color(0xFFDCFCE7)
-        },
-        animationSpec = tween(350),
-        label = "sellBoxFlash"
-    )
+    val buyColors = rememberSmoothRateBoxColors(isDark = isDark, isDown = isBuyDown)
+    val sellColors = rememberSmoothRateBoxColors(isDark = isDark, isDown = isSellDown)
+    val buyColor = buyColors.textColor
+    val sellColor = sellColors.textColor
 
-    LiquidGlassCard(
+    val openVal = if (contract.open > 0.0) contract.open else (if (contract.previousClose > 0.0) contract.previousClose else contract.ltp)
+    val prevCloseVal = if (contract.previousClose > 0.0) contract.previousClose else openVal
+    val curPrice = if (contract.ltp > 0.0) contract.ltp else contract.bidPrice
+
+    val formattedStrings = remember(
+        contract.bidPrice,
+        contract.askPrice,
+        openVal,
+        prevCloseVal,
+        curPrice
+    ) {
+        val metrics = WidgetPriceTracker.computePriceChange(curPrice, prevCloseVal)
+        RateCardFormattedStrings(
+            movementLine = WidgetPriceTracker.formatMovementLine(metrics, twoDecimals = false, currencySymbol = "₹"),
+            isPositive = metrics.isPositive,
+            isNegative = metrics.isNegative,
+            openCloseLine = "Open: ₹${String.format(Locale.US, "%,.0f", openVal)} • Close: ₹${String.format(Locale.US, "%,.0f", prevCloseVal)}",
+            buyFormatted = "₹${String.format(Locale.US, "%,.0f", contract.bidPrice)}",
+            sellFormatted = "₹${String.format(Locale.US, "%,.0f", contract.askPrice)}"
+        )
+    }
+
+    val boxShape = remember { RoundedCornerShape(12.dp) }
+
+    TerminalCard(
         shape = RoundedCornerShape(20.dp),
         isDarkMode = isDark,
         accentTint = if (isSelected) accent else null,
         elevated = isSelected,
-        borderWidth = if (isSelected) 1.05.dp else 0.85.dp,
+        borderWidth = if (isSelected) 1.1.dp else 1.dp,
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth()
+        modifier = modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier
@@ -210,17 +239,14 @@ private fun BullionDualRateCard(
                     color = subColor,
                     fontSize = 10.sp
                 )
-                val openVal = if (contract.open > 0.0) contract.open else (if (contract.previousClose > 0.0) contract.previousClose else contract.ltp)
-                val prevCloseVal = if (contract.previousClose > 0.0) contract.previousClose else openVal
-                val curPrice = if (contract.ltp > 0.0) contract.ltp else contract.bidPrice
-                val metrics = WidgetPriceTracker.computePriceChange(curPrice, prevCloseVal)
-                val moveColor = when {
-                    metrics.isPositive -> if (isDark) MarketGreen else MarketGreenDark
-                    metrics.isNegative -> if (isDark) MarketRed else MarketRedDark
+                val targetMoveColor = when {
+                    formattedStrings.isPositive -> if (isDark) MarketGreen else MarketGreenDark
+                    formattedStrings.isNegative -> if (isDark) MarketRed else MarketRedDark
                     else -> subColor
                 }
+                val moveColor = rememberSmoothMarketColor(targetMoveColor).value
                 Text(
-                    text = WidgetPriceTracker.formatMovementLine(metrics, twoDecimals = false, currencySymbol = "₹"),
+                    text = formattedStrings.movementLine,
                     color = moveColor,
                     style = TabularNumeralStyle,
                     fontSize = 9.5.sp,
@@ -229,7 +255,7 @@ private fun BullionDualRateCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "Open: ₹${String.format(java.util.Locale.US, "%,.0f", openVal)} • Close: ₹${String.format(java.util.Locale.US, "%,.0f", prevCloseVal)}",
+                    text = formattedStrings.openCloseLine,
                     color = subColor,
                     style = TabularNumeralStyle,
                     fontSize = 9.sp,
@@ -239,23 +265,10 @@ private fun BullionDualRateCard(
                 )
             }
 
-            val buyBorderBrush = remember(isDark, buyColor) {
-                liquidGlassBorderBrush(isDarkMode = isDark, accentTint = buyColor)
-            }
-            val sellBorderBrush = remember(isDark, sellColor) {
-                liquidGlassBorderBrush(isDarkMode = isDark, accentTint = sellColor)
-            }
-
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(buyFlash)
-                        .border(
-                            0.85.dp,
-                            buyBorderBrush,
-                            RoundedCornerShape(12.dp)
-                        )
+                        .smoothRateBoxSurface(colors = buyColors, cornerRadius = 12.dp, borderWidth = 0.85.dp)
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -267,7 +280,7 @@ private fun BullionDualRateCard(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "₹${String.format("%,.0f", contract.bidPrice)}",
+                            text = formattedStrings.buyFormatted,
                             fontSize = 13.sp,
                             style = TabularNumeralStyle,
                             color = buyColor,
@@ -278,13 +291,7 @@ private fun BullionDualRateCard(
 
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(sellFlash)
-                        .border(
-                            0.85.dp,
-                            sellBorderBrush,
-                            RoundedCornerShape(12.dp)
-                        )
+                        .smoothRateBoxSurface(colors = sellColors, cornerRadius = 12.dp, borderWidth = 0.85.dp)
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -296,7 +303,7 @@ private fun BullionDualRateCard(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "₹${String.format("%,.0f", contract.askPrice)}",
+                            text = formattedStrings.sellFormatted,
                             fontSize = 13.sp,
                             style = TabularNumeralStyle,
                             color = sellColor,
@@ -308,3 +315,12 @@ private fun BullionDualRateCard(
         }
     }
 }
+
+private data class RateCardFormattedStrings(
+    val movementLine: String,
+    val isPositive: Boolean,
+    val isNegative: Boolean,
+    val openCloseLine: String,
+    val buyFormatted: String,
+    val sellFormatted: String
+)

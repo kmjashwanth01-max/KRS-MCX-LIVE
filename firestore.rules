@@ -9,7 +9,7 @@ service cloud.firestore {
 
     // Core Primitives
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-\\.]+$');
+      return id is string && id.size() >= 1 && id.size() <= 128 && id != '.' && id != '..' && id.matches('^[a-zA-Z0-9_\\-\\.]+$');
     }
 
     function incoming() {
@@ -32,17 +32,30 @@ service cloud.firestore {
          email.lower() == 'ks95025@gmail.com');
     }
 
+    function isProtectedAdminHandle(id) {
+      return id is string && (id.lower() in ['kmjashwanth01', 'krsmcxofficial', 'ks95025']);
+    }
+
+    function hasVerifiedAdminToken() {
+      return request.auth != null &&
+             request.auth.token != null &&
+             'email' in request.auth.token &&
+             'email_verified' in request.auth.token &&
+             request.auth.token.email_verified == true &&
+             isAdminEmail(request.auth.token.email);
+    }
+
+    function hasAdminRegistryDoc() {
+      return request.auth != null &&
+             request.auth.uid != null &&
+             exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+             get(/databases/$(database)/documents/admins/$(request.auth.uid)).data != null &&
+             'email' in get(/databases/$(database)/documents/admins/$(request.auth.uid)).data &&
+             isAdminEmail(get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.email);
+    }
+
     function isAdmin() {
-      return request.auth != null && (
-        ('email' in request.auth.token &&
-          'email_verified' in request.auth.token &&
-          request.auth.token.email_verified == true &&
-          isAdminEmail(request.auth.token.email)) ||
-        (request.auth.uid != null &&
-          exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
-          'email' in get(/databases/$(database)/documents/admins/$(request.auth.uid)).data &&
-          isAdminEmail(get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.email))
-      );
+      return hasVerifiedAdminToken() || hasAdminRegistryDoc();
     }
 
     function isValidAdminBootstrap(data) {
@@ -212,6 +225,46 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidSessionDateKey(id) {
+      return id is string && id.matches('^20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$');
+    }
+
+    function isValidDailySession(data, sessionDateKey) {
+      return data.sessionDateKey is string &&
+             data.sessionDateKey == sessionDateKey &&
+             (data.openRecordedAtMs is int || data.openRecordedAtMs is float) &&
+             data.openRecordedAtMs >= 0 && data.openRecordedAtMs <= 9999999999999 &&
+             isBoundedRate(data.gold999Open, 5000000) &&
+             isBoundedRate(data.silver1kgOpen, 10000000) &&
+             isBoundedRate(data.mcxGoldOpen, 5000000) &&
+             isBoundedRate(data.mcxSilverOpen, 10000000) &&
+             isBoundedRate(data.spotGoldOpen, 200000) &&
+             isBoundedRate(data.spotSilverOpen, 25000) &&
+             isBoundedRate(data.spotInrOpen, 1000) &&
+             isBoundedRate(data.gold999PrevClose, 5000000) &&
+             isBoundedRate(data.silver1kgPrevClose, 10000000) &&
+             isBoundedRate(data.mcxGoldPrevClose, 5000000) &&
+             isBoundedRate(data.mcxSilverPrevClose, 10000000) &&
+             isBoundedRate(data.spotGoldPrevClose, 200000) &&
+             isBoundedRate(data.spotSilverPrevClose, 25000) &&
+             isBoundedRate(data.spotInrPrevClose, 1000) &&
+             isBoundedRate(data.gold999High, 5000000) &&
+             isBoundedRate(data.gold999Low, 5000000) &&
+             isBoundedRate(data.silver1kgHigh, 10000000) &&
+             isBoundedRate(data.silver1kgLow, 10000000) &&
+             isBoundedRate(data.mcxGoldHigh, 5000000) &&
+             isBoundedRate(data.mcxGoldLow, 5000000) &&
+             isBoundedRate(data.mcxSilverHigh, 10000000) &&
+             isBoundedRate(data.mcxSilverLow, 10000000) &&
+             isBoundedRate(data.spotGoldHigh, 200000) &&
+             isBoundedRate(data.spotGoldLow, 200000) &&
+             isBoundedRate(data.spotSilverHigh, 25000) &&
+             isBoundedRate(data.spotSilverLow, 25000) &&
+             isBoundedRate(data.spotInrHigh, 1000) &&
+             isBoundedRate(data.spotInrLow, 1000) &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     // 0. Trusted Admins Registry Collection (strictly kmjashwanth01@gmail.com, krsmcxofficial@gmail.com, or ks95025@gmail.com)
     match /admins/{adminId} {
       allow get: if isSignedIn() && isValidId(adminId) && (request.auth.uid == adminId || isAdmin());
@@ -235,7 +288,7 @@ service cloud.firestore {
       allow list: if isAdmin();
 
       allow create, update: if isValidId(accountId) &&
-                               (!isDeletedUser(accountId) || isAdmin()) &&
+                               (isProtectedAdminHandle(accountId) || !isDeletedUser(accountId) || isAdmin()) &&
                                incoming().keys().hasAll(['userId', 'fileName', 'userTextFile', 'username', 'name', 'email', 'phone', 'city', 'role', 'pin4Digit', 'isDarkMode', 'isAppLockEnabled', 'isBiometricEnabled', 'createdAt', 'updatedAt']) &&
                                incoming().keys().hasOnly(['userId', 'fileName', 'userTextFile', 'username', 'name', 'email', 'phone', 'city', 'role', 'pin4Digit', 'isDarkMode', 'isAppLockEnabled', 'isBiometricEnabled', 'createdAt', 'updatedAt']) &&
                                isValidUserAccount(incoming());
@@ -252,7 +305,7 @@ service cloud.firestore {
       allow list: if isAdmin();
 
       allow create, update: if isValidId(accountId) &&
-                               (!isDeletedUser(accountId) || isAdmin()) &&
+                               (isProtectedAdminHandle(accountId) || !isDeletedUser(accountId) || isAdmin()) &&
                                incoming().keys().hasAll(['fileName', 'userInfoText', 'fileContentText', 'username', 'name', 'pin4Digit', 'city', 'role', 'email', 'phone', 'themeMode', 'createdAt', 'updatedAt']) &&
                                incoming().keys().hasOnly(['fileName', 'userInfoText', 'fileContentText', 'username', 'name', 'pin4Digit', 'city', 'role', 'email', 'phone', 'themeMode', 'createdAt', 'updatedAt']) &&
                                isValidUserFile(incoming());
@@ -271,9 +324,13 @@ service cloud.firestore {
                        incoming().keys().hasAll(['userId', 'username', 'name', 'eventType', 'savedTheme', 'totalAccountsCount', 'createdAt']) &&
                        incoming().keys().hasOnly(['userId', 'username', 'name', 'eventType', 'savedTheme', 'totalAccountsCount', 'createdAt']) &&
                        isValidLoginEvent(incoming()) &&
-                       (isAdmin() ||
-                         ((!incoming().userId.matches('^[a-zA-Z0-9_\\-\\.]+$') || !isDeletedUser(incoming().userId.lower())) &&
-                          (!incoming().username.matches('^[a-zA-Z0-9_\\-\\.]+$') || !isDeletedUser(incoming().username.lower()))));
+                       (
+                         (
+                           (!isValidId(incoming().userId) || isProtectedAdminHandle(incoming().userId) || !isDeletedUser(incoming().userId.lower())) &&
+                           (!isValidId(incoming().username) || isProtectedAdminHandle(incoming().username) || !isDeletedUser(incoming().username.lower()))
+                         ) ||
+                         isAdmin()
+                       );
 
       allow update: if false;
       allow delete: if isAdmin() && isValidId(eventId);
@@ -360,7 +417,7 @@ service cloud.firestore {
       allow list: if isAdmin();
 
       allow create, update: if isValidId(installId) &&
-                               (!isDeletedUser(installId) || isAdmin()) &&
+                               (isProtectedAdminHandle(installId) || !isDeletedUser(installId) || isAdmin()) &&
                                incoming().keys().hasAll(['username', 'versionCode', 'versionName', 'deviceModel', 'updatedAt']) &&
                                incoming().keys().hasOnly(['username', 'versionCode', 'versionName', 'deviceModel', 'name', 'email', 'isAdmin', 'role', 'updatedAt']) &&
                                isValidAppInstallation(incoming());
@@ -469,6 +526,43 @@ service cloud.firestore {
                                isValidDeletedUser(incoming());
 
       allow delete: if isAdmin() && isValidId(accountId);
+    }
+
+    // 11. Shared Daily Trading Sessions (/daily_sessions/{sessionDateKey}):
+    // - Allows all client devices (including Username+PIN users) to get today's shared
+    //   session Open, Previous Close, and intraday High/Low so late-opening phones stay synced.
+    // - Writes require Firebase Auth and strict bounded validation matching the Android client.
+    match /daily_sessions/{sessionDateKey} {
+      allow get: if isValidSessionDateKey(sessionDateKey);
+      allow list: if false;
+
+      allow create, update: if isSignedIn() &&
+                               isValidSessionDateKey(sessionDateKey) &&
+                               incoming().keys().hasAll([
+                                 'sessionDateKey', 'openRecordedAtMs',
+                                 'gold999Open', 'silver1kgOpen', 'mcxGoldOpen', 'mcxSilverOpen',
+                                 'spotGoldOpen', 'spotSilverOpen', 'spotInrOpen',
+                                 'gold999PrevClose', 'silver1kgPrevClose', 'mcxGoldPrevClose', 'mcxSilverPrevClose',
+                                 'spotGoldPrevClose', 'spotSilverPrevClose', 'spotInrPrevClose',
+                                 'gold999High', 'gold999Low', 'silver1kgHigh', 'silver1kgLow',
+                                 'mcxGoldHigh', 'mcxGoldLow', 'mcxSilverHigh', 'mcxSilverLow',
+                                 'spotGoldHigh', 'spotGoldLow', 'spotSilverHigh', 'spotSilverLow',
+                                 'spotInrHigh', 'spotInrLow', 'updatedAt'
+                               ]) &&
+                               incoming().keys().hasOnly([
+                                 'sessionDateKey', 'openRecordedAtMs',
+                                 'gold999Open', 'silver1kgOpen', 'mcxGoldOpen', 'mcxSilverOpen',
+                                 'spotGoldOpen', 'spotSilverOpen', 'spotInrOpen',
+                                 'gold999PrevClose', 'silver1kgPrevClose', 'mcxGoldPrevClose', 'mcxSilverPrevClose',
+                                 'spotGoldPrevClose', 'spotSilverPrevClose', 'spotInrPrevClose',
+                                 'gold999High', 'gold999Low', 'silver1kgHigh', 'silver1kgLow',
+                                 'mcxGoldHigh', 'mcxGoldLow', 'mcxSilverHigh', 'mcxSilverLow',
+                                 'spotGoldHigh', 'spotGoldLow', 'spotSilverHigh', 'spotSilverLow',
+                                 'spotInrHigh', 'spotInrLow', 'updatedAt'
+                               ]) &&
+                               isValidDailySession(incoming(), sessionDateKey);
+
+      allow delete: if isAdmin() && isValidSessionDateKey(sessionDateKey);
     }
   }
 }

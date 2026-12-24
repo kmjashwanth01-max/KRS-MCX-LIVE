@@ -102,7 +102,7 @@ fun AnnouncementsTabView(
     ) {
         // 1. Header Card with Live Cloud Sync, Refresh Button & Admin New Announcement Button
         item(key = "announcements_header") {
-            LiquidGlassCard(
+            TerminalCard(
                 shape = RoundedCornerShape(18.dp),
                 isDarkMode = isDarkMode,
                 accentTint = GoldPrimary,
@@ -221,7 +221,7 @@ fun AnnouncementsTabView(
         // 2. Announcements List (Latest Highlighted First)
         if (announcements.isEmpty()) {
             item(key = "announcements_empty") {
-                LiquidGlassCard(
+                TerminalCard(
                     shape = RoundedCornerShape(16.dp),
                     isDarkMode = isDarkMode,
                     modifier = Modifier
@@ -271,7 +271,7 @@ fun AnnouncementsTabView(
             ) { index, item ->
                 val isLatest = index == 0
                 val (prioFg, prioBg) = priorityColors(item.priority)
-                LiquidGlassCard(
+                TerminalCard(
                     shape = RoundedCornerShape(16.dp),
                     isDarkMode = isDarkMode,
                     accentTint = if (isLatest) GoldPrimary else null,
@@ -435,7 +435,7 @@ fun AnnouncementsTabView(
             },
             properties = DialogProperties(dismissOnBackPress = !isMutating, dismissOnClickOutside = !isMutating)
         ) {
-            LiquidGlassDialogShell(
+            TerminalDialogShell(
                 isDarkMode = isDarkMode,
                 accentTint = GoldPrimary,
                 shape = RoundedCornerShape(24.dp),
@@ -678,7 +678,7 @@ fun AnnouncementsTabView(
                     Text("Cancel", color = secondaryText)
                 }
             },
-            containerColor = if (isDarkMode) Color(0xEB07090D) else Color(0xF5FFFFFF)
+            containerColor = if (isDarkMode) TerminalCardElevated else TerminalLightCard
         )
     }
 }
@@ -704,7 +704,7 @@ fun LatestAnnouncementsLaunchDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = true)
     ) {
-        LiquidGlassDialogShell(
+        TerminalDialogShell(
             isDarkMode = isDark,
             accentTint = GoldPrimary,
             shape = RoundedCornerShape(24.dp),
@@ -770,12 +770,12 @@ fun LatestAnnouncementsLaunchDialog(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .liquidGlassSurface(
+                        .terminalSurface(
                             shape = RoundedCornerShape(14.dp),
                             isDarkMode = isDark,
                             accentTint = GoldPrimary,
                             elevated = false,
-                            borderWidth = 0.85.dp
+                            borderWidth = 1.dp
                         )
                 ) {
                     Column(

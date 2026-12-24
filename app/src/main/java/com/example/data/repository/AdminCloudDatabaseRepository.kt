@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
@@ -308,8 +309,8 @@ class AdminCloudDatabaseRepository(
         const val CURRENT_RELEASE_VERSION_CODE = 6L
         const val CURRENT_RELEASE_VERSION_NAME = "6.0"
         const val V6_RELEASE_NOTES =
-            "• 1-Second Live Feeds & Spot Cent Sync: Continuous 1-second live price updates during active market sessions across all bullion tables and Spot Cent ($), powered by KRS Live Feed and Ravindran.\n" +
-            "• Apple Liquid Glass UI & Smooth Transitions: Frosted translucent glass surfaces, pinned top header & market status banner, floating glass navigation dock, and spring-physics animations across every screen.\n" +
+            "• 1-Second Live Feeds & Spot Cent Sync: Continuous 1-second live price updates across all bullion tables and Spot Cent ($), powered by KRS Live Feed.\n" +
+            "• Clean KRS Terminal UI & Smooth Transitions: Crisp opaque Material 3 surfaces, pinned top header & market status banner, solid bottom navigation bar, and smooth 60–120fps scrolling across every screen.\n" +
             "• Smart One-Time Announcements: Historical notices stay silent on launch; only newly released Admin announcements pop up once."
         const val V4_RELEASE_NOTES = V6_RELEASE_NOTES
 
@@ -654,11 +655,13 @@ class AdminCloudDatabaseRepository(
      */
     suspend fun isUserDeletedInCloud(username: String, email: String = ""): Boolean {
         if (isRunningUnderRobolectric()) return false
-        if (isAuthorizedAdminUsernameOrEmail(username, email)) return false
+        val normalizedHandle = normalizeAccountId(username)
+        val isProtectedHandle = normalizedHandle in setOf("kmjashwanth01", "krsmcxofficial", "ks95025")
+        if (hasVerifiedCloudAdminAuth() || isProtectedHandle) return false
         val validDocIdRegex = Regex("^[a-zA-Z0-9_\\-\\.]+$")
         val candidates = buildList {
             val cleanUser = username.trim().removePrefix("@")
-            if (cleanUser.isNotBlank() && !cleanUser.equals("guest", ignoreCase = true)) {
+            if (cleanUser.isNotBlank() && cleanUser != "." && cleanUser != ".." && !cleanUser.equals("guest", ignoreCase = true)) {
                 add(normalizeAccountId(cleanUser))
                 val lowerRaw = cleanUser.lowercase()
                 if (lowerRaw.matches(validDocIdRegex) && lowerRaw !in this) {
@@ -1000,18 +1003,20 @@ class AdminCloudDatabaseRepository(
         body: String,
         email: String = ""
     ): Result<String> = runCatching {
-        if (isUserDeletedInCloud(username, email)) {
-            throw IllegalStateException("Account '@${username.trim().removePrefix("@")}' was deleted by the administrator.")
-        }
         val safeUserId = (auth.currentUser?.uid ?: resolveAccountId(username))
             .trim()
             .ifBlank { "trader" }
             .take(128)
+        val cleanUser = username.trim().removePrefix("@").let {
+            if (it.isBlank() || it == "." || it == "..") "trader" else it
+        }.take(60)
+        if (isUserDeletedInCloud(cleanUser, email) || isUserDeletedInCloud(safeUserId, "")) {
+            throw IllegalStateException("Account '@$cleanUser' was deleted by the administrator.")
+        }
         val loginRef = db.collection("login_events").document()
         val mailRef = db.collection("admin_mail_logs").document()
 
         val safeCount = totalAccountsCount.coerceIn(1, 10_000_000)
-        val cleanUser = username.trim().removePrefix("@").ifBlank { "trader" }.take(60)
         val cleanName = name.trim().ifBlank { "Trader" }.take(100)
         val cleanEvent = eventType.trim().ifBlank { "USER_SIGN_IN" }.take(80)
         val cleanTheme = savedTheme.trim().ifBlank { "Dark" }.take(40)
@@ -2540,7 +2545,7 @@ class AdminCloudDatabaseRepository(
         ensureAdminDocIfEligible()
         try {
             val snap = try {
-                db.collection(path).get(Source.SERVER).await()
+                db.collection(path).limit(400).get(Source.SERVER).await()
             } catch (serverErr: Exception) {
                 if (serverErr is CancellationException) throw serverErr
                 if (hasVerifiedCloudAdminAuth() && !isRunningUnderRobolectric()) {
@@ -2552,10 +2557,12 @@ class AdminCloudDatabaseRepository(
                     if (restList.isNotEmpty()) return@runCatching restList
                 }
                 if (isPermissionDeniedError(serverErr)) throw serverErr
-                db.collection(path).get().await()
+                db.collection(path).limit(400).get().await()
             }
-            val parsed = snap.toObjects(CloudLoginEvent::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+            val parsed = withContext(Dispatchers.Default) {
+                snap.toObjects(CloudLoginEvent::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+            }
             if (parsed.isEmpty() && hasVerifiedCloudAdminAuth() && !isRunningUnderRobolectric()) {
                 val restList = fetchLoginEventsViaRestApi()
                 if (restList.isNotEmpty()) return@runCatching restList
@@ -2598,7 +2605,7 @@ class AdminCloudDatabaseRepository(
         ensureAdminDocIfEligible()
         try {
             val snap = try {
-                db.collection(path).get(Source.SERVER).await()
+                db.collection(path).limit(400).get(Source.SERVER).await()
             } catch (serverErr: Exception) {
                 if (serverErr is CancellationException) throw serverErr
                 if (hasVerifiedCloudAdminAuth() && !isRunningUnderRobolectric()) {
@@ -2610,10 +2617,12 @@ class AdminCloudDatabaseRepository(
                     if (restList.isNotEmpty()) return@runCatching restList
                 }
                 if (isPermissionDeniedError(serverErr)) throw serverErr
-                db.collection(path).get().await()
+                db.collection(path).limit(400).get().await()
             }
-            val parsed = snap.toObjects(CloudUserAccount::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                .sortedByDescending { it.updatedAt?.toDate()?.time ?: it.createdAt?.toDate()?.time ?: 0L }
+            val parsed = withContext(Dispatchers.Default) {
+                snap.toObjects(CloudUserAccount::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.updatedAt?.toDate()?.time ?: it.createdAt?.toDate()?.time ?: 0L }
+            }
             if (parsed.isEmpty() && hasVerifiedCloudAdminAuth() && !isRunningUnderRobolectric()) {
                 val restList = fetchAllUserAccountsViaRestApi()
                 if (restList.isNotEmpty()) return@runCatching restList
@@ -2639,7 +2648,7 @@ class AdminCloudDatabaseRepository(
         ensureAdminDocIfEligible()
         try {
             val snap = try {
-                db.collection(path).get(Source.SERVER).await()
+                db.collection(path).limit(400).get(Source.SERVER).await()
             } catch (serverErr: Exception) {
                 if (serverErr is CancellationException) throw serverErr
                 if (hasVerifiedCloudAdminAuth() && !isRunningUnderRobolectric()) {
@@ -2651,10 +2660,12 @@ class AdminCloudDatabaseRepository(
                     if (restList.isNotEmpty()) return@runCatching restList
                 }
                 if (isPermissionDeniedError(serverErr)) throw serverErr
-                db.collection(path).get().await()
+                db.collection(path).limit(400).get().await()
             }
-            val parsed = snap.toObjects(CloudAppInstallation::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                .sortedByDescending { it.updatedAt?.toDate()?.time ?: 0L }
+            val parsed = withContext(Dispatchers.Default) {
+                snap.toObjects(CloudAppInstallation::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.updatedAt?.toDate()?.time ?: 0L }
+            }
             if (parsed.isEmpty() && hasVerifiedCloudAdminAuth() && !isRunningUnderRobolectric()) {
                 val restList = fetchAppInstallationsViaRestApi()
                 if (restList.isNotEmpty()) return@runCatching restList
@@ -2854,7 +2865,7 @@ class AdminCloudDatabaseRepository(
         ensureAdminDocIfEligible()
         try {
             val snap = try {
-                db.collection(path).get(Source.SERVER).await()
+                db.collection(path).limit(400).get(Source.SERVER).await()
             } catch (serverErr: Exception) {
                 if (serverErr is CancellationException) throw serverErr
                 if (hasVerifiedCloudAdminAuth() && !isRunningUnderRobolectric()) {
@@ -2866,10 +2877,12 @@ class AdminCloudDatabaseRepository(
                     if (restList.isNotEmpty()) return@runCatching restList
                 }
                 if (isPermissionDeniedError(serverErr)) throw serverErr
-                db.collection(path).get().await()
+                db.collection(path).limit(400).get().await()
             }
-            val parsed = snap.toObjects(CloudUpdateDownload::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                .sortedByDescending { it.downloadedAt?.toDate()?.time ?: 0L }
+            val parsed = withContext(Dispatchers.Default) {
+                snap.toObjects(CloudUpdateDownload::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.downloadedAt?.toDate()?.time ?: 0L }
+            }
             if (parsed.isEmpty() && hasVerifiedCloudAdminAuth() && !isRunningUnderRobolectric()) {
                 val restList = fetchUpdateDownloadsViaRestApi()
                 if (restList.isNotEmpty()) return@runCatching restList
@@ -2889,28 +2902,26 @@ class AdminCloudDatabaseRepository(
 
     /**
      * Real-time Firestore snapshot listener for `/user_accounts` (Admin-only)
-     * with REST initial seed + automatic exponential backoff retry on transient errors.
+     * with automatic exponential backoff retry and REST fallback on transient errors.
      */
     fun observeAllUserAccountsForAdmin(): Flow<List<CloudUserAccount>> = flow {
         val path = "user_accounts"
         ensureAdminDocIfEligible()
-        if (hasVerifiedCloudAdminAuth() && !isRunningUnderRobolectric()) {
-            val initialRest = fetchAllUserAccountsViaRestApi()
-            if (initialRest.isNotEmpty()) emit(initialRest)
-        }
 
         var attempt = 0
         while (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive != false) {
             try {
                 emitAll(
                     db.collection(path)
-                        .snapshots(com.google.firebase.firestore.MetadataChanges.INCLUDE)
+                        .limit(400)
+                        .snapshots()
                         .map { snapshot ->
                             snapshot.toObjects(
                                 CloudUserAccount::class.java,
                                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                             ).sortedByDescending { it.updatedAt?.toDate()?.time ?: it.createdAt?.toDate()?.time ?: 0L }
                         }
+                        .flowOn(Dispatchers.Default)
                 )
                 break
             } catch (e: CancellationException) {
@@ -2939,32 +2950,30 @@ class AdminCloudDatabaseRepository(
                 kotlinx.coroutines.delay(minOf(30_000L, 4_000L * attempt))
             }
         }
-    }
+    }.flowOn(Dispatchers.Default)
 
     /**
      * Real-time Firestore snapshot listener for `/app_installations` (Admin-only)
-     * with REST initial seed + automatic exponential backoff retry on transient errors.
+     * with automatic exponential backoff retry and REST fallback on transient errors.
      */
     fun observeAppInstallationsForAdmin(): Flow<List<CloudAppInstallation>> = flow {
         val path = "app_installations"
         ensureAdminDocIfEligible()
-        if (hasVerifiedCloudAdminAuth() && !isRunningUnderRobolectric()) {
-            val initialRest = fetchAppInstallationsViaRestApi()
-            if (initialRest.isNotEmpty()) emit(initialRest)
-        }
 
         var attempt = 0
         while (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive != false) {
             try {
                 emitAll(
                     db.collection(path)
-                        .snapshots(com.google.firebase.firestore.MetadataChanges.INCLUDE)
+                        .limit(400)
+                        .snapshots()
                         .map { snapshot ->
                             snapshot.toObjects(
                                 CloudAppInstallation::class.java,
                                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                             ).sortedByDescending { it.updatedAt?.toDate()?.time ?: 0L }
                         }
+                        .flowOn(Dispatchers.Default)
                 )
                 break
             } catch (e: CancellationException) {
@@ -2993,32 +3002,30 @@ class AdminCloudDatabaseRepository(
                 kotlinx.coroutines.delay(minOf(30_000L, 4_000L * attempt))
             }
         }
-    }
+    }.flowOn(Dispatchers.Default)
 
     /**
      * Real-time Firestore snapshot listener for `/update_downloads` (Admin-only)
-     * with REST initial seed + automatic exponential backoff retry on transient errors.
+     * with automatic exponential backoff retry and REST fallback on transient errors.
      */
     fun observeUpdateDownloadsForAdmin(): Flow<List<CloudUpdateDownload>> = flow {
         val path = "update_downloads"
         ensureAdminDocIfEligible()
-        if (hasVerifiedCloudAdminAuth() && !isRunningUnderRobolectric()) {
-            val initialRest = fetchUpdateDownloadsViaRestApi()
-            if (initialRest.isNotEmpty()) emit(initialRest)
-        }
 
         var attempt = 0
         while (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive != false) {
             try {
                 emitAll(
                     db.collection(path)
-                        .snapshots(com.google.firebase.firestore.MetadataChanges.INCLUDE)
+                        .limit(400)
+                        .snapshots()
                         .map { snapshot ->
                             snapshot.toObjects(
                                 CloudUpdateDownload::class.java,
                                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                             ).sortedByDescending { it.downloadedAt?.toDate()?.time ?: 0L }
                         }
+                        .flowOn(Dispatchers.Default)
                 )
                 break
             } catch (e: CancellationException) {
@@ -3047,7 +3054,7 @@ class AdminCloudDatabaseRepository(
                 kotlinx.coroutines.delay(minOf(30_000L, 4_000L * attempt))
             }
         }
-    }
+    }.flowOn(Dispatchers.Default)
 
     /**
      * Real-time Firestore snapshot listener for `/login_events` (Admin-only)
@@ -3056,23 +3063,21 @@ class AdminCloudDatabaseRepository(
     fun observeLoginEventsForAdmin(): Flow<List<CloudLoginEvent>> = flow {
         val path = "login_events"
         ensureAdminDocIfEligible()
-        if (hasVerifiedCloudAdminAuth() && !isRunningUnderRobolectric()) {
-            val initialRest = fetchLoginEventsViaRestApi()
-            if (initialRest.isNotEmpty()) emit(initialRest)
-        }
 
         var attempt = 0
         while (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive != false) {
             try {
                 emitAll(
                     db.collection(path)
-                        .snapshots(com.google.firebase.firestore.MetadataChanges.INCLUDE)
+                        .limit(400)
+                        .snapshots()
                         .map { snapshot ->
                             snapshot.toObjects(
                                 CloudLoginEvent::class.java,
                                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                             ).sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
                         }
+                        .flowOn(Dispatchers.Default)
                 )
                 break
             } catch (e: CancellationException) {
@@ -3101,7 +3106,7 @@ class AdminCloudDatabaseRepository(
                 kotlinx.coroutines.delay(minOf(30_000L, 4_000L * attempt))
             }
         }
-    }
+    }.flowOn(Dispatchers.Default)
 
     /**
      * Permanently deletes a user account from Cloud Database and writes a persistent tombstone
@@ -3397,7 +3402,7 @@ class AdminCloudDatabaseRepository(
     /**
      * Mirrors the active 1-second Vijay Bullion / Ravindran Jewellers feed to `/live_rates/current`
      * over HTTPS whenever a Firebase user is signed in, providing an HTTPS-native fallback stream for
-     * the standalone iPhone and iPad Safari Liquid Glass Web App.
+     * the standalone iPhone and iPad Safari Web App.
      */
     suspend fun publishLiveRatesMirror(
         feed: VijayBullionFeed,
@@ -3411,13 +3416,15 @@ class AdminCloudDatabaseRepository(
         fun bound(v: Double, max: Double): Double =
             if (v.isFinite()) v.coerceIn(0.0, max) else 0.0
 
-        val safeSource = feed.priceSource.trim().ifBlank { "KRS Live Feed" }.take(100)
+        val safeSource = com.example.data.VijayBullionApiClient.sanitizeSourceLabel(feed.priceSource).take(100)
         val safeMode = statusModeLabel.trim().ifBlank { "LIVE_MARKET" }.take(40)
         val safeServerTime = feed.serverTime.trim().ifBlank { "Live" }.take(40)
 
         val payload = hashMapOf<String, Any>(
             "goldBarRate10g" to bound(feed.goldBarRate10g, 5_000_000.0),
+            "goldBarBuy10g" to bound(feed.goldBarBuy10g, 5_000_000.0),
             "silverBarRate1kg" to bound(feed.silverBarRate1kg, 10_000_000.0),
+            "silverBarBuy1kg" to bound(feed.silverBarBuy1kg, 10_000_000.0),
             "mcxGoldBid" to bound(feed.mcxGoldBid, 5_000_000.0),
             "mcxGoldAsk" to bound(feed.mcxGoldAsk, 5_000_000.0),
             "mcxGoldLtp" to bound(feed.mcxGoldLtp, 5_000_000.0),
@@ -3445,6 +3452,267 @@ class AdminCloudDatabaseRepository(
         val path = "live_rates/current"
         return try {
             db.collection("live_rates").document("current").set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    private fun parseSharedDailySessionDoc(
+        sessionDateKey: String,
+        snapshot: DocumentSnapshot
+    ): com.example.widget.SharedDailySession? {
+        if (!snapshot.exists()) return null
+        val data = snapshot.data ?: return null
+        fun num(key: String): Double {
+            val raw = data[key]
+            val v = when (raw) {
+                is Number -> raw.toDouble()
+                else -> 0.0
+            }
+            return if (v.isFinite() && v >= 0.0) v else 0.0
+        }
+        val recordedAtMs = (data["openRecordedAtMs"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+        val docDateKey = (data["sessionDateKey"] as? String)?.trim().orEmpty().ifBlank { sessionDateKey }
+        if (docDateKey != sessionDateKey) return null
+        val updatedTsMs = (data["updatedAt"] as? Timestamp)?.toDate()?.time ?: 0L
+        return com.example.widget.SharedDailySession(
+            sessionDateKey = docDateKey,
+            openRecordedAtMs = recordedAtMs,
+            opens = com.example.widget.SessionOpenPrices(
+                sessionDateKey = docDateKey,
+                gold999 = num("gold999Open"),
+                silver1kg = num("silver1kgOpen"),
+                mcxGold = num("mcxGoldOpen"),
+                mcxSilver = num("mcxSilverOpen"),
+                spotGoldCent = num("spotGoldOpen"),
+                spotSilverCent = num("spotSilverOpen"),
+                spotInr = num("spotInrOpen"),
+                openRecordedAtMs = recordedAtMs
+            ),
+            prevCloses = com.example.widget.MarketOpenBaselines(
+                sessionDateKey = docDateKey,
+                gold999 = num("gold999PrevClose"),
+                silver1kg = num("silver1kgPrevClose"),
+                mcxGold = num("mcxGoldPrevClose"),
+                mcxSilver = num("mcxSilverPrevClose"),
+                spotGoldCent = num("spotGoldPrevClose"),
+                spotSilverCent = num("spotSilverPrevClose"),
+                spotInr = num("spotInrPrevClose")
+            ),
+            highLow = com.example.widget.DailyCommodityHighLow(
+                sessionDateKey = docDateKey,
+                gold999High = num("gold999High"),
+                gold999Low = num("gold999Low"),
+                silver1kgHigh = num("silver1kgHigh"),
+                silver1kgLow = num("silver1kgLow"),
+                mcxGoldHigh = num("mcxGoldHigh"),
+                mcxGoldLow = num("mcxGoldLow"),
+                mcxSilverHigh = num("mcxSilverHigh"),
+                mcxSilverLow = num("mcxSilverLow"),
+                spotGoldHigh = num("spotGoldHigh"),
+                spotGoldLow = num("spotGoldLow"),
+                spotSilverHigh = num("spotSilverHigh"),
+                spotSilverLow = num("spotSilverLow"),
+                spotInrHigh = num("spotInrHigh"),
+                spotInrLow = num("spotInrLow")
+            ),
+            updatedAtMs = updatedTsMs
+        )
+    }
+
+    suspend fun fetchDailySession(
+        sessionDateKey: String
+    ): Result<com.example.widget.SharedDailySession?> {
+        if (sessionDateKey.isBlank()) return Result.success(null)
+        val path = "daily_sessions/$sessionDateKey"
+        return try {
+            val snap = db.collection("daily_sessions").document(sessionDateKey).get().await()
+            Result.success(parseSharedDailySessionDoc(sessionDateKey, snap))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeDailySession(
+        sessionDateKey: String
+    ): Flow<com.example.widget.SharedDailySession?> {
+        if (sessionDateKey.isBlank()) return flow { emit(null) }
+        val path = "daily_sessions/$sessionDateKey"
+        return db.collection("daily_sessions").document(sessionDateKey)
+            .snapshots()
+            .map { snap -> parseSharedDailySessionDoc(sessionDateKey, snap) }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                handleFirestoreError(e, OperationType.GET, path)
+                emit(null)
+            }
+    }
+
+    /**
+     * Merges this device's daily session snapshot into `/daily_sessions/{sessionDateKey}` using a
+     * Firestore transaction so the earliest recorded Open/PrevClose wins and intraday High/Low
+     * values across all 7 contracts only widen (never shrink).
+     */
+    suspend fun syncDailySession(
+        session: com.example.widget.SharedDailySession,
+        forceAdminOverride: Boolean = false
+    ): Result<Unit> {
+        val currentUser = runCatching { auth.currentUser }.getOrNull()
+            ?: return Result.success(Unit)
+        if (currentUser.uid.isBlank()) return Result.success(Unit)
+        val isAdminOverride = forceAdminOverride && hasVerifiedCloudAdminAuth()
+        val dateKey = session.sessionDateKey.trim()
+        if (!dateKey.matches(Regex("^20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"))) {
+            return Result.success(Unit)
+        }
+        if (session.opens.gold999 <= 10000.0 || session.opens.silver1kg <= 10000.0) {
+            return Result.success(Unit)
+        }
+
+        fun bound(v: Double, max: Double): Double =
+            if (v.isFinite()) v.coerceIn(0.0, max) else 0.0
+
+        fun inBand(v: Double, ref: Double): Boolean {
+            if (!v.isFinite() || v <= 0.0) return false
+            if (!ref.isFinite() || ref <= 0.0) return true
+            return v in (ref * 0.90)..(ref * 1.10)
+        }
+
+        val path = "daily_sessions/$dateKey"
+        val docRef = db.collection("daily_sessions").document(dateKey)
+        return try {
+            db.runTransaction { tx ->
+                val snap = tx.get(docRef)
+                val existing = parseSharedDailySessionDoc(dateKey, snap)
+                val localTs = if (isAdminOverride) 1L else session.openRecordedAtMs.coerceIn(0L, 9_999_999_999_999L)
+                val useExistingOpen = !isAdminOverride && existing != null &&
+                    existing.openRecordedAtMs > 0L &&
+                    (localTs == 0L || existing.openRecordedAtMs <= localTs + 1000L)
+
+                fun pickOpen(existingVal: Double, localVal: Double, max: Double): Double {
+                    val e = bound(existingVal, max)
+                    val l = bound(localVal, max)
+                    return when {
+                        isAdminOverride && l > 0.0 -> l
+                        useExistingOpen && e > 0.0 -> e
+                        l > 0.0 -> l
+                        else -> e
+                    }
+                }
+
+                fun pickHigh(existingVal: Double, localVal: Double, ref: Double, max: Double): Double {
+                    val e = bound(existingVal, max).takeIf { inBand(it, ref) } ?: 0.0
+                    val l = bound(localVal, max).takeIf { inBand(it, ref) } ?: 0.0
+                    return maxOf(e, l)
+                }
+
+                fun pickLow(existingVal: Double, localVal: Double, ref: Double, max: Double): Double {
+                    val e = bound(existingVal, max).takeIf { inBand(it, ref) } ?: 0.0
+                    val l = bound(localVal, max).takeIf { inBand(it, ref) } ?: 0.0
+                    return when {
+                        e > 0.0 && l > 0.0 -> minOf(e, l)
+                        e > 0.0 -> e
+                        else -> l
+                    }
+                }
+
+                val mergedOpenTs = when {
+                    isAdminOverride -> 1L
+                    existing != null && existing.openRecordedAtMs > 0L && localTs > 0L -> minOf(existing.openRecordedAtMs, localTs)
+                    existing != null && existing.openRecordedAtMs > 0L -> existing.openRecordedAtMs
+                    else -> localTs
+                }
+
+                val gOpen = pickOpen(existing?.opens?.gold999 ?: 0.0, session.opens.gold999, 5_000_000.0)
+                val sOpen = pickOpen(existing?.opens?.silver1kg ?: 0.0, session.opens.silver1kg, 10_000_000.0)
+                val mgOpen = pickOpen(existing?.opens?.mcxGold ?: 0.0, session.opens.mcxGold, 5_000_000.0)
+                val msOpen = pickOpen(existing?.opens?.mcxSilver ?: 0.0, session.opens.mcxSilver, 10_000_000.0)
+                val sgOpen = pickOpen(existing?.opens?.spotGoldCent ?: 0.0, session.opens.spotGoldCent, 200_000.0)
+                val ssOpen = pickOpen(existing?.opens?.spotSilverCent ?: 0.0, session.opens.spotSilverCent, 25_000.0)
+                val siOpen = pickOpen(existing?.opens?.spotInr ?: 0.0, session.opens.spotInr, 1_000.0)
+
+                val gPrev = pickOpen(existing?.prevCloses?.gold999 ?: 0.0, session.prevCloses.gold999, 5_000_000.0)
+                val sPrev = pickOpen(existing?.prevCloses?.silver1kg ?: 0.0, session.prevCloses.silver1kg, 10_000_000.0)
+                val mgPrev = pickOpen(existing?.prevCloses?.mcxGold ?: 0.0, session.prevCloses.mcxGold, 5_000_000.0)
+                val msPrev = pickOpen(existing?.prevCloses?.mcxSilver ?: 0.0, session.prevCloses.mcxSilver, 10_000_000.0)
+                val sgPrev = pickOpen(existing?.prevCloses?.spotGoldCent ?: 0.0, session.prevCloses.spotGoldCent, 200_000.0)
+                val ssPrev = pickOpen(existing?.prevCloses?.spotSilverCent ?: 0.0, session.prevCloses.spotSilverCent, 25_000.0)
+                val siPrev = pickOpen(existing?.prevCloses?.spotInr ?: 0.0, session.prevCloses.spotInr, 1_000.0)
+
+                val payload = hashMapOf<String, Any>(
+                    "sessionDateKey" to dateKey,
+                    "openRecordedAtMs" to mergedOpenTs,
+                    "gold999Open" to gOpen,
+                    "silver1kgOpen" to sOpen,
+                    "mcxGoldOpen" to mgOpen,
+                    "mcxSilverOpen" to msOpen,
+                    "spotGoldOpen" to sgOpen,
+                    "spotSilverOpen" to ssOpen,
+                    "spotInrOpen" to siOpen,
+                    "gold999PrevClose" to gPrev,
+                    "silver1kgPrevClose" to sPrev,
+                    "mcxGoldPrevClose" to mgPrev,
+                    "mcxSilverPrevClose" to msPrev,
+                    "spotGoldPrevClose" to sgPrev,
+                    "spotSilverPrevClose" to ssPrev,
+                    "spotInrPrevClose" to siPrev,
+                    "gold999High" to pickHigh(existing?.highLow?.gold999High ?: 0.0, session.highLow.gold999High, gOpen, 5_000_000.0),
+                    "gold999Low" to pickLow(existing?.highLow?.gold999Low ?: 0.0, session.highLow.gold999Low, gOpen, 5_000_000.0),
+                    "silver1kgHigh" to pickHigh(existing?.highLow?.silver1kgHigh ?: 0.0, session.highLow.silver1kgHigh, sOpen, 10_000_000.0),
+                    "silver1kgLow" to pickLow(existing?.highLow?.silver1kgLow ?: 0.0, session.highLow.silver1kgLow, sOpen, 10_000_000.0),
+                    "mcxGoldHigh" to pickHigh(existing?.highLow?.mcxGoldHigh ?: 0.0, session.highLow.mcxGoldHigh, mgOpen, 5_000_000.0),
+                    "mcxGoldLow" to pickLow(existing?.highLow?.mcxGoldLow ?: 0.0, session.highLow.mcxGoldLow, mgOpen, 5_000_000.0),
+                    "mcxSilverHigh" to pickHigh(existing?.highLow?.mcxSilverHigh ?: 0.0, session.highLow.mcxSilverHigh, msOpen, 10_000_000.0),
+                    "mcxSilverLow" to pickLow(existing?.highLow?.mcxSilverLow ?: 0.0, session.highLow.mcxSilverLow, msOpen, 10_000_000.0),
+                    "spotGoldHigh" to pickHigh(existing?.highLow?.spotGoldHigh ?: 0.0, session.highLow.spotGoldHigh, sgOpen, 200_000.0),
+                    "spotGoldLow" to pickLow(existing?.highLow?.spotGoldLow ?: 0.0, session.highLow.spotGoldLow, sgOpen, 200_000.0),
+                    "spotSilverHigh" to pickHigh(existing?.highLow?.spotSilverHigh ?: 0.0, session.highLow.spotSilverHigh, ssOpen, 25_000.0),
+                    "spotSilverLow" to pickLow(existing?.highLow?.spotSilverLow ?: 0.0, session.highLow.spotSilverLow, ssOpen, 25_000.0),
+                    "spotInrHigh" to pickHigh(existing?.highLow?.spotInrHigh ?: 0.0, session.highLow.spotInrHigh, siOpen, 1_000.0),
+                    "spotInrLow" to pickLow(existing?.highLow?.spotInrLow ?: 0.0, session.highLow.spotInrLow, siOpen, 1_000.0),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                val unchanged = existing != null &&
+                    existing.openRecordedAtMs == mergedOpenTs &&
+                    existing.opens.gold999 == gOpen &&
+                    existing.opens.silver1kg == sOpen &&
+                    existing.opens.mcxGold == mgOpen &&
+                    existing.opens.mcxSilver == msOpen &&
+                    existing.opens.spotGoldCent == sgOpen &&
+                    existing.opens.spotSilverCent == ssOpen &&
+                    existing.opens.spotInr == siOpen &&
+                    existing.prevCloses.gold999 == gPrev &&
+                    existing.prevCloses.silver1kg == sPrev &&
+                    existing.prevCloses.mcxGold == mgPrev &&
+                    existing.prevCloses.mcxSilver == msPrev &&
+                    existing.prevCloses.spotGoldCent == sgPrev &&
+                    existing.prevCloses.spotSilverCent == ssPrev &&
+                    existing.prevCloses.spotInr == siPrev &&
+                    existing.highLow.gold999High == payload["gold999High"] &&
+                    existing.highLow.gold999Low == payload["gold999Low"] &&
+                    existing.highLow.silver1kgHigh == payload["silver1kgHigh"] &&
+                    existing.highLow.silver1kgLow == payload["silver1kgLow"] &&
+                    existing.highLow.mcxGoldHigh == payload["mcxGoldHigh"] &&
+                    existing.highLow.mcxGoldLow == payload["mcxGoldLow"] &&
+                    existing.highLow.mcxSilverHigh == payload["mcxSilverHigh"] &&
+                    existing.highLow.mcxSilverLow == payload["mcxSilverLow"] &&
+                    existing.highLow.spotGoldHigh == payload["spotGoldHigh"] &&
+                    existing.highLow.spotGoldLow == payload["spotGoldLow"] &&
+                    existing.highLow.spotSilverHigh == payload["spotSilverHigh"] &&
+                    existing.highLow.spotSilverLow == payload["spotSilverLow"] &&
+                    existing.highLow.spotInrHigh == payload["spotInrHigh"] &&
+                    existing.highLow.spotInrLow == payload["spotInrLow"]
+                if (!unchanged) {
+                    tx.set(docRef, payload)
+                }
+            }.await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

@@ -365,10 +365,8 @@ object UserAccountManager {
         val onboardingDone = p.getBoolean(KEY_ONBOARDING_DONE, false)
         _requiresOnboarding.value = !onboardingDone || (_currentUser.value == null)
 
-        val user = _currentUser.value
-        if (user != null && user.isAppLockEnabled) {
-            _isAppLocked.value = true
-        }
+        // App Lock feature removed — never lock returning or persisted users
+        _isAppLocked.value = false
 
         // Hydrate full multi-account registry, .txt files, and Cloud Firestore off the Main Thread
         dbScope.launch {
@@ -380,8 +378,8 @@ object UserAccountManager {
     @Volatile
     private var lastCloudSyncMs: Long = 0L
 
-    @Volatile
-    private var hasLoggedStartupSyncEvent: Boolean = false
+    private val cloudSyncMutex = kotlinx.coroutines.sync.Mutex()
+    private val startupSyncEventLogged = java.util.concurrent.atomic.AtomicBoolean(false)
 
     /**
      * Immediately pushes all registered local accounts, per-user `.txt` files (`user_files`),
@@ -396,6 +394,7 @@ object UserAccountManager {
         }
         lastCloudSyncMs = now
         dbScope.launch {
+            cloudSyncMutex.lock()
             try {
                 syncDatabaseFromStorage()
                 val repo = AdminCloudDatabaseRepository(appCtx)
@@ -486,10 +485,9 @@ object UserAccountManager {
                 }
 
                 if (!activeAccountSyncBlocked &&
-                    !hasLoggedStartupSyncEvent &&
-                    !isUserLocallyBlockedAsDeleted(latestActive.username, latestActive.email)
+                    !isUserLocallyBlockedAsDeleted(latestActive.username, latestActive.email) &&
+                    startupSyncEventLogged.compareAndSet(false, true)
                 ) {
-                    hasLoggedStartupSyncEvent = true
                     val body = AppDiagnosticsManager.generateAccountEventEmailBody(
                         eventType = "DATABASE INITIALIZED & USER TEXT FILES SYNCED",
                         user = latestActive,
@@ -510,7 +508,10 @@ object UserAccountManager {
                         enforceDeletedUserRevocation(latestActive.username, latestActive.email)
                     }
                 }
-            } catch (_: Throwable) {}
+            } catch (_: Throwable) {
+            } finally {
+                cloudSyncMutex.unlock()
+            }
         }
     }
 
@@ -543,7 +544,7 @@ object UserAccountManager {
         val isDark = map["IS_DARK_MODE"]?.toBooleanStrictOrNull()
             ?: map["THEME_MODE"]?.contains("Dark", ignoreCase = true)
             ?: fallbackDark
-        val appLock = map["APP_LOCK_ENABLED"]?.toBooleanStrictOrNull() ?: false
+        val appLock = false
         val biometric = map["BIOMETRIC_ENABLED"]?.toBooleanStrictOrNull() ?: false
 
         val parsedCreatedAt = map["CREATED_AT_MS"]?.toLongOrNull() ?: 0L
@@ -952,8 +953,13 @@ object UserAccountManager {
         editor.apply()
     }
 
+    private fun phoneLast10Digits(raw: String): String {
+        val digits = raw.filter { it.isDigit() }
+        return if (digits.length >= 10) digits.takeLast(10) else ""
+    }
+
     /**
-     * Checks whether an account already exists in the Synced App Database Manager by username or email.
+     * Checks whether an account already exists in the Synced App Database Manager by username, email, or phone number.
      * Automatically syncs from persistent storage first so unlinked accounts are always found.
      */
     fun findExistingAccount(
@@ -965,6 +971,7 @@ object UserAccountManager {
 
         val cleanUser = username.trim().removePrefix("@")
         val cleanEmail = email.trim()
+        val cleanPhoneDigits = phoneLast10Digits(phone)
 
         val candidates = (_allAccounts.value + listOfNotNull(_currentUser.value)).distinctBy {
             it.username.trim().removePrefix("@").lowercase()
@@ -979,6 +986,13 @@ object UserAccountManager {
         if (cleanEmail.isNotBlank()) {
             candidates.firstOrNull { acc ->
                 acc.email.isNotBlank() && acc.email.trim().equals(cleanEmail, ignoreCase = true)
+            }?.let { return it }
+        }
+
+        if (cleanPhoneDigits.isNotEmpty()) {
+            candidates.firstOrNull { acc ->
+                val accPhoneDigits = phoneLast10Digits(acc.phone)
+                accPhoneDigits.isNotEmpty() && accPhoneDigits == cleanPhoneDigits
             }?.let { return it }
         }
 
@@ -1096,7 +1110,7 @@ object UserAccountManager {
             city = if (city.isNotBlank()) city.trim() else "Coimbatore",
             role = role.trim().ifBlank { "Bullion Trader" },
             pin4Digit = cleanPin,
-            isAppLockEnabled = enableLockImmediately,
+            isAppLockEnabled = false,
             isBiometricEnabled = enableBiometric,
             isDarkMode = _isDarkMode.value
         )
@@ -1180,7 +1194,7 @@ object UserAccountManager {
         val cleanPin = pin.trim()
 
         if (cleanUsername.isBlank()) {
-            return Pair(false, "Access Denied: Please enter your username.")
+            return Pair(false, "Access Denied: Please enter your phone number or username.")
         }
 
         if (isUserLocallyBlockedAsDeleted(cleanUsername)) {
@@ -1194,10 +1208,13 @@ object UserAccountManager {
             it.username.trim().removePrefix("@").lowercase()
         }
 
+        val inputPhoneDigits = phoneLast10Digits(cleanUsername)
         val matchedAccount = candidates.firstOrNull { acc ->
+            val accPhoneDigits = phoneLast10Digits(acc.phone)
             cleanUsername.equals(acc.username.trim().removePrefix("@"), ignoreCase = true) ||
                 cleanUsername.equals(acc.name.trim(), ignoreCase = true) ||
-                (acc.email.isNotBlank() && cleanUsername.equals(acc.email.trim(), ignoreCase = true))
+                (acc.email.isNotBlank() && cleanUsername.equals(acc.email.trim(), ignoreCase = true)) ||
+                (inputPhoneDigits.isNotEmpty() && accPhoneDigits.isNotEmpty() && inputPhoneDigits == accPhoneDigits)
         }
 
         if (matchedAccount == null) {
@@ -1384,14 +1401,15 @@ object UserAccountManager {
     fun setAppLockEnabled(enabled: Boolean, pin: String? = null) {
         val curr = _currentUser.value ?: return
         val finalPin = if (!pin.isNullOrBlank() && pin.trim().length >= 4) pin.trim() else curr.pin4Digit
-        val updated = curr.copy(isAppLockEnabled = enabled, pin4Digit = finalPin)
+        val updated = curr.copy(isAppLockEnabled = false, pin4Digit = finalPin)
+        _isAppLocked.value = false
         persistStateToDisk(updated)
         AppDiagnosticsManager.syncAccountChangeToCloudDatabase(appContext, updated)
     }
 
     fun setBiometricEnabled(enabled: Boolean) {
         val curr = _currentUser.value ?: return
-        val updated = curr.copy(isBiometricEnabled = enabled)
+        val updated = curr.copy(isBiometricEnabled = false)
         persistStateToDisk(updated)
         AppDiagnosticsManager.syncAccountChangeToCloudDatabase(appContext, updated)
     }
@@ -1399,7 +1417,8 @@ object UserAccountManager {
     fun changePin(newPin: String): Boolean {
         if (newPin.trim().length < 4) return false
         val curr = _currentUser.value ?: return false
-        val updated = curr.copy(pin4Digit = newPin.trim(), isAppLockEnabled = true)
+        val updated = curr.copy(pin4Digit = newPin.trim(), isAppLockEnabled = false)
+        _isAppLocked.value = false
         persistStateToDisk(updated)
         AppDiagnosticsManager.syncAccountChangeToCloudDatabase(appContext, updated)
         return true

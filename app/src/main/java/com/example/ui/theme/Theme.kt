@@ -7,39 +7,40 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.graphics.Color
 
 val LocalIsDarkTheme = compositionLocalOf { true }
 
 private val DarkColorScheme = darkColorScheme(
-    primary = GoldPrimary,
-    onPrimary = TitaniumBlack,
-    secondary = GoldLight,
-    onSecondary = TitaniumBlack,
+    primary = TerminalChampagneGold,
+    onPrimary = TerminalDarkBg,
+    secondary = TerminalBrightGold,
+    onSecondary = TerminalDarkBg,
     tertiary = SilverPrimary,
-    onTertiary = TitaniumBlack,
-    background = TitaniumBlack,
-    surface = TitaniumDarkSurface,
-    surfaceVariant = TitaniumCardElevated,
-    onBackground = TextWhitePrimary,
-    onSurface = TextWhitePrimary,
-    onSurfaceVariant = TextMutedSecondary,
-    outline = TitaniumBorder
+    onTertiary = TerminalDarkBg,
+    background = TerminalDarkBg,
+    surface = TerminalCardBg,
+    surfaceVariant = TerminalCardElevated,
+    onBackground = TerminalTextPrimary,
+    onSurface = TerminalTextPrimary,
+    onSurfaceVariant = TerminalTextSecondary,
+    outline = TerminalDivider
 )
 
 private val LightColorScheme = lightColorScheme(
-    primary = GoldLightMode,
-    onPrimary = TextWhitePrimary,
-    secondary = GoldDark,
-    onSecondary = TitaniumLightTextPrimary,
-    tertiary = SilverLightMode,
-    onTertiary = TextWhitePrimary,
-    background = TitaniumLightBackground,
-    surface = TitaniumLightSurface,
-    surfaceVariant = TitaniumLightCard,
-    onBackground = TitaniumLightTextPrimary,
-    onSurface = TitaniumLightTextPrimary,
-    onSurfaceVariant = TitaniumLightTextSecondary,
-    outline = TitaniumLightBorder
+    primary = TerminalLightGold,
+    onPrimary = Color.White,
+    secondary = TerminalLightGold,
+    onSecondary = TerminalLightTextPrimary,
+    tertiary = Color(0xFF1E293B),
+    onTertiary = Color.White,
+    background = TerminalLightBg,
+    surface = TerminalLightCard,
+    surfaceVariant = Color(0xFFFFFFFF),
+    onBackground = TerminalLightTextPrimary,
+    onSurface = TerminalLightTextPrimary,
+    onSurfaceVariant = TerminalLightTextSecondary,
+    outline = TerminalLightDivider
 )
 
 @Composable

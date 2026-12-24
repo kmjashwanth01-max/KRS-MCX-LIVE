@@ -11,7 +11,9 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.VijayBullionApiClient
 import com.example.data.VijayBullionFeed
+import com.example.widget.SharedDailySession
 import com.example.data.repository.CloudAppUpdateConfig
 import com.example.model.CommodityContract
 import com.example.model.CommodityType
@@ -259,32 +261,150 @@ class WidgetPriceTrackerRobolectricTest {
         composeRule.onNodeWithTag("promo_weekend_indicative_banner").assertDoesNotExist()
 
         assertEquals("Open: ₹132,900", readText("promo_gold_open"))
-        composeRule.onNodeWithTag("promo_gold_move", useUnmergedTree = true).assertDoesNotExist()
+        assertEquals("• ₹0", readText("promo_gold_move"))
         composeRule.onNodeWithTag("promo_gold_close", useUnmergedTree = true).assertDoesNotExist()
 
         assertEquals("Open: ₹165,900", readText("promo_silver_open"))
-        composeRule.onNodeWithTag("promo_silver_move", useUnmergedTree = true).assertDoesNotExist()
+        assertEquals("• ₹0", readText("promo_silver_move"))
         composeRule.onNodeWithTag("promo_silver_close", useUnmergedTree = true).assertDoesNotExist()
 
         assertEquals("Open: $4,055.00", readText("promo_gold_cent_open"))
-        composeRule.onNodeWithTag("promo_gold_cent_move", useUnmergedTree = true).assertDoesNotExist()
+        assertEquals("• $0.00", readText("promo_gold_cent_move"))
         composeRule.onNodeWithTag("promo_gold_cent_close", useUnmergedTree = true).assertDoesNotExist()
 
         assertEquals("Open: $52.00", readText("promo_silver_cent_open"))
-        composeRule.onNodeWithTag("promo_silver_cent_move", useUnmergedTree = true).assertDoesNotExist()
+        assertEquals("• $0.00", readText("promo_silver_cent_move"))
         composeRule.onNodeWithTag("promo_silver_cent_close", useUnmergedTree = true).assertDoesNotExist()
 
         assertEquals("Open: ₹164,600", readText("promo_mcx_silver_open"))
-        composeRule.onNodeWithTag("promo_mcx_silver_move", useUnmergedTree = true).assertDoesNotExist()
+        assertEquals("• ₹0", readText("promo_mcx_silver_move"))
         composeRule.onNodeWithTag("promo_mcx_silver_close", useUnmergedTree = true).assertDoesNotExist()
         assertEquals("Open: ₹165,900", readText("promo_phys_silver_open"))
-        composeRule.onNodeWithTag("promo_phys_silver_move", useUnmergedTree = true).assertDoesNotExist()
+        assertEquals("• ₹0", readText("promo_phys_silver_move"))
         composeRule.onNodeWithTag("promo_phys_silver_close", useUnmergedTree = true).assertDoesNotExist()
         assertEquals("Open: $52.00", readText("promo_cent_silver_open"))
-        composeRule.onNodeWithTag("promo_cent_silver_move", useUnmergedTree = true).assertDoesNotExist()
+        assertEquals("• $0.00", readText("promo_cent_silver_move"))
         composeRule.onNodeWithTag("promo_cent_silver_close", useUnmergedTree = true).assertDoesNotExist()
         composeRule.onNodeWithTag("home_share_apk_btn", useUnmergedTree = true).assertDoesNotExist()
         composeRule.onNodeWithTag("home_save_apk_btn", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun tickDeltaAndLiveGraphOneSecondUpdate_tracksIncreaseDecreaseAndColors() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        com.example.widget.WidgetLiveTickerService.stopSharedTickerForTesting()
+        WidgetPriceTracker.resetForTesting(ctx)
+
+        val dateKey = "2026-12-17"
+        val feed0 = VijayBullionFeed(
+            goldBarRate10g = 146000.0,
+            silverBarRate1kg = 189000.0,
+            mcxGoldLtp = 142000.0,
+            mcxSilverLtp = 185000.0,
+            spotGoldBid = 4070.00,
+            spotSilverBid = 52.00,
+            spotInrBid = 93.90
+        )
+        WidgetPriceTracker.updateWithFeed(ctx, feed0, markRealApi = true, sessionDateKey = dateKey)
+        val initialDeltas = WidgetPriceTracker.getCachedTickDeltas(ctx)
+        assertEquals(0.0, initialDeltas.gold999, 0.001)
+        assertEquals(WidgetPriceTracker.COLOR_NEUTRAL, WidgetPriceTracker.colorForTickDelta(initialDeltas.gold999))
+        assertEquals("• ₹0", WidgetPriceTracker.formatTickDeltaLine(initialDeltas.gold999, twoDecimals = false, currencySymbol = "₹"))
+
+        // 1-second tick update: Gold & Spot Gold UP (+₹85, +$1.25), Silver & MCX Silver & Spot Silver DOWN (-₹120, -₹95, -$0.35)
+        val feed1 = feed0.copy(
+            goldBarRate10g = 146085.0,
+            silverBarRate1kg = 188880.0,
+            mcxGoldLtp = 142040.0,
+            mcxSilverLtp = 184905.0,
+            spotGoldBid = 4071.25,
+            spotSilverBid = 51.65,
+            spotInrBid = 93.94
+        )
+        val dirs1 = WidgetPriceTracker.updateWithFeed(ctx, feed1, markRealApi = true, sessionDateKey = dateKey)
+        val deltas1 = WidgetPriceTracker.getCachedTickDeltas(ctx)
+
+        assertEquals(85.0, deltas1.gold999, 0.01)
+        assertEquals(-120.0, deltas1.silver1kg, 0.01)
+        assertEquals(40.0, deltas1.mcxGold, 0.01)
+        assertEquals(-95.0, deltas1.mcxSilver, 0.01)
+        assertEquals(1.25, deltas1.spotGoldCent, 0.001)
+        assertEquals(-0.35, deltas1.spotSilverCent, 0.001)
+
+        assertEquals(WidgetPriceTracker.COLOR_UP, WidgetPriceTracker.colorForTickDelta(deltas1.gold999))
+        assertEquals(WidgetPriceTracker.COLOR_DOWN, WidgetPriceTracker.colorForTickDelta(deltas1.silver1kg))
+        assertEquals(WidgetPriceTracker.COLOR_UP, WidgetPriceTracker.colorForTickDelta(deltas1.spotGoldCent))
+        assertEquals(WidgetPriceTracker.COLOR_DOWN, WidgetPriceTracker.colorForTickDelta(deltas1.spotSilverCent))
+
+        // Flat poll on next second retains last non-zero tick delta
+        val dirsFlat = WidgetPriceTracker.updateWithFeed(ctx, feed1, markRealApi = true, sessionDateKey = dateKey)
+        val deltasFlat = WidgetPriceTracker.getCachedTickDeltas(ctx)
+        assertEquals(85.0, deltasFlat.gold999, 0.01)
+        assertEquals(-120.0, deltasFlat.silver1kg, 0.01)
+
+        val bullionDisplay = BullionAppWidgetProvider.formatBullionRatesForWidget(
+            feed = feed1,
+            marketOpen = true,
+            directions = dirsFlat,
+            tickDeltas = deltasFlat
+        )
+        assertEquals("▲ +₹85", bullionDisplay.goldTickMoveText)
+        assertEquals("▼ -₹120", bullionDisplay.silverTickMoveText)
+        assertEquals("▲ +$1.25", bullionDisplay.goldCentTickMoveText)
+        assertEquals("▼ -$0.35", bullionDisplay.silverCentTickMoveText)
+
+        val silverDisplay = SilverAppWidgetProvider.formatSilverRatesForWidget(
+            feed = feed1,
+            marketOpen = true,
+            physicalOpen = true,
+            directions = dirsFlat,
+            tickDeltas = deltasFlat
+        )
+        assertEquals("▼ -₹95", silverDisplay.mcxTickMoveText)
+        assertEquals("▼ -₹120", silverDisplay.physicalTickMoveText)
+        assertEquals("▼ -$0.35", silverDisplay.centTickMoveText)
+
+        // Verify 1-second graph history updates cleanly at 1000ms intervals
+        val goldPtsBefore = WidgetPriceTracker.loadGraphHistory(ctx, "gold_999").size
+        val silverPtsBefore = WidgetPriceTracker.loadGraphHistory(ctx, "silver_1kg").size
+        val t0 = System.currentTimeMillis() + 2_000L
+        WidgetPriceTracker.recordGraphPoints(ctx, 146095.0, 188860.0, t0)
+        WidgetPriceTracker.recordGraphPoints(ctx, 146102.0, 188850.0, t0 + 1000L)
+        WidgetPriceTracker.recordGraphPoints(ctx, 146110.0, 188840.0, t0 + 2000L)
+
+        val goldPts = WidgetPriceTracker.loadGraphHistory(ctx, "gold_999")
+        val silverPts = WidgetPriceTracker.loadGraphHistory(ctx, "silver_1kg")
+        assertEquals(goldPtsBefore + 3, goldPts.size)
+        assertEquals(silverPtsBefore + 3, silverPts.size)
+        assertEquals(146110.0, goldPts.last().price, 0.01)
+        assertEquals(188840.0, silverPts.last().price, 0.01)
+
+        val goldGraphDisplay = GoldGraphAppWidgetProvider.formatGoldGraphDisplay(
+            feed = feed1,
+            directions = dirs1,
+            points = goldPts,
+            tickDeltas = deltas1
+        )
+        assertEquals("▲ +₹85", goldGraphDisplay.tickMoveText)
+        assertEquals(85.0, goldGraphDisplay.tickDelta, 0.01)
+
+        val silverGraphDisplay = SilverGraphAppWidgetProvider.formatSilverGraphDisplay(
+            feed = feed1,
+            directions = dirs1,
+            points = silverPts,
+            tickDeltas = deltas1
+        )
+        assertEquals("▼ -₹120", silverGraphDisplay.tickMoveText)
+        assertEquals(-120.0, silverGraphDisplay.tickDelta, 0.01)
+
+        val goldBitmap = WidgetGraphBitmapRenderer.renderGraphBitmap(
+            points = goldPts,
+            currentPrice = feed1.goldBarRate10g,
+            prevClose = feed0.goldBarRate10g,
+            openPrice = feed0.goldBarRate10g,
+            direction = dirs1.gold999
+        )
+        assertTrue(goldBitmap.width > 200 && goldBitmap.height > 80)
     }
 
     @Test
@@ -844,6 +964,11 @@ class WidgetPriceTrackerRobolectricTest {
         composeRule.onNodeWithTag("live_tick_chart_canvas").assertExists()
         composeRule.onNodeWithTag("mcx_buy_mcx_gold").assertExists()
         composeRule.onNodeWithTag("mcx_sell_mcx_gold").assertExists()
+        composeRule.onNodeWithTag("charts_separate_graph_widgets_row").assertExists()
+        composeRule.onNodeWithTag("charts_pin_gold_graph_widget").assertExists()
+        composeRule.onNodeWithTag("charts_pin_silver_graph_widget").assertExists()
+        composeRule.onNodeWithTag("gold_graph_widget_card").assertExists()
+        composeRule.onNodeWithTag("silver_graph_widget_card").assertExists()
         composeRule.onNodeWithTag("gold_graph_widget_preview").assertExists()
         composeRule.onNodeWithTag("silver_graph_widget_preview").assertExists()
         composeRule.onNodeWithTag("pin_gold_graph_widget_button").assertExists()
@@ -900,6 +1025,7 @@ class WidgetPriceTrackerRobolectricTest {
         val service = org.robolectric.Robolectric.buildService(com.example.widget.WidgetLiveTickerService::class.java).get()
         val notification = service.buildForegroundNotification()
         assertEquals(R.drawable.ic_bullion_notification, notification.smallIcon.resId)
+        com.example.widget.WidgetLiveTickerService.stopSharedTickerForTesting()
     }
 
     @Test
@@ -1076,6 +1202,572 @@ class WidgetPriceTrackerRobolectricTest {
             com.example.util.AndroidOemOsFamily.ANDROID_AOSP,
             com.example.util.AndroidOemCompatibility.classifyOemOsFamily("motorola", "motorola", "U1TRS34", "motorola")
         )
+    }
+
+    @Test
+    fun sharedDailySession_lateOpeningDeviceAdoptsEarlierOpenPrevCloseAndWidestHighLow() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        WidgetPriceTracker.resetForTesting(ctx)
+
+        val dateKey = "2026-12-23"
+        val morningMs = 1_766_460_600_000L // 09:00 AM IST
+        val afternoonMs = morningMs + 5 * 3_600_000L // 02:00 PM IST
+
+        // Simulate grandpa opening app late at 2:00 PM IST — latches midday rates
+        val lateFeed = VijayBullionFeed(
+            goldBarRate10g = 130000.0,
+            goldBarBuy10g = 129900.0,
+            goldBarHigh10g = 130100.0,
+            goldBarLow10g = 129800.0,
+            silverBarRate1kg = 156000.0,
+            silverBarBuy1kg = 155800.0,
+            silverBarHigh1kg = 156100.0,
+            silverBarLow1kg = 155700.0,
+            mcxGoldLtp = 126500.0,
+            mcxGoldBid = 126450.0,
+            mcxGoldAsk = 126550.0,
+            mcxGoldHigh = 126600.0,
+            mcxGoldLow = 126300.0,
+            mcxSilverLtp = 152200.0,
+            mcxSilverBid = 152150.0,
+            mcxSilverAsk = 152250.0,
+            mcxSilverHigh = 152300.0,
+            mcxSilverLow = 152000.0,
+            spotGoldBid = 3655.0,
+            spotGoldAsk = 3656.0,
+            spotGoldHigh = 3657.0,
+            spotGoldLow = 3650.0,
+            spotSilverBid = 43.20,
+            spotSilverAsk = 43.25,
+            spotSilverHigh = 43.30,
+            spotSilverLow = 43.10,
+            spotInrBid = 92.60,
+            spotInrAsk = 92.65,
+            spotInrHigh = 92.68,
+            spotInrLow = 92.55
+        )
+        WidgetPriceTracker.updateWithFeed(ctx, lateFeed, markRealApi = true, sessionDateKey = dateKey)
+        val localBefore = WidgetPriceTracker.loadSessionOpenPrices(ctx)
+        WidgetPriceTracker.saveSessionOpenPrices(ctx, localBefore.copy(openRecordedAtMs = afternoonMs))
+
+        // Cloud session recorded at 9:00 AM IST with earlier Open, PrevClose, and wider High/Low
+        val sharedMorning = SharedDailySession(
+            sessionDateKey = dateKey,
+            openRecordedAtMs = morningMs,
+            opens = SessionOpenPrices(
+                sessionDateKey = dateKey,
+                gold999 = 128620.0,
+                silver1kg = 152140.0,
+                mcxGold = 125070.0,
+                mcxSilver = 150118.0,
+                spotGoldCent = 3637.58,
+                spotSilverCent = 42.66,
+                spotInr = 92.41,
+                openRecordedAtMs = morningMs
+            ),
+            prevCloses = MarketOpenBaselines(
+                sessionDateKey = dateKey,
+                gold999 = 128200.0,
+                silver1kg = 151800.0,
+                mcxGold = 124900.0,
+                mcxSilver = 149900.0,
+                spotGoldCent = 3628.0,
+                spotSilverCent = 42.40,
+                spotInr = 92.35
+            ),
+            highLow = DailyCommodityHighLow(
+                sessionDateKey = dateKey,
+                gold999High = 130450.0,
+                gold999Low = 128100.0,
+                silver1kgHigh = 156900.0,
+                silver1kgLow = 151500.0,
+                mcxGoldHigh = 126900.0,
+                mcxGoldLow = 124800.0,
+                mcxSilverHigh = 152800.0,
+                mcxSilverLow = 149700.0,
+                spotGoldHigh = 3662.0,
+                spotGoldLow = 3625.0,
+                spotSilverHigh = 43.50,
+                spotSilverLow = 42.20,
+                spotInrHigh = 92.80,
+                spotInrLow = 92.25
+            )
+        )
+
+        val changed = WidgetPriceTracker.applySharedDailySession(ctx, sharedMorning, lateFeed)
+        assertTrue(changed)
+
+        val syncedOpens = WidgetPriceTracker.loadSessionOpenPrices(ctx)
+        val syncedBaselines = WidgetPriceTracker.loadSessionBaselines(ctx)
+        val syncedHl = WidgetPriceTracker.loadDailyCommodityHighLow(ctx, dateKey)
+
+        assertEquals(128620.0, syncedOpens.gold999, 0.01)
+        assertEquals(152140.0, syncedOpens.silver1kg, 0.01)
+        assertEquals(125070.0, syncedOpens.mcxGold, 0.01)
+        assertEquals(150118.0, syncedOpens.mcxSilver, 0.01)
+        assertEquals(morningMs, syncedOpens.openRecordedAtMs)
+        assertEquals(128200.0, syncedBaselines.gold999, 0.01)
+        assertEquals(151800.0, syncedBaselines.silver1kg, 0.01)
+        assertEquals(130450.0, syncedHl.gold999High, 0.01)
+        assertEquals(128100.0, syncedHl.gold999Low, 0.01)
+        assertEquals(156900.0, syncedHl.silver1kgHigh, 0.01)
+        assertEquals(151500.0, syncedHl.silver1kgLow, 0.01)
+        assertEquals(126900.0, syncedHl.mcxGoldHigh, 0.01)
+        assertEquals(152800.0, syncedHl.mcxSilverHigh, 0.01)
+        assertEquals(3662.0, syncedHl.spotGoldHigh, 0.01)
+        assertEquals(43.50, syncedHl.spotSilverHigh, 0.01)
+        assertEquals(92.80, syncedHl.spotInrHigh, 0.01)
+
+        // Graph widgets must reflect exact synced Open and High/Low
+        val goldGraph = GoldGraphAppWidgetProvider.formatGoldGraphDisplay(
+            feed = lateFeed,
+            baselines = syncedBaselines,
+            sessionOpens = syncedOpens,
+            dailyHighLow = syncedHl
+        )
+        val silverGraph = SilverGraphAppWidgetProvider.formatSilverGraphDisplay(
+            feed = lateFeed,
+            baselines = syncedBaselines,
+            sessionOpens = syncedOpens,
+            dailyHighLow = syncedHl
+        )
+        assertEquals("Open: ₹128,620", goldGraph.openText)
+        assertTrue(goldGraph.highLowText.contains("H: ₹130,450"))
+        assertTrue(goldGraph.highLowText.contains("L: ₹128,100"))
+        assertEquals("Open: ₹152,140", silverGraph.openText)
+        assertTrue(silverGraph.highLowText.contains("H: ₹156,900"))
+        assertTrue(silverGraph.highLowText.contains("L: ₹151,500"))
+    }
+
+    @Test
+    fun coldDefaultFeed_doesNotPolluteDailyHighLowOnFreshInstall() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        WidgetPriceTracker.resetForTesting(ctx)
+
+        val dateKey = "2026-12-23"
+        val coldFeed = VijayBullionFeed()
+        assertTrue(VijayBullionApiClient.isColdDefaultFeed(coldFeed))
+
+        WidgetPriceTracker.updateWithFeed(ctx, coldFeed, markRealApi = false, sessionDateKey = dateKey)
+        val hlAfterCold = WidgetPriceTracker.loadDailyCommodityHighLow(ctx, dateKey)
+        assertEquals(0.0, hlAfterCold.gold999High, 0.01)
+        assertEquals(0.0, hlAfterCold.silver1kgHigh, 0.01)
+
+        val realFeed = VijayBullionFeed(
+            goldBarRate10g = 148250.0,
+            goldBarBuy10g = 147900.0,
+            goldBarHigh10g = 148900.0,
+            goldBarLow10g = 147500.0,
+            silverBarRate1kg = 191800.0,
+            silverBarBuy1kg = 191200.0,
+            silverBarHigh1kg = 192400.0,
+            silverBarLow1kg = 190900.0,
+            mcxGoldLtp = 143500.0,
+            mcxGoldBid = 143450.0,
+            mcxGoldAsk = 143550.0,
+            mcxGoldHigh = 144100.0,
+            mcxGoldLow = 143100.0,
+            mcxSilverLtp = 187400.0,
+            mcxSilverBid = 187300.0,
+            mcxSilverAsk = 187500.0,
+            mcxSilverHigh = 188000.0,
+            mcxSilverLow = 186900.0,
+            spotGoldBid = 4120.50,
+            spotGoldAsk = 4121.50,
+            spotGoldHigh = 4140.00,
+            spotGoldLow = 4105.00,
+            spotSilverBid = 54.15,
+            spotSilverAsk = 54.20,
+            spotSilverHigh = 54.80,
+            spotSilverLow = 53.70,
+            spotInrBid = 85.10,
+            spotInrAsk = 85.15,
+            spotInrHigh = 85.30,
+            spotInrLow = 84.95
+        )
+        WidgetPriceTracker.updateWithFeed(ctx, realFeed, markRealApi = true, sessionDateKey = dateKey)
+        val hlAfterReal = WidgetPriceTracker.loadDailyCommodityHighLow(ctx, dateKey)
+        assertEquals(148900.0, hlAfterReal.gold999High, 0.01)
+        assertEquals(147500.0, hlAfterReal.gold999Low, 0.01)
+        assertEquals(192400.0, hlAfterReal.silver1kgHigh, 0.01)
+        assertEquals(190900.0, hlAfterReal.silver1kgLow, 0.01)
+        assertEquals(144100.0, hlAfterReal.mcxGoldHigh, 0.01)
+        assertEquals(188000.0, hlAfterReal.mcxSilverHigh, 0.01)
+        assertEquals(4140.00, hlAfterReal.spotGoldHigh, 0.01)
+        assertEquals(54.80, hlAfterReal.spotSilverHigh, 0.01)
+        assertEquals(85.30, hlAfterReal.spotInrHigh, 0.01)
+    }
+
+    @Test
+    fun parseVotsBroadcast_capturesAndScalesPhysicalHighLowWithSingleTenRupeeMarkup() {
+        val raw = """
+            5824	GOLD 999	12860	12861	12910	12790
+            6093	SILVER 1KG	152100	152130	153200	151400
+        """.trimIndent()
+
+        val parsed = VijayBullionApiClient.parseVotsBroadcast(
+            raw = raw,
+            sourceLabel = "KRS Live Feed",
+            useRavindranCodes = true,
+            includeOfflineRates = false
+        )
+
+        // Gold 1g -> 10g scaling (x10) plus single +₹10 markup
+        assertEquals(128610.0, parsed.goldBarBuy10g, 0.01)
+        assertEquals(128620.0, parsed.goldBarRate10g, 0.01)
+        assertEquals(129110.0, parsed.goldBarHigh10g, 0.01)
+        assertEquals(127910.0, parsed.goldBarLow10g, 0.01)
+
+        // Silver 1kg plus single +₹10 markup
+        assertEquals(152110.0, parsed.silverBarBuy1kg, 0.01)
+        assertEquals(152140.0, parsed.silverBarRate1kg, 0.01)
+        assertEquals(153210.0, parsed.silverBarHigh1kg, 0.01)
+        assertEquals(151410.0, parsed.silverBarLow1kg, 0.01)
+    }
+
+    @Test
+    fun staleFeedWithoutRealApi_doesNotLatchNewSessionOpeningPrices() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        WidgetPriceTracker.resetForTesting(ctx)
+
+        val day1 = "2026-12-23"
+        val day2 = "2026-12-24"
+        val day1Feed = VijayBullionFeed(
+            goldBarRate10g = 128620.0,
+            silverBarRate1kg = 152000.0,
+            mcxGoldLtp = 126500.0,
+            mcxSilverLtp = 150200.0
+        )
+        WidgetPriceTracker.updateWithFeed(ctx, day1Feed, markRealApi = true, sessionDateKey = day1)
+
+        // Cold start on day2 with stale persisted feed (markRealApi = false) must NOT latch day2 open at 152000
+        WidgetPriceTracker.updateWithFeed(ctx, day1Feed, markRealApi = false, sessionDateKey = day2)
+        val opensBeforeReal = WidgetPriceTracker.loadSessionOpenPrices(ctx)
+        assertEquals(day1, opensBeforeReal.sessionDateKey)
+        assertEquals(152000.0, opensBeforeReal.silver1kg, 0.01)
+
+        // First real HTTP tick on day2 latches the true opening price 149500
+        val day2Real = day1Feed.copy(silverBarRate1kg = 149500.0)
+        WidgetPriceTracker.updateWithFeed(ctx, day2Real, markRealApi = true, sessionDateKey = day2)
+        val opensAfterReal = WidgetPriceTracker.loadSessionOpenPrices(ctx)
+        assertEquals(day2, opensAfterReal.sessionDateKey)
+        assertEquals(149500.0, opensAfterReal.silver1kg, 0.01)
+    }
+
+    @Test
+    fun adminOverrideOpeningPrices_pinsSilverOpenAt149500AndOverridesLateDeviceOpen() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        WidgetPriceTracker.resetForTesting(ctx)
+
+        val day = "2026-12-25"
+        val lateFeed = VijayBullionFeed(
+            goldBarRate10g = 128620.0,
+            silverBarRate1kg = 152000.0,
+            mcxGoldLtp = 126500.0,
+            mcxSilverLtp = 150500.0
+        )
+        // Simulate Grandpa's device latching the wrong 152000 open first
+        WidgetPriceTracker.updateWithFeed(ctx, lateFeed, markRealApi = true, sessionDateKey = day)
+        assertEquals(152000.0, WidgetPriceTracker.loadSessionOpenPrices(ctx).silver1kg, 0.01)
+
+        // Admin pins official opening Silver 1kg = 149500
+        val adminPinnedSession = WidgetPriceTracker.overrideSessionOpenPrices(
+            context = ctx,
+            gold999Open = 128500.0,
+            silver1kgOpen = 149500.0,
+            sessionDateKey = day
+        )
+        assertEquals(1L, adminPinnedSession.openRecordedAtMs)
+        assertEquals(149500.0, adminPinnedSession.opens.silver1kg, 0.01)
+        assertEquals(149500.0, adminPinnedSession.highLow.silver1kgLow, 0.01)
+
+        // Subsequent live tick at 152000 must NOT overwrite the pinned 149500 open
+        WidgetPriceTracker.updateWithFeed(ctx, lateFeed, markRealApi = true, sessionDateKey = day)
+        assertEquals(149500.0, WidgetPriceTracker.loadSessionOpenPrices(ctx).silver1kg, 0.01)
+
+        // Simulate a separate device with late 152000 open receiving the Admin-pinned cloud session
+        WidgetPriceTracker.resetForTesting(ctx)
+        WidgetPriceTracker.updateWithFeed(ctx, lateFeed, markRealApi = true, sessionDateKey = day)
+        assertEquals(152000.0, WidgetPriceTracker.loadSessionOpenPrices(ctx).silver1kg, 0.01)
+
+        val changed = WidgetPriceTracker.applySharedDailySession(ctx, adminPinnedSession, lateFeed)
+        assertTrue(changed)
+        assertEquals(149500.0, WidgetPriceTracker.loadSessionOpenPrices(ctx).silver1kg, 0.01)
+        assertEquals(1L, WidgetPriceTracker.loadSessionOpenPrices(ctx).openRecordedAtMs)
+        assertEquals(149500.0, WidgetPriceTracker.loadDailyCommodityHighLow(ctx, day).silver1kgLow, 0.01)
+    }
+
+    @Test
+    fun userAccountManager_phoneCreateDuplicateDetectionAndSignIn() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        com.example.util.UserAccountManager.init(ctx)
+
+        val created = com.example.util.UserAccountManager.createAccount(
+            username = "u9842212345",
+            name = "Trader 2345",
+            email = "",
+            phone = "+91 9842212345",
+            city = "Salem",
+            role = "Bullion Trader",
+            pin4Digit = "1234",
+            enableLockImmediately = false,
+            enableBiometric = false
+        )
+        assertEquals("u9842212345", created.username)
+
+        // Duplicate detection must match by last 10 digits regardless of +91 / spaces
+        val dup = com.example.util.UserAccountManager.findExistingAccount(
+            username = "",
+            email = "",
+            phone = "98422 12345"
+        )
+        org.junit.Assert.assertNotNull(dup)
+        assertEquals("u9842212345", dup?.username)
+
+        // Phone sign-in must work with 10 digits, formatted +91, or username
+        val (okDigits, errDigits) = com.example.util.UserAccountManager.signIn("9842212345")
+        assertTrue("Expected phone sign-in to succeed: $errDigits", okDigits)
+
+        val (okFormatted, errFormatted) = com.example.util.UserAccountManager.signIn("+91 98422 12345")
+        assertTrue("Expected formatted phone sign-in to succeed: $errFormatted", okFormatted)
+    }
+
+    @Test
+    fun dailySilverOpen_upgradesFromExtendedToPrimaryLiveFeed_andRollsOverNextDay() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        WidgetPriceTracker.resetForTesting(ctx)
+
+        val day1 = "2026-12-25"
+        val day2 = "2026-12-26"
+        val extendedFirst = VijayBullionFeed(
+            goldBarRate10g = 128800.0,
+            silverBarRate1kg = 152000.0,
+            mcxGoldLtp = 126500.0,
+            mcxSilverLtp = 150200.0,
+            priceSource = VijayBullionApiClient.EXTENDED_FEED_LABEL,
+            isOfflineFeedActive = false,
+            hasPrimaryLiveGold = false,
+            hasPrimaryLiveSilver = false
+        )
+        // Extended backup arrives first on day1
+        WidgetPriceTracker.updateWithFeed(ctx, extendedFirst, markRealApi = true, sessionDateKey = day1)
+        assertEquals(152000.0, WidgetPriceTracker.loadSessionOpenPrices(ctx).silver1kg, 0.01)
+
+        // Primary live feed arrives next with true opening price 149500 -> upgrades opening price
+        val primaryLiveDay1 = VijayBullionFeed(
+            goldBarRate10g = 128620.0,
+            silverBarRate1kg = 149500.0,
+            mcxGoldLtp = 126500.0,
+            mcxSilverLtp = 149400.0,
+            priceSource = VijayBullionApiClient.PRIMARY_FEED_LABEL,
+            isOfflineFeedActive = false,
+            hasPrimaryLiveGold = true,
+            hasPrimaryLiveSilver = true
+        )
+        WidgetPriceTracker.updateWithFeed(ctx, primaryLiveDay1, markRealApi = true, sessionDateKey = day1)
+        assertEquals(149500.0, WidgetPriceTracker.loadSessionOpenPrices(ctx).silver1kg, 0.01)
+        assertEquals(128620.0, WidgetPriceTracker.loadSessionOpenPrices(ctx).gold999, 0.01)
+
+        // Later intraday tick on day1 must NOT overwrite day1 primary opening price
+        WidgetPriceTracker.updateWithFeed(
+            ctx,
+            primaryLiveDay1.copy(silverBarRate1kg = 151100.0, goldBarRate10g = 129100.0),
+            markRealApi = true,
+            sessionDateKey = day1
+        )
+        assertEquals(149500.0, WidgetPriceTracker.loadSessionOpenPrices(ctx).silver1kg, 0.01)
+
+        // Even if day1 was Admin-pinned (openRecordedAtMs = 1L), day2 MUST roll over to day2's primary live silver price
+        WidgetPriceTracker.overrideSessionOpenPrices(ctx, silver1kgOpen = 149500.0, sessionDateKey = day1)
+        WidgetPriceTracker.updateWithFeed(
+            ctx,
+            primaryLiveDay1.copy(silverBarRate1kg = 153400.0, goldBarRate10g = 130200.0),
+            markRealApi = true,
+            sessionDateKey = day2
+        )
+        assertEquals(day2, WidgetPriceTracker.loadSessionOpenPrices(ctx).sessionDateKey)
+        assertEquals(153400.0, WidgetPriceTracker.loadSessionOpenPrices(ctx).silver1kg, 0.01)
+        assertEquals(130200.0, WidgetPriceTracker.loadSessionOpenPrices(ctx).gold999, 0.01)
+    }
+
+    @Test
+    fun offlineBullionFeed_parsesOfflineRatesWithMarkup_andBrandSanitizerRemovesDealerNames() {
+        val rawOffline = """
+            5821	GOLD OFFLINE	12860	12861	12900	12800
+            5874	SILVER OFFLINE	149480	149490	150100	149000
+        """.trimIndent()
+        val parsed = VijayBullionApiClient.parseVotsBroadcast(
+            raw = rawOffline,
+            sourceLabel = VijayBullionApiClient.EXTENDED_FEED_LABEL,
+            useRavindranCodes = true,
+            includeOfflineRates = true
+        )
+        assertTrue(parsed.isOfflineFeedActive)
+        assertTrue(parsed.hasPhysicalBullionQuotes)
+        assertEquals(128620.0, parsed.goldBarRate10g, 0.01)
+        assertEquals(149500.0, parsed.silverBarRate1kg, 0.01)
+        assertEquals(VijayBullionApiClient.EXTENDED_FEED_LABEL, parsed.priceSource)
+
+        val cleaned = com.example.util.BrandSanitizer.sanitizeForUserDisplay(
+            "Rates from Vijay Bullion and Ravindran Jewelry (bijay bullion / ravindranjewellers.in)"
+        )
+        assertFalse(cleaned.contains("vijay", ignoreCase = true))
+        assertFalse(cleaned.contains("bijay", ignoreCase = true))
+        assertFalse(cleaned.contains("ravindran", ignoreCase = true))
+    }
+
+    @Test
+    fun staleSessionOpens_doNotPolluteNextDayHighLow_inUpdateWithFeed() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val yesterday = "2026-12-24"
+        val today = "2026-12-25"
+
+        // Save yesterday's extreme opening prices (within 10% band of today's price)
+        WidgetPriceTracker.saveSessionOpenPrices(
+            ctx,
+            SessionOpenPrices(
+                sessionDateKey = yesterday,
+                gold999 = 132000.0,
+                silver1kg = 158000.0,
+                mcxGold = 131800.0,
+                mcxSilver = 157500.0,
+                spotGoldCent = 4200.0,
+                spotSilverCent = 52.0,
+                spotInr = 86.0
+            )
+        )
+
+        // Feed on new day while server is explicitly closed (so rollover does not overwrite yesterday's opens yet)
+        val todayFeed = VijayBullionFeed(
+            goldBarRate10g = 128620.0,
+            goldBarBuy10g = 128580.0,
+            goldBarHigh10g = 128900.0,
+            goldBarLow10g = 128400.0,
+            silverBarRate1kg = 149500.0,
+            silverBarBuy1kg = 149400.0,
+            silverBarHigh1kg = 150200.0,
+            silverBarLow1kg = 149100.0,
+            mcxGoldLtp = 128500.0,
+            mcxGoldBid = 128480.0,
+            mcxGoldAsk = 128520.0,
+            mcxGoldHigh = 128700.0,
+            mcxGoldLow = 128300.0,
+            mcxSilverLtp = 149300.0,
+            mcxSilverBid = 149250.0,
+            mcxSilverAsk = 149350.0,
+            mcxSilverHigh = 149900.0,
+            mcxSilverLow = 148900.0,
+            spotGoldBid = 4050.0,
+            spotGoldAsk = 4051.0,
+            spotGoldHigh = 4065.0,
+            spotGoldLow = 4040.0,
+            spotSilverBid = 49.50,
+            spotSilverAsk = 49.55,
+            spotSilverHigh = 50.10,
+            spotSilverLow = 49.20,
+            spotInrBid = 84.50,
+            spotInrAsk = 84.55,
+            spotInrHigh = 84.80,
+            spotInrLow = 84.30,
+            hasPhysicalBullionQuotes = true,
+            isServerExplicitlyClosed = true,
+            isBroadcastOpen = false,
+            isOfflineFeedActive = true,
+            priceSource = VijayBullionApiClient.EXTENDED_FEED_LABEL
+        )
+
+        WidgetPriceTracker.updateWithFeed(
+            context = ctx,
+            newFeed = todayFeed,
+            markRealApi = true,
+            sessionDateKey = today
+        )
+
+        val hl = WidgetPriceTracker.loadDailyCommodityHighLow(ctx, today)
+        assertEquals(128900.0, hl.gold999High, 0.01)
+        assertEquals(150200.0, hl.silver1kgHigh, 0.01)
+        assertEquals(128700.0, hl.mcxGoldHigh, 0.01)
+        assertEquals(149900.0, hl.mcxSilverHigh, 0.01)
+        assertEquals(4065.0, hl.spotGoldHigh, 0.01)
+        assertEquals(50.10, hl.spotSilverHigh, 0.01)
+        assertEquals(84.80, hl.spotInrHigh, 0.01)
+    }
+
+    @Test
+    fun appLockRemoval_neverLocksPersistedUser_andSetAppLockEnabledIsNoOp() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = ctx.getSharedPreferences("krs_bullion_individual_account_prefs", Context.MODE_PRIVATE)
+        val persistedJson = """
+            {
+              "id": "u_legacy_lock",
+              "username": "grandpa_user",
+              "name": "Legacy User",
+              "email": "",
+              "phone": "9876543210",
+              "city": "Salem",
+              "role": "Bullion Trader",
+              "pin4Digit": "4321",
+              "isAppLockEnabled": true,
+              "isBiometricEnabled": true,
+              "isDarkMode": true
+            }
+        """.trimIndent()
+        prefs.edit()
+            .putString("my_profile_json", persistedJson)
+            .putBoolean("onboarding_done_flag", true)
+            .apply()
+
+        UserAccountManager.init(ctx)
+        assertFalse(UserAccountManager.isAppLocked.value)
+
+        UserAccountManager.setAppLockEnabled(true, pin = "5678")
+        assertFalse(UserAccountManager.isAppLocked.value)
+        assertFalse(UserAccountManager.currentUser.value?.isAppLockEnabled ?: true)
+
+        UserAccountManager.changePin("9999")
+        assertFalse(UserAccountManager.isAppLocked.value)
+        assertFalse(UserAccountManager.currentUser.value?.isAppLockEnabled ?: true)
+
+        UserAccountManager.lockApp()
+        assertFalse(UserAccountManager.isAppLocked.value)
+    }
+
+    @Test
+    fun liveTickChart_displaysOpenCloseHighAndLowReadouts() {
+        val contract = CommodityContract(
+            id = "silver_1kg",
+            symbol = "SILVER 1KG",
+            name = "Silver 1kg",
+            expiry = "SPOT",
+            type = CommodityType.SILVER,
+            unit = ContractUnit.KILOGRAM,
+            ltp = 150000.0,
+            previousClose = 149000.0,
+            high = 151200.0,
+            low = 148800.0,
+            open = 149500.0,
+            volume = 1000,
+            openInterest = 500,
+            bidPrice = 149950.0,
+            bidQty = 10,
+            askPrice = 150000.0,
+            askQty = 10,
+            lastTickDirection = PriceTickDirection.UP
+        )
+        composeRule.setContent {
+            KrsBullionTheme(darkTheme = true) {
+                LiveTickChart(
+                    contract = contract,
+                    selectedRange = "1s LIVE",
+                    onSelectRange = {},
+                    historyPoints = listOf(PricePoint(1L, 149500.0))
+                )
+            }
+        }
+        composeRule.onNodeWithTag("live_tick_chart_open_close").assertIsDisplayed()
+        composeRule.onNodeWithTag("live_tick_chart_high_low").assertIsDisplayed()
+        composeRule.onNodeWithText("Open: ₹149,500 • Close: ₹149,000").assertIsDisplayed()
+        composeRule.onNodeWithText("H: ₹151,200 • L: ₹148,800").assertIsDisplayed()
     }
 }
 

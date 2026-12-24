@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.util.Log
 import com.example.util.AppCrashlyticsManager
 import com.example.util.NotificationHelper
+import kotlinx.coroutines.launch
 
 class KrsApplication : Application() {
 
@@ -37,6 +38,20 @@ class KrsApplication : Application() {
                 startedActivitiesCount = (startedActivitiesCount - 1).coerceAtLeast(0)
                 if (startedActivitiesCount == 0) {
                     isAppInForeground = false
+                    val appCtx = applicationContext
+                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                        runCatching {
+                            if (com.example.widget.WidgetPriceTracker.hasActiveWidgetsCached(appCtx)) {
+                                val feed = com.example.widget.WidgetPriceTracker.loadLastFeed(appCtx)
+                                val dirs = com.example.widget.WidgetPriceTracker.getCachedDirections(appCtx)
+                                val synced = com.example.widget.WidgetPriceTracker.hasReceivedRealResponse(appCtx)
+                                com.example.widget.BullionAppWidgetProvider.updateAllWidgetsWithDirections(appCtx, feed, dirs, synced)
+                                com.example.widget.SilverAppWidgetProvider.updateAllWidgetsWithDirections(appCtx, feed, dirs, synced)
+                                com.example.widget.GoldGraphAppWidgetProvider.updateAllWidgetsWithDirections(appCtx, feed, dirs, synced)
+                                com.example.widget.SilverGraphAppWidgetProvider.updateAllWidgetsWithDirections(appCtx, feed, dirs, synced)
+                            }
+                        }
+                    }
                 }
             }
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
@@ -45,10 +60,19 @@ class KrsApplication : Application() {
 
         installUncaughtExceptionLogger()
 
-        runCatching {
-            NotificationHelper.createNotificationChannel(this)
-        }.onFailure { t ->
-            Log.w("KrsApplication", "Notification channel pre-init skipped: ${t.message}")
+        kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
+        ).launch {
+            runCatching {
+                com.example.ui.components.prewarmPromoDiskSnapshot(this@KrsApplication)
+            }
+            runCatching {
+                NotificationHelper.createNotificationChannel(this@KrsApplication)
+                com.example.util.MarketSessionAlertScheduler.scheduleNextAlerts(this@KrsApplication)
+                com.example.util.MarketSessionAlertScheduler.checkAndDispatchDueSessionAlert(this@KrsApplication)
+            }.onFailure { t ->
+                Log.w("KrsApplication", "Notification channel/schedule pre-init skipped: ${t.message}")
+            }
         }
     }
 

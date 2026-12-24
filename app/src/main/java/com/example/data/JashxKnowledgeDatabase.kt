@@ -171,8 +171,11 @@ object JashxKnowledgeDatabase {
             source = "KRS $statusTag",
             pubDate = "${marketStatusMode.label} • $istTime"
         )
-        val existingTail = _liveTrendingFeeds.value.filterNot { it.category.startsWith("BULLION LIVE") }
-        _liveTrendingFeeds.value = listOf(bullionCard) + existingTail
+        val currentList = _liveTrendingFeeds.value
+        if (currentList.firstOrNull() != bullionCard) {
+            val existingTail = currentList.filterNot { it.category.startsWith("BULLION LIVE") }
+            _liveTrendingFeeds.value = listOf(bullionCard) + existingTail
+        }
     }
 
     fun refreshLiveFeedsAsync(force: Boolean = false) {

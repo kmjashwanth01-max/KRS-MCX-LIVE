@@ -26,11 +26,11 @@ fun AllContractsListView(
     modifier: Modifier = Modifier
 ) {
     val isDark = LocalIsDarkTheme.current
-    LiquidGlassCard(
+    TerminalCard(
         shape = RoundedCornerShape(20.dp),
         isDarkMode = isDark,
         elevated = true,
-        borderWidth = 0.9.dp,
+        borderWidth = 1.dp,
         modifier = modifier
             .fillMaxWidth()
             .testTag("all_contracts_list_card")

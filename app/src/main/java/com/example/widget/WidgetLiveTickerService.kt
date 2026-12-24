@@ -62,6 +62,9 @@ class WidgetLiveTickerService : Service() {
         @Volatile
         private var lastOffHoursMcxMs: Long = 0L
 
+        @Volatile
+        private var lastObservedScheduledOpenInWidget: Boolean? = null
+
         fun ensureRunning(
             context: Context,
             fromForeground: Boolean = KrsApplication.isAppInForeground
@@ -128,6 +131,12 @@ class WidgetLiveTickerService : Service() {
             }
         }
 
+        internal fun stopSharedTickerForTesting() {
+            sharedTickerJob?.cancel()
+            sharedTickerJob = null
+            isRunning = false
+        }
+
         internal suspend fun pollOnceAndBroadcastWidgets(
             appCtx: Context,
             forceManual: Boolean = false
@@ -136,7 +145,7 @@ class WidgetLiveTickerService : Service() {
             val cal = McxRatesRepository.getIstCalendar()
             val isLiveWindow = McxRatesRepository.isMcxMarketOpenForCalendar(cal)
             val lastKnown = WidgetPriceTracker.loadLastFeed(appCtx)
-            val shouldPollMcx = forceManual || isLiveWindow || (cycleStartMs - lastOffHoursMcxMs >= 5_000L)
+            val shouldPollMcx = true
 
             var currentFeed: VijayBullionFeed = lastKnown
             var synced = false
@@ -144,11 +153,16 @@ class WidgetLiveTickerService : Service() {
             if (shouldPollMcx) {
                 if (!isLiveWindow) lastOffHoursMcxMs = cycleStartMs
                 val rawFeed = withTimeoutOrNull(1850L) {
-                    VijayBullionApiClient.fetchLatestBroadcast()
+                    VijayBullionApiClient.fetchLatestBroadcast(isMarketOpen = isLiveWindow)
                 }
                 if (rawFeed != null) {
+                    val effectiveRaw = if (!isLiveWindow && rawFeed.priceSource.contains("Extended", ignoreCase = true)) {
+                        rawFeed.copy(isOfflineFeedActive = true)
+                    } else {
+                        rawFeed
+                    }
                     currentFeed = VijayBullionApiClient.autoCorrectAndValidateFeed(
-                        rawFeed.copy(isOfflineFeedActive = false),
+                        effectiveRaw,
                         lastKnown
                     )
                     synced = true
@@ -171,6 +185,28 @@ class WidgetLiveTickerService : Service() {
             }
 
             val feedToRender = if (synced) currentFeed else lastKnown
+            runCatching {
+                val prevWidgetOpen = lastObservedScheduledOpenInWidget
+                lastObservedScheduledOpenInWidget = isLiveWindow
+                val firedTransition = if (prevWidgetOpen != null && prevWidgetOpen != isLiveWindow) {
+                    com.example.util.MarketSessionAlertScheduler.onLiveMarketTransition(
+                        context = appCtx,
+                        previouslyScheduledOpen = prevWidgetOpen,
+                        currentlyScheduledOpen = isLiveWindow,
+                        nowIst = cal,
+                        goldRate10g = feedToRender.goldBarRate10g,
+                        silverRate1kg = feedToRender.silverBarRate1kg
+                    )
+                } else false
+                if (!firedTransition) {
+                    com.example.util.MarketSessionAlertScheduler.checkAndDispatchDueSessionAlert(
+                        context = appCtx,
+                        nowIst = cal,
+                        goldRate10g = feedToRender.goldBarRate10g,
+                        silverRate1kg = feedToRender.silverBarRate1kg
+                    )
+                }
+            }
             // Record ticks / update directions ONCE for this cycle before pushing views
             val dirs = WidgetPriceTracker.updateWithFeed(
                 context = appCtx,
@@ -186,8 +222,8 @@ class WidgetLiveTickerService : Service() {
         private suspend fun runSharedTickerLoop(appCtx: Context) {
             while (coordinatorScope.isActive) {
                 val cycleStartMs = System.currentTimeMillis()
-                if (!WidgetPriceTracker.hasActiveWidgetsCached(appCtx)) {
-                    delay(4_000L)
+                if (isRunning || !WidgetPriceTracker.hasActiveWidgetsCached(appCtx)) {
+                    delay(if (isRunning) 1_000L else 4_000L)
                     continue
                 }
                 if (WidgetPriceTracker.shouldBackgroundServicePoll()) {
@@ -199,11 +235,8 @@ class WidgetLiveTickerService : Service() {
                     }
                 }
                 val elapsed = System.currentTimeMillis() - cycleStartMs
-                val isLiveWindow = McxRatesRepository.isMcxMarketOpenForCalendar(
-                    McxRatesRepository.getIstCalendar()
-                )
-                val targetDelay = if (isLiveWindow) 1_000L else 5_000L
-                val sleepMs = (targetDelay - elapsed).coerceIn(250L, targetDelay)
+                val targetDelay = 1_000L
+                val sleepMs = (targetDelay - elapsed).coerceIn(200L, targetDelay)
                 delay(sleepMs)
             }
         }
@@ -317,11 +350,8 @@ class WidgetLiveTickerService : Service() {
                     }
                 }
                 val elapsed = System.currentTimeMillis() - cycleStartMs
-                val isLiveWindow = McxRatesRepository.isMcxMarketOpenForCalendar(
-                    McxRatesRepository.getIstCalendar()
-                )
-                val targetDelay = if (isLiveWindow) 1_000L else 5_000L
-                val sleepMs = (targetDelay - elapsed).coerceIn(250L, targetDelay)
+                val targetDelay = 1_000L
+                val sleepMs = (targetDelay - elapsed).coerceIn(200L, targetDelay)
                 delay(sleepMs)
             }
         }

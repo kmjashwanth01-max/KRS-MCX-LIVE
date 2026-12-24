@@ -126,7 +126,7 @@
                     android:includeFontPadding="false"
                     android:maxLines="1"
                     android:text="GOLD 999 (10g)"
-                    android:textColor="#E8C15A"
+                    android:textColor="#FFD700"
                     android:textSize="10.5sp"
                     android:textStyle="bold" />
 
@@ -134,31 +134,39 @@
                     android:id="@+id/widget_gold_price"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
+                    android:layout_marginTop="1dp"
                     android:includeFontPadding="false"
                     android:maxLines="1"
                     android:text="₹1,46,040"
                     android:textColor="#FFFFFF"
-                    android:textSize="17sp"
+                    android:textSize="16sp"
                     android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/widget_gold_move"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:visibility="gone" />
+                    android:layout_marginTop="1dp"
+                    android:ellipsize="end"
+                    android:includeFontPadding="false"
+                    android:maxLines="1"
+                    android:text="• ₹0"
+                    android:textColor="#B0B8C4"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    android:visibility="visible" />
 
                 <TextView
                     android:id="@+id/widget_gold_chg"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
+                    android:layout_marginTop="1dp"
                     android:ellipsize="end"
                     android:includeFontPadding="false"
                     android:maxLines="1"
                     android:text="Open: ₹1,46,040"
                     android:textColor="#CBD5E1"
-                    android:textSize="10.5sp"
+                    android:textSize="9.5sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -196,31 +204,39 @@
                     android:id="@+id/widget_silver_price"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
+                    android:layout_marginTop="1dp"
                     android:includeFontPadding="false"
                     android:maxLines="1"
                     android:text="₹1,89,240"
                     android:textColor="#FFFFFF"
-                    android:textSize="17sp"
+                    android:textSize="16sp"
                     android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/widget_silver_move"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:visibility="gone" />
+                    android:layout_marginTop="1dp"
+                    android:ellipsize="end"
+                    android:includeFontPadding="false"
+                    android:maxLines="1"
+                    android:text="• ₹0"
+                    android:textColor="#B0B8C4"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    android:visibility="visible" />
 
                 <TextView
                     android:id="@+id/widget_silver_chg"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
+                    android:layout_marginTop="1dp"
                     android:ellipsize="end"
                     android:includeFontPadding="false"
                     android:maxLines="1"
                     android:text="Open: ₹1,89,240"
                     android:textColor="#CBD5E1"
-                    android:textSize="10.5sp"
+                    android:textSize="9.5sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -259,7 +275,7 @@
                     android:includeFontPadding="false"
                     android:maxLines="1"
                     android:text="GOLD CENT ($)"
-                    android:textColor="#E8C15A"
+                    android:textColor="#FFD700"
                     android:textSize="10.5sp"
                     android:textStyle="bold" />
 
@@ -267,31 +283,39 @@
                     android:id="@+id/widget_mcx_gold_price"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
+                    android:layout_marginTop="1dp"
                     android:includeFontPadding="false"
                     android:maxLines="1"
                     android:text="$4,070.77"
                     android:textColor="#FFFFFF"
-                    android:textSize="17sp"
+                    android:textSize="16sp"
                     android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/widget_mcx_gold_move"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:visibility="gone" />
+                    android:layout_marginTop="1dp"
+                    android:ellipsize="end"
+                    android:includeFontPadding="false"
+                    android:maxLines="1"
+                    android:text="• $0.00"
+                    android:textColor="#B0B8C4"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    android:visibility="visible" />
 
                 <TextView
                     android:id="@+id/widget_mcx_gold_chg"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
+                    android:layout_marginTop="1dp"
                     android:ellipsize="end"
                     android:includeFontPadding="false"
                     android:maxLines="1"
                     android:text="Open: $4,070.77"
                     android:textColor="#CBD5E1"
-                    android:textSize="10.5sp"
+                    android:textSize="9.5sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -329,31 +353,39 @@
                     android:id="@+id/widget_mcx_silver_price"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
+                    android:layout_marginTop="1dp"
                     android:includeFontPadding="false"
                     android:maxLines="1"
                     android:text="$52.01"
                     android:textColor="#FFFFFF"
-                    android:textSize="17sp"
+                    android:textSize="16sp"
                     android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/widget_mcx_silver_move"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:visibility="gone" />
+                    android:layout_marginTop="1dp"
+                    android:ellipsize="end"
+                    android:includeFontPadding="false"
+                    android:maxLines="1"
+                    android:text="• $0.00"
+                    android:textColor="#B0B8C4"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    android:visibility="visible" />
 
                 <TextView
                     android:id="@+id/widget_mcx_silver_chg"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
+                    android:layout_marginTop="1dp"
                     android:ellipsize="end"
                     android:includeFontPadding="false"
                     android:maxLines="1"
                     android:text="Open: $52.01"
                     android:textColor="#CBD5E1"
-                    android:textSize="10.5sp"
+                    android:textSize="9.5sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -391,7 +423,7 @@
             android:layout_height="wrap_content"
             android:includeFontPadding="false"
             android:text="By Jashwanth"
-            android:textColor="#D9E8C15A"
+            android:textColor="#E6FFD700"
             android:textSize="10.5sp"
             android:textStyle="bold" />
     </LinearLayout>

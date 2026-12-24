@@ -12,7 +12,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -37,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -45,6 +45,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,17 +60,15 @@ import android.widget.Toast
 import com.example.model.*
 import com.example.ui.components.*
 import com.example.ui.theme.*
-import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeSource
-import dev.chrisbanes.haze.rememberHazeState
 import com.example.util.AndroidOemCompatibility
 import com.example.util.AppCheckUtil
-import com.example.util.BiometricAuthManager
 import com.example.util.NotificationHelper
 import com.example.viewmodel.McxViewModel
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class MainActivity : androidx.appcompat.app.AppCompatActivity() {
@@ -96,81 +96,100 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
             android.util.Log.e("MainActivity", "UserAccountManager init failed", t)
         }
 
-        // 3. Setup Notification Channel safely
-        try {
-            NotificationHelper.createNotificationChannel(this)
-        } catch (t: Throwable) {
-            android.util.Log.e("MainActivity", "NotificationHelper init failed", t)
+        // 3. Setup Notification Channel & Daily Market Open/Close Alerts off the Main Thread
+        val appCtxForInit = applicationContext
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                NotificationHelper.createNotificationChannel(appCtxForInit)
+                com.example.util.MarketSessionAlertScheduler.scheduleNextAlerts(appCtxForInit)
+            } catch (t: Throwable) {
+                android.util.Log.e("MainActivity", "NotificationHelper init failed", t)
+            }
         }
 
         setContent {
             val context = androidx.compose.ui.platform.LocalContext.current
 
-            val locationPermissionLauncher = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.RequestMultiplePermissions()
-            ) { _ ->
-                try {
-                    com.example.util.LocationServiceManager.refreshLocation(context)
-                } catch (_: Throwable) {}
-            }
-
             val notificationPermissionLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestPermission()
-            ) { _ -> }
+            ) { granted ->
+                if (granted) {
+                    runCatching {
+                        com.example.util.MarketSessionAlertScheduler.scheduleNextAlerts(context)
+                        com.example.util.MarketSessionAlertScheduler.checkAndDispatchDueSessionAlert(context)
+                    }
+                }
+            }
+
+            val startupPermissionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestMultiplePermissions()
+            ) { results ->
+                runCatching {
+                    com.example.util.LocationServiceManager.refreshLocation(context)
+                }
+                val notifGranted = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    results[Manifest.permission.POST_NOTIFICATIONS] == true) ||
+                    NotificationHelper.hasPostNotificationsPermission(context)
+                if (notifGranted) {
+                    runCatching {
+                        com.example.util.MarketSessionAlertScheduler.scheduleNextAlerts(context)
+                        com.example.util.MarketSessionAlertScheduler.checkAndDispatchDueSessionAlert(context)
+                    }
+                }
+            }
 
             val viewModel: McxViewModel = viewModel(
                 factory = McxViewModel.provideFactory(application)
             )
             val isDarkMode by viewModel.isDarkMode.collectAsState()
-            val supportsHardwareBlur = remember(context) {
-                AndroidOemCompatibility.isHardwareBlurSupported(context)
-            }
-            SideEffect {
+            LaunchedEffect(isDarkMode) {
                 AndroidOemCompatibility.applyUniversalEdgeToEdge(this@MainActivity, isDarkMode)
             }
-            CompositionLocalProvider(LocalLiquidBlurSupported provides supportsHardwareBlur) {
-                KrsBullionTheme(darkTheme = isDarkMode) {
-                    MainAppScreen(
-                    viewModel = viewModel,
-                    onRequestLocationPermission = {
-                        try {
-                            if (!com.example.util.LocationServiceManager.hasLocationPermission(context)) {
-                                locationPermissionLauncher.launch(
-                                    arrayOf(
-                                        Manifest.permission.ACCESS_FINE_LOCATION,
-                                        Manifest.permission.ACCESS_COARSE_LOCATION
+            KrsBullionTheme(darkTheme = isDarkMode) {
+                MainAppScreen(
+                        viewModel = viewModel,
+                        onRequestLocationPermission = {
+                            try {
+                                if (!com.example.util.LocationServiceManager.hasLocationPermission(context)) {
+                                    startupPermissionLauncher.launch(
+                                        arrayOf(
+                                            Manifest.permission.ACCESS_FINE_LOCATION,
+                                            Manifest.permission.ACCESS_COARSE_LOCATION
+                                        )
                                     )
-                                )
-                            } else {
-                                com.example.util.LocationServiceManager.refreshLocation(context)
-                            }
-                        } catch (_: Throwable) {}
-                    },
-                    onRequestStartupPermissions = {
-                        try {
-                            val hasLocationPerm = com.example.util.LocationServiceManager.hasLocationPermission(context)
-                            if (hasLocationPerm) {
-                                com.example.util.LocationServiceManager.refreshLocation(context)
-                            }
-                            if (!hasLocationPerm) {
-                                locationPermissionLauncher.launch(
-                                    arrayOf(
-                                        Manifest.permission.ACCESS_FINE_LOCATION,
-                                        Manifest.permission.ACCESS_COARSE_LOCATION
-                                    )
-                                )
-                            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                ContextCompat.checkSelfPermission(
-                                    context,
-                                    Manifest.permission.POST_NOTIFICATIONS
-                                ) != PackageManager.PERMISSION_GRANTED
-                            ) {
-                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            }
-                        } catch (_: Throwable) {}
-                    }
-                )
-                }
+                                } else {
+                                    com.example.util.LocationServiceManager.refreshLocation(context)
+                                }
+                            } catch (_: Throwable) {}
+                        },
+                        onRequestStartupPermissions = {
+                            try {
+                                val hasLocationPerm = com.example.util.LocationServiceManager.hasLocationPermission(context)
+                                if (hasLocationPerm) {
+                                    com.example.util.LocationServiceManager.refreshLocation(context)
+                                }
+                                val missingPermissions = buildList {
+                                    if (!hasLocationPerm) {
+                                        add(Manifest.permission.ACCESS_FINE_LOCATION)
+                                        add(Manifest.permission.ACCESS_COARSE_LOCATION)
+                                    }
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                        !NotificationHelper.hasPostNotificationsPermission(context)
+                                    ) {
+                                        add(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                }
+                                if (missingPermissions.size == 1 &&
+                                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    missingPermissions.first() == Manifest.permission.POST_NOTIFICATIONS
+                                ) {
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else if (missingPermissions.isNotEmpty()) {
+                                    startupPermissionLauncher.launch(missingPermissions.toTypedArray())
+                                }
+                            } catch (_: Throwable) {}
+                        }
+                    )
             }
         }
     }
@@ -187,10 +206,13 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
             val appCtx = applicationContext
             lifecycleScope.launch(Dispatchers.IO) {
                 try {
+                    val hasPinnedWidgets = com.example.widget.WidgetPriceTracker.hasActiveWidgetsCached(appCtx, forceRefresh = true)
                     com.example.widget.WidgetLiveTickerService.startSharedWidgetTicker(
                         appCtx,
-                        fromForeground = false
+                        fromForeground = hasPinnedWidgets
                     )
+                    com.example.util.MarketSessionAlertScheduler.checkAndDispatchDueSessionAlert(appCtx)
+                    com.example.util.MarketSessionAlertScheduler.scheduleNextAlerts(appCtx)
                     com.example.util.AppDiagnosticsManager.checkAndTriggerAutomaticDailySummary(appCtx)
                 } catch (t: Throwable) {
                     android.util.Log.e("MainActivity", "Background resume sync failed", t)
@@ -223,7 +245,6 @@ fun MainAppScreen(
     var showAlertModal by remember { mutableStateOf(false) }
     var chartRange by remember { mutableStateOf("1s LIVE") }
     var showSettingsModal by remember { mutableStateOf(false) }
-    var showCreateAccountFromLock by remember { mutableStateOf(false) }
     var showCreateAccountFromTools by remember { mutableStateOf(false) }
     var toolsSubTab by remember { mutableIntStateOf(0) }
     var marketDepthContractId by remember { mutableStateOf<String?>(null) }
@@ -275,9 +296,14 @@ fun MainAppScreen(
     val isAdminAccount = isVerifiedCloudAdmin ||
         com.example.data.repository.AdminCloudDatabaseRepository.isAuthorizedAdminEmail(currentUser?.email)
 
-    LaunchedEffect(isVerifiedCloudAdmin, firebaseAuthEmail) {
-        if (isVerifiedCloudAdmin) {
-            viewModel.onAdminAuthVerified()
+    val isAdminDirectoryVisible = (isAdminAccount || isVerifiedCloudAdmin) &&
+        ((selectedTab == 3 && toolsSubTab == 0) || showSettingsModal)
+    DisposableEffect(isAdminDirectoryVisible, isVerifiedCloudAdmin) {
+        viewModel.setAdminDirectoryActive(isAdminDirectoryVisible)
+        onDispose {
+            if (isAdminDirectoryVisible) {
+                viewModel.setAdminDirectoryActive(false)
+            }
         }
     }
 
@@ -292,35 +318,33 @@ fun MainAppScreen(
                     viewModel.refreshAnnouncements()
                 }
             }
-            4 -> {
-                if ((now - tabRefreshTimestamps[1]) >= 20_000L) {
+            3 -> {
+                if ((now - tabRefreshTimestamps[1]) >= 60_000L) {
                     tabRefreshTimestamps[1] = now
                     com.example.util.UserAccountManager.syncAllAccountsToCloudNow(force = false)
                 }
                 if (toolsSubTab == 0 && (isAdminAccount || isVerifiedCloudAdmin)) {
                     val adminJustVerified = isVerifiedCloudAdmin && !lastVerifiedAdminForTabLoad
-                    if (adminJustVerified || (now - tabRefreshTimestamps[2]) >= 20_000L) {
+                    if (adminJustVerified || (now - tabRefreshTimestamps[2]) >= 60_000L) {
                         lastVerifiedAdminForTabLoad = isVerifiedCloudAdmin
                         tabRefreshTimestamps[2] = now
-                        viewModel.loadCloudUserAccountsForAdmin()
-                        viewModel.loadAppInstallationsForAdmin()
-                        viewModel.loadUpdateDownloadsForAdmin()
-                        viewModel.loadLoginEventsForAdmin()
+                        viewModel.refreshAdminDirectory(force = false)
                     }
                 }
             }
         }
     }
 
-    var attemptedAutoSignInForUser by remember { mutableStateOf("") }
+    var attemptedAutoSignInKey by remember { mutableStateOf("") }
     LaunchedEffect(isAdminAccount, isVerifiedCloudAdmin, firebaseAuthEmail, currentUser?.username) {
         val activeUser = currentUser ?: return@LaunchedEffect
         val needsCloudLink = firebaseAuthEmail.isBlank() || (isAdminAccount && !isVerifiedCloudAdmin)
+        val attemptKey = "${activeUser.username}|$isAdminAccount|$isVerifiedCloudAdmin"
         val shouldAttempt = needsCloudLink &&
             !com.example.util.UserAccountManager.isExplicitlyLoggedOut() &&
-            (isAdminAccount || attemptedAutoSignInForUser != activeUser.username)
+            attemptedAutoSignInKey != attemptKey
         if (shouldAttempt) {
-            attemptedAutoSignInForUser = activeUser.username
+            attemptedAutoSignInKey = attemptKey
             try {
                 val cm = androidx.credentials.CredentialManager.create(context)
                 com.example.util.GoogleAuthManager.attemptAutoSignIn(
@@ -430,114 +454,110 @@ fun MainAppScreen(
         selectedTab = 0
     }
 
-    val hazeState = rememberHazeState()
     val density = LocalDensity.current
     var topChromeHeightDp by remember { mutableStateOf(168.dp) }
     var bottomDockHeightDp by remember { mutableStateOf(88.dp) }
 
-    LiquidGlassBackdrop(
-        isDarkMode = isDarkMode,
-        backdropHazeState = hazeState
+    val screenBg = if (isDarkMode) TerminalDarkBg else TerminalLightBg
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(screenBg)
     ) {
-        CompositionLocalProvider(LocalLiquidHazeState provides hazeState) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                val dynamicContentPadding = PaddingValues(
-                    start = 12.dp,
-                    end = 12.dp,
-                    top = topChromeHeightDp + 8.dp,
-                    bottom = bottomDockHeightDp + 12.dp
-                )
+        val dynamicContentPadding = remember(topChromeHeightDp, bottomDockHeightDp) {
+                    PaddingValues(
+                        start = 12.dp,
+                        end = 12.dp,
+                        top = topChromeHeightDp + 8.dp,
+                        bottom = bottomDockHeightDp + 12.dp
+                    )
+                }
 
-                // 1. FULL-BLEED SCROLLABLE CONTENT LAYER (feeds live Haze backdrop blur behind header & dock)
+                // 1. ON-DEMAND TAB HOST: keeps only the active tab mounted for exact v2.0 smoothness
+                val tabStateHolder = rememberSaveableStateHolder()
+
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .hazeSource(hazeState)
                         .clipToBounds()
                 ) {
-                    val tabStateHolder = rememberSaveableStateHolder()
-                    tabStateHolder.SaveableStateProvider(key = selectedTab) {
+                    tabStateHolder.SaveableStateProvider(key = "main_tab_$selectedTab") {
                         when (selectedTab) {
-                            0 -> LiveDashboardTabContent(
-                                viewModel = viewModel,
-                                isActiveTab = true,
-                                isDarkMode = isDarkMode,
-                                chartRange = chartRange,
-                                onChartRangeChange = { chartRange = it },
-                                appUpdateConfig = appUpdateConfig,
-                                currentUsername = currentUser?.username,
-                                downloadedUpdateKey = downloadedUpdateKey,
-                                completedUpdateVersionCode = completedUpdateVersionCode,
-                                completedReleaseKeys = completedReleaseKeys,
-                                completedUpdateVersionName = completedUpdateVersionName,
-                                isAdminAccount = isAdminAccount,
-                                isVerifiedCloudAdmin = isVerifiedCloudAdmin,
-                                announcements = announcements,
-                                contentPadding = dynamicContentPadding,
-                                onOpenNoticesTab = { selectedTab = 1 },
-                                onOpenMarketDepth = { contractId -> marketDepthContractId = contractId },
-                                onRequestAdminVerify = { showMainAdminVerifyDialog = true },
-                                onRequestBannerDeleteConfirm = { showBannerDeleteConfirm = true }
-                            )
+                                0 -> LiveDashboardTabContent(
+                                    viewModel = viewModel,
+                                    isActiveTab = true,
+                                    isDarkMode = isDarkMode,
+                                    chartRange = chartRange,
+                                    onChartRangeChange = { chartRange = it },
+                                    appUpdateConfig = appUpdateConfig,
+                                    currentUsername = currentUser?.username,
+                                    downloadedUpdateKey = downloadedUpdateKey,
+                                    completedUpdateVersionCode = completedUpdateVersionCode,
+                                    completedReleaseKeys = completedReleaseKeys,
+                                    completedUpdateVersionName = completedUpdateVersionName,
+                                    isAdminAccount = isAdminAccount,
+                                    isVerifiedCloudAdmin = isVerifiedCloudAdmin,
+                                    announcements = announcements,
+                                    contentPadding = dynamicContentPadding,
+                                    onOpenNoticesTab = { selectedTab = 1 },
+                                    onOpenMarketDepth = { contractId -> marketDepthContractId = contractId },
+                                    onRequestAdminVerify = { showMainAdminVerifyDialog = true },
+                                    onRequestBannerDeleteConfirm = { showBannerDeleteConfirm = true }
+                                )
 
-                            1 -> AnnouncementsTabView(
-                                announcements = announcements,
-                                isDarkMode = isDarkMode,
-                                isRefreshing = isRefreshingAnnouncements,
-                                onRefresh = { viewModel.refreshAnnouncements() },
-                                isAdmin = isAdminAccount,
-                                isDeleting = isDeletingAnnouncement,
-                                isMutating = isMutatingAnnouncement,
-                                onCreateAnnouncement = if (isAdminAccount) {
-                                    { title, message, priority ->
-                                        if (!isVerifiedCloudAdmin) {
-                                            showMainAdminVerifyDialog = true
-                                        } else {
-                                            viewModel.createAnnouncementAsAdmin(title, message, priority)
+                                1 -> AnnouncementsTabView(
+                                    announcements = announcements,
+                                    isDarkMode = isDarkMode,
+                                    isRefreshing = isRefreshingAnnouncements,
+                                    onRefresh = { viewModel.refreshAnnouncements() },
+                                    isAdmin = isAdminAccount,
+                                    isDeleting = isDeletingAnnouncement,
+                                    isMutating = isMutatingAnnouncement,
+                                    onCreateAnnouncement = if (isAdminAccount) {
+                                        { title, message, priority ->
+                                            if (!isVerifiedCloudAdmin) {
+                                                showMainAdminVerifyDialog = true
+                                            } else {
+                                                viewModel.createAnnouncementAsAdmin(title, message, priority)
+                                            }
                                         }
-                                    }
-                                } else null,
-                                onUpdateAnnouncement = if (isAdminAccount) {
-                                    { item, title, message, priority, isActive ->
-                                        if (!isVerifiedCloudAdmin) {
-                                            showMainAdminVerifyDialog = true
-                                        } else {
-                                            viewModel.updateAnnouncementAsAdmin(
-                                                announcementId = item.id,
-                                                title = title,
-                                                message = message,
-                                                priority = priority,
-                                                isActive = isActive
-                                            )
+                                    } else null,
+                                    onUpdateAnnouncement = if (isAdminAccount) {
+                                        { item, title, message, priority, isActive ->
+                                            if (!isVerifiedCloudAdmin) {
+                                                showMainAdminVerifyDialog = true
+                                            } else {
+                                                viewModel.updateAnnouncementAsAdmin(
+                                                    announcementId = item.id,
+                                                    title = title,
+                                                    message = message,
+                                                    priority = priority,
+                                                    isActive = isActive
+                                                )
+                                            }
                                         }
-                                    }
-                                } else null,
-                                onDeleteAnnouncement = if (isAdminAccount) {
-                                    { item ->
-                                        if (!isVerifiedCloudAdmin) {
-                                            showMainAdminVerifyDialog = true
-                                        } else {
-                                            viewModel.deleteAnnouncementAsAdmin(item)
+                                    } else null,
+                                    onDeleteAnnouncement = if (isAdminAccount) {
+                                        { item ->
+                                            if (!isVerifiedCloudAdmin) {
+                                                showMainAdminVerifyDialog = true
+                                            } else {
+                                                viewModel.deleteAnnouncementAsAdmin(item)
+                                            }
                                         }
-                                    }
-                                } else null,
-                                contentPadding = dynamicContentPadding
-                            )
+                                    } else null,
+                                    contentPadding = dynamicContentPadding
+                                )
 
-                            2 -> JashxAiTabContent(
-                                viewModel = viewModel,
-                                isActiveTab = true,
-                                contentPadding = dynamicContentPadding
-                            )
+                                2 -> ChartsTabContent(
+                                    viewModel = viewModel,
+                                    isActiveTab = true,
+                                    contentPadding = dynamicContentPadding
+                                )
 
-                            3 -> ChartsTabContent(
-                                viewModel = viewModel,
-                                isActiveTab = true,
-                                contentPadding = dynamicContentPadding
-                            )
-
-                            else -> {
-                                // TOOLS TAB: Organized into Account & Profile, App Settings, and Bullion Tools
+                                3 -> {
+                                    // TOOLS TAB: Organized into Account & Profile, App Settings, and Bullion Tools
+                                    val toolsStateHolder = rememberSaveableStateHolder()
                                 Column(
                                     modifier = Modifier
                                         .fillMaxSize()
@@ -547,7 +567,7 @@ fun MainAppScreen(
                                             top = topChromeHeightDp + 8.dp
                                         )
                                 ) {
-                                    // Top Segmented Liquid Glass Sub-Tab Selector
+                                    // Top Segmented Sub-Tab Selector
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -560,15 +580,15 @@ fun MainAppScreen(
                                             Triple(2, "Bullion Tools", Icons.Default.Widgets)
                                         ).forEach { (idx, title, icon) ->
                                             val isSelected = toolsSubTab == idx
-                                            LiquidGlassPill(
+                                            TerminalPill(
                                                 selected = isSelected,
                                                 onClick = { toolsSubTab = idx },
                                                 isDarkMode = isDarkMode,
                                                 accentColor = GoldPrimary,
-                                                shape = RoundedCornerShape(18.dp),
+                                                shape = RoundedCornerShape(12.dp),
                                                 modifier = Modifier
                                                     .weight(1f)
-                                                    .heightIn(min = 36.dp)
+                                                    .heightIn(min = 38.dp)
                                                     .testTag("tools_subtab_$idx")
                                             ) {
                                                 Row(
@@ -600,9 +620,8 @@ fun MainAppScreen(
 
                                     Spacer(modifier = Modifier.height(4.dp))
 
-                                    val toolsSubTabHolder = rememberSaveableStateHolder()
                                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                                        toolsSubTabHolder.SaveableStateProvider(key = toolsSubTab) {
+                                        toolsStateHolder.SaveableStateProvider(key = "tools_sub_$toolsSubTab") {
                                             when (toolsSubTab) {
                                                 0 -> ToolsAccountSubTabContent(
                                                     viewModel = viewModel,
@@ -630,7 +649,7 @@ fun MainAppScreen(
                                                     bottomPadding = bottomDockHeightDp + 12.dp
                                                 )
 
-                                                else -> ToolsBullionSubTabContent(
+                                                2 -> ToolsBullionSubTabContent(
                                                     viewModel = viewModel,
                                                     isActiveTab = true,
                                                     bottomPadding = bottomDockHeightDp + 12.dp
@@ -638,39 +657,34 @@ fun MainAppScreen(
                                             }
                                         }
                                     }
+                                    }
                                 }
-                            }
                         }
                     }
                 }
 
-                // 2. FLOATING FROSTED TOP CHROME: JASHX AI Rights, K.R.S. Header, Clock/Weather & Market Status Banner
+                // 2. PINNED SOLID TOP HEADER: JASHX AI Rights, K.R.S. Header, Clock/Weather & Market Status Banner
+                val headerSurfaceColor = if (isDarkMode) TerminalSecondaryBg else TerminalLightCard
+                val headerDividerColor = if (isDarkMode) TerminalDivider else TerminalLightDivider
                 Column(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
                         .zIndex(2f)
+                        .background(headerSurfaceColor)
                         .onSizeChanged { size ->
                             val measured = with(density) { size.height.toDp() }
-                            if (measured > 40.dp && measured != topChromeHeightDp) {
+                            if (measured > 40.dp && kotlin.math.abs((measured - topChromeHeightDp).value) > 1f) {
                                 topChromeHeightDp = measured
                             }
                         }
                         .testTag("pinned_top_chrome"),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    val topBlurEnabled = LocalLiquidBlurSupported.current
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .liquidGlassSurface(
-                                shape = RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp),
-                                isDarkMode = isDarkMode,
-                                elevated = true,
-                                borderWidth = 0.85.dp,
-                                hazeState = hazeState,
-                                blurEnabled = topBlurEnabled
-                            )
+                            .background(headerSurfaceColor)
                             .statusBarsPadding()
                     ) {
                         // Top-Most Legal Attribution Strip
@@ -707,10 +721,13 @@ fun MainAppScreen(
                                 Image(
                                     painter = painterResource(id = R.drawable.ic_krs_app_logo),
                                     contentDescription = "K.R.S. Gold & Silver Logo",
+                                    contentScale = androidx.compose.ui.layout.ContentScale.Fit,
                                     modifier = Modifier
-                                        .size(34.dp)
+                                        .size(38.dp)
                                         .clip(RoundedCornerShape(9.dp))
-                                        .border(0.9.dp, GoldPrimary.copy(alpha = 0.85f), RoundedCornerShape(9.dp))
+                                        .background(Color.White)
+                                        .border(1.dp, GoldPrimary.copy(alpha = 0.9f), RoundedCornerShape(9.dp))
+                                        .padding(1.5.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Column {
@@ -737,17 +754,20 @@ fun MainAppScreen(
                                 }
                             }
 
-                            // Right: "Powered By JASHX AI" Liquid Glass Pill
-                            LiquidGlassPill(
-                                selected = selectedTab == 2,
-                                onClick = { selectedTab = 2 },
-                                isDarkMode = isDarkMode,
-                                accentColor = GoldPrimary,
-                                shape = RoundedCornerShape(20.dp),
-                                modifier = Modifier.testTag("top_powered_by_jashx_ai")
+                            // Right: Static "Powered By JASHX AI" Attribution Badge (JASHX AI tab removed for peak smoothness)
+                            val badgeShape = remember { RoundedCornerShape(18.dp) }
+                            val badgeBg = if (isDarkMode) Color(0xFF1A1D24) else Color(0xFFFEF3C7)
+                            val badgeBorder = if (isDarkMode) GoldPrimary.copy(alpha = 0.65f) else Color(0xFFD97706).copy(alpha = 0.7f)
+                            Box(
+                                modifier = Modifier
+                                    .clip(badgeShape)
+                                    .background(badgeBg, badgeShape)
+                                    .border(0.9.dp, badgeBorder, badgeShape)
+                                    .semantics(mergeDescendants = true) {}
+                                    .testTag("top_powered_by_jashx_ai")
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Image(
@@ -788,7 +808,7 @@ fun MainAppScreen(
                                 modifier = Modifier.weight(1f).padding(end = 8.dp)
                             )
 
-                            // Right: Liquid Glass Circular Action Buttons (Alerts, Theme, Settings)
+                            // Right: Crisp Circular Action Buttons (Alerts, Theme, Settings)
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -799,7 +819,7 @@ fun MainAppScreen(
                                     onClick = { showAlertModal = true }
                                 )
 
-                                LiquidGlassHeaderIconButton(
+                                TerminalHeaderIconButton(
                                     onClick = { viewModel.toggleTheme() },
                                     isDarkMode = isDarkMode,
                                     testTag = "theme_toggle_button"
@@ -812,7 +832,7 @@ fun MainAppScreen(
                                     )
                                 }
 
-                                LiquidGlassHeaderIconButton(
+                                TerminalHeaderIconButton(
                                     onClick = { showSettingsModal = true },
                                     isDarkMode = isDarkMode,
                                     testTag = "top_settings_button"
@@ -828,109 +848,47 @@ fun MainAppScreen(
                         }
                     }
 
-                    // Real-Time Market Status & Running Advertisement Banner floating over blurred viewport
-                    FloatingAdvertisementBannerHost(viewModel = viewModel, hazeState = hazeState)
+                    // Real-Time Market Status & Running Advertisement Banner
+                    FloatingAdvertisementBannerHost(viewModel = viewModel)
                     HorizontalDivider(
-                        color = if (isDarkMode) Color.White.copy(alpha = 0.14f) else Color(0xFF0F172A).copy(alpha = 0.10f),
-                        thickness = 0.8.dp
+                        color = headerDividerColor,
+                        thickness = 1.dp
                     )
                 }
 
-                // 3. FLOATING FROSTED BOTTOM DOCK: Creator Attribution & Liquid Glass Navigation Dock
-                Column(
+                // 3. SOLID DOCKED BOTTOM NAVIGATION BAR: Material 3 Bar + Creator Attribution
+                val navBarColor = if (isDarkMode) TerminalSecondaryBg else TerminalLightCard
+                val navBorderColor = if (isDarkMode) TerminalDivider else TerminalLightDivider
+                Surface(
+                    color = navBarColor,
+                    shadowElevation = if (isDarkMode) 0.dp else 6.dp,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .zIndex(2f)
                         .onSizeChanged { size ->
                             val measured = with(density) { size.height.toDp() }
-                            if (measured > 40.dp && measured != bottomDockHeightDp) {
+                            if (measured > 40.dp && kotlin.math.abs((measured - bottomDockHeightDp).value) > 1f) {
                                 bottomDockHeightDp = measured
                             }
                         }
-                        .navigationBarsPadding()
-                        .padding(horizontal = 10.dp, vertical = 3.dp)
                 ) {
-                    Text(
-                        text = "This app was developed by Jashwanth",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (isDarkMode) Color.White.copy(alpha = 0.72f) else Color(0xFF334155),
-                        textAlign = TextAlign.Center,
-                        fontSize = 9.5.sp,
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(bottom = 2.dp)
-                            .testTag("footer_attribution")
-                    )
-
-                    val dockBlurEnabled = LocalLiquidBlurSupported.current
-                    BoxWithConstraints(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 58.dp)
-                            .liquidGlassSurface(
-                                shape = RoundedCornerShape(30.dp),
-                                isDarkMode = isDarkMode,
-                                elevated = true,
-                                borderWidth = 0.95.dp,
-                                hazeState = hazeState,
-                                blurEnabled = dockBlurEnabled
-                            )
-                            .padding(horizontal = 5.dp, vertical = 4.dp)
+                            .navigationBarsPadding()
                     ) {
-                        val slotWidth = maxWidth / 5f
-                        val lensOffset by androidx.compose.animation.core.animateDpAsState(
-                            targetValue = slotWidth * selectedTab.coerceIn(0, 4),
-                            animationSpec = liquidGlassSpring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMedium),
-                            label = "navDockLensOffset"
-                        )
-
-                        val lensFillBrush = remember(isDarkMode) {
-                            Brush.verticalGradient(
-                                colors = if (isDarkMode) {
-                                    listOf(
-                                        GoldLight.copy(alpha = 0.28f),
-                                        GoldPrimary.copy(alpha = 0.14f)
-                                    )
-                                } else {
-                                    listOf(
-                                        GoldPrimary.copy(alpha = 0.34f),
-                                        GoldDark.copy(alpha = 0.20f)
-                                    )
-                                }
-                            )
-                        }
-                        val lensBorderBrush = remember(isDarkMode) {
-                            Brush.linearGradient(
-                                listOf(
-                                    Color.White.copy(alpha = if (isDarkMode) 0.65f else 0.9f),
-                                    GoldPrimary.copy(alpha = 0.55f),
-                                    Color.White.copy(alpha = 0.20f)
-                                )
-                            )
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .offset(x = lensOffset)
-                                .width(slotWidth)
-                                .height(50.dp)
-                                .padding(horizontal = 2.dp, vertical = 1.dp)
-                                .clip(RoundedCornerShape(24.dp))
-                                .background(lensFillBrush)
-                                .border(
-                                    width = 0.85.dp,
-                                    brush = lensBorderBrush,
-                                    shape = RoundedCornerShape(24.dp)
-                                )
-                        )
+                        HorizontalDivider(color = navBorderColor, thickness = 1.dp)
 
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
                             horizontalArrangement = Arrangement.SpaceEvenly,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            LiquidGlassNavDockItem(
+                            TerminalNavDockItem(
                                 selected = selectedTab == 0,
                                 label = "Live",
                                 isDarkMode = isDarkMode,
@@ -941,7 +899,7 @@ fun MainAppScreen(
                                 }
                             )
 
-                            LiquidGlassNavDockItem(
+                            TerminalNavDockItem(
                                 selected = selectedTab == 1,
                                 label = "Notices",
                                 isDarkMode = isDarkMode,
@@ -965,45 +923,40 @@ fun MainAppScreen(
                                 }
                             )
 
-                            LiquidGlassNavDockItem(
+                            TerminalNavDockItem(
                                 selected = selectedTab == 2,
-                                label = "JASHX AI",
-                                isDarkMode = isDarkMode,
-                                onClick = { selectedTab = 2 },
-                                modifier = Modifier.weight(1f).testTag("tab_jashx_ai"),
-                                icon = { _ ->
-                                    Image(
-                                        painter = painterResource(id = R.drawable.ic_jashx_ai_logo),
-                                        contentDescription = "JASHX AI Logo",
-                                        modifier = Modifier
-                                            .size(21.dp)
-                                            .clip(CircleShape)
-                                    )
-                                }
-                            )
-
-                            LiquidGlassNavDockItem(
-                                selected = selectedTab == 3,
                                 label = "Charts",
                                 isDarkMode = isDarkMode,
-                                onClick = { selectedTab = 3 },
+                                onClick = { selectedTab = 2 },
                                 modifier = Modifier.weight(1f).testTag("tab_charts"),
                                 icon = { tint ->
                                     Icon(Icons.Default.CandlestickChart, contentDescription = "Charts", tint = tint, modifier = Modifier.size(20.dp))
                                 }
                             )
 
-                            LiquidGlassNavDockItem(
-                                selected = selectedTab == 4,
+                            TerminalNavDockItem(
+                                selected = selectedTab == 3,
                                 label = "Tools",
                                 isDarkMode = isDarkMode,
-                                onClick = { selectedTab = 4 },
+                                onClick = { selectedTab = 3 },
                                 modifier = Modifier.weight(1f).testTag("tab_tools"),
                                 icon = { tint ->
                                     Icon(Icons.Default.Widgets, contentDescription = "Tools", tint = tint, modifier = Modifier.size(20.dp))
                                 }
                             )
                         }
+
+                        Text(
+                            text = "This app was developed by Jashwanth • Powered By JASHX AI",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isDarkMode) TextMutedSecondary else TitaniumLightTextSecondary,
+                            textAlign = TextAlign.Center,
+                            fontSize = 9.5.sp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 3.dp)
+                                .testTag("footer_attribution")
+                        )
                     }
                 }
 
@@ -1135,8 +1088,8 @@ fun MainAppScreen(
                             Text("Cancel", color = Color.LightGray)
                         }
                     },
-                    shape = RoundedCornerShape(26.dp),
-                    containerColor = Color(0xD90A0C10)
+                    shape = RoundedCornerShape(20.dp),
+                    containerColor = if (isDarkMode) TerminalCardElevated else TerminalLightCard
                 )
             }
 
@@ -1204,13 +1157,10 @@ fun MainAppScreen(
                             Text("Close", color = SilverPrimary)
                         }
                     },
-                    shape = RoundedCornerShape(26.dp),
-                    containerColor = Color(0xD90A0C10)
+                    shape = RoundedCornerShape(20.dp),
+                    containerColor = if (isDarkMode) TerminalCardElevated else TerminalLightCard
                 )
             }
-
-            // Full-Screen Live Voice Orb Modal (works across all Android devices)
-            JashxVoiceOverlayHost(viewModel = viewModel)
 
             // MCX Gold & Silver 5-Level Order Book Market Depth Modal
             val activeDepthContractId = marketDepthContractId
@@ -1233,10 +1183,8 @@ fun MainAppScreen(
                 )
             }
 
-            }
         }
     }
-}
 
 @Composable
 private fun MarketDepthModalHost(
@@ -1259,8 +1207,21 @@ private fun MarketDepthModalHost(
     )
 }
 
+private fun Modifier.warmTabVisibility(isActive: Boolean): Modifier = this
+    .zIndex(if (isActive) 1f else -1f)
+    .graphicsLayer {
+        if (!isActive) {
+            alpha = 0f
+            translationX = 100_000f
+        }
+    }
+    .focusProperties { canFocus = isActive }
+    .then(
+        if (isActive) Modifier else Modifier.clearAndSetSemantics {}
+    )
+
 @Composable
-private fun LiquidGlassNavDockItem(
+private fun TerminalNavDockItem(
     selected: Boolean,
     label: String,
     isDarkMode: Boolean,
@@ -1268,52 +1229,45 @@ private fun LiquidGlassNavDockItem(
     modifier: Modifier = Modifier,
     icon: @Composable (Color) -> Unit
 ) {
-    val scale by animateFloatAsState(
-        targetValue = if (selected) 1.04f else 0.98f,
-        animationSpec = liquidGlassSpring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
-        label = "dockItemScale"
-    )
-    val tint by animateColorAsState(
-        targetValue = when {
-            selected && isDarkMode -> GoldLight
-            selected && !isDarkMode -> GoldLightModeDark
-            isDarkMode -> SilverPrimary.copy(alpha = 0.78f)
-            else -> TitaniumLightTextSecondary
-        },
-        animationSpec = tween(180),
-        label = "dockIconTint"
-    )
-    val labelColor by animateColorAsState(
-        targetValue = when {
-            selected && isDarkMode -> GoldLight
-            selected && !isDarkMode -> GoldLightModeDark
-            isDarkMode -> TextMutedSecondary.copy(alpha = 0.80f)
-            else -> TitaniumLightTextSecondary
-        },
-        animationSpec = tween(180),
-        label = "dockLabelColor"
-    )
+    val tint = when {
+        selected && isDarkMode -> GoldLight
+        selected && !isDarkMode -> GoldLightModeDark
+        isDarkMode -> TextMutedSecondary
+        else -> TitaniumLightTextSecondary
+    }
+    val labelColor = when {
+        selected && isDarkMode -> GoldLight
+        selected && !isDarkMode -> GoldLightModeDark
+        isDarkMode -> TextMutedSecondary
+        else -> TitaniumLightTextSecondary
+    }
+    val pillBg = if (selected) {
+        if (isDarkMode) GoldPrimary.copy(alpha = 0.16f) else GoldPrimary.copy(alpha = 0.20f)
+    } else {
+        Color.Transparent
+    }
+    val pillShape = RoundedCornerShape(14.dp)
 
     Column(
         modifier = modifier
             .height(50.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clip(RoundedCornerShape(24.dp))
+            .padding(horizontal = 2.dp, vertical = 1.dp)
+            .clip(pillShape)
             .clickable(
                 interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                 indication = androidx.compose.material3.ripple(color = GoldPrimary.copy(alpha = 0.18f)),
                 onClick = onClick
             )
-            .padding(vertical = 4.dp, horizontal = 2.dp),
+            .padding(vertical = 2.dp, horizontal = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+            modifier = Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .background(pillBg)
+                .padding(horizontal = 10.dp, vertical = 3.dp)
         ) {
             icon(tint)
         }
@@ -1337,6 +1291,9 @@ private fun TopMarketClockWeatherBadge(
     modifier: Modifier = Modifier
 ) {
     val marketStatusMode by viewModel.marketStatusMode.collectAsState()
+    val isOfflineFeedActive by remember(viewModel) {
+        viewModel.activeVijayFeed.map { it.isOfflineFeedActive }.distinctUntilChanged()
+    }.collectAsState(initial = viewModel.activeVijayFeed.value.isOfflineFeedActive)
     val locationState by com.example.util.LocationServiceManager.locationState.collectAsState()
 
     Column(
@@ -1345,6 +1302,39 @@ private fun TopMarketClockWeatherBadge(
             .testTag("header_location_weather_button"),
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
+        if (isOfflineFeedActive) {
+            val pillShape = remember { RoundedCornerShape(6.dp) }
+            val pillBg = if (isDarkMode) Color(0xFF2B2100) else Color(0xFFFEF3C7)
+            val pillBorder = if (isDarkMode) GoldPrimary else Color(0xFFD97706)
+            val pillText = if (isDarkMode) GoldPrimary else Color(0xFF92400E)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .clip(pillShape)
+                    .background(pillBg, pillShape)
+                    .border(0.85.dp, pillBorder, pillShape)
+                    .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                    .testTag("top_offline_price_1sec_badge")
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(pillBorder)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = "Offline Price 1sec",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = pillText,
+                    fontSize = 9.5.sp,
+                    lineHeight = 11.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
         val headerDotColor = when (marketStatusMode) {
             com.example.model.MarketStatusMode.LIVE_MARKET -> MarketGreen
             com.example.model.MarketStatusMode.DATA_DELAYED -> Color(0xFFFF9800)
@@ -1355,58 +1345,44 @@ private fun TopMarketClockWeatherBadge(
             com.example.model.MarketStatusMode.DATA_DELAYED -> if (isDarkMode) Color(0xFFFF9800) else Color(0xFFC2410C)
             com.example.model.MarketStatusMode.MARKET_CLOSED -> if (isDarkMode) Color(0xFFFF5252) else Color(0xFFB91C1C)
         }
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val useTwoLines = maxWidth < 250.dp
-            val statusBadge: @Composable () -> Unit = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(headerDotColor)
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = marketStatusMode.label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = headerLabelColor,
-                        fontSize = 11.5.sp,
-                        lineHeight = 13.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.testTag("top_market_status_label")
-                    )
-                }
-            }
-            val clockLabel: @Composable () -> Unit = {
-                val liveIstClock by viewModel.liveIstClock.collectAsState()
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(headerDotColor)
+                )
+                Spacer(modifier = Modifier.width(5.dp))
                 Text(
-                    text = if (useTwoLines) liveIstClock else "• $liveIstClock",
-                    style = TabularNumeralStyle,
-                    color = if (isDarkMode) Color.White.copy(alpha = 0.92f) else Color(0xFF1E293B),
-                    fontSize = 11.sp,
+                    text = marketStatusMode.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = headerLabelColor,
+                    fontSize = 11.5.sp,
                     lineHeight = 13.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.ExtraBold,
                     maxLines = 1,
                     softWrap = false,
-                    modifier = Modifier.testTag("top_market_clock_label")
+                    modifier = Modifier.testTag("top_market_status_label")
                 )
             }
-            if (useTwoLines) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    statusBadge()
-                    clockLabel()
-                }
-            } else {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    statusBadge()
-                    clockLabel()
-                }
-            }
+            val liveIstClock by viewModel.liveIstClock.collectAsState()
+            Text(
+                text = "• $liveIstClock",
+                style = TabularNumeralStyle,
+                color = if (isDarkMode) Color.White.copy(alpha = 0.92f) else Color(0xFF1E293B),
+                fontSize = 11.sp,
+                lineHeight = 13.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.testTag("top_market_clock_label")
+            )
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
@@ -1417,7 +1393,7 @@ private fun TopMarketClockWeatherBadge(
             )
             Spacer(modifier = Modifier.width(3.dp))
             Text(
-                text = "${locationState.city}: ${String.format("%.1f", locationState.temperatureC)}°C • ${locationState.weatherCondition}",
+                text = "${locationState.city}: ${String.format(java.util.Locale.US, "%.1f", locationState.temperatureC)}°C • ${locationState.weatherCondition}",
                 style = MaterialTheme.typography.labelSmall,
                 color = if (isDarkMode) GoldLight else Color(0xFF334155),
                 fontSize = 10.sp,
@@ -1431,12 +1407,14 @@ private fun TopMarketClockWeatherBadge(
 }
 
 @Composable
-private fun LiquidGlassHeaderIconButton(
+private fun TerminalHeaderIconButton(
     onClick: () -> Unit,
     isDarkMode: Boolean,
     testTag: String,
     content: @Composable BoxScope.() -> Unit
 ) {
+    val bgColor = if (isDarkMode) TerminalCardElevated else TerminalLightBg
+    val borderColor = if (isDarkMode) TerminalDivider else TerminalLightDivider
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
@@ -1449,12 +1427,9 @@ private fun LiquidGlassHeaderIconButton(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .size(34.dp)
-                .liquidGlassSurface(
-                    shape = CircleShape,
-                    isDarkMode = isDarkMode,
-                    elevated = false,
-                    borderWidth = 0.85.dp
-                ),
+                .clip(CircleShape)
+                .background(bgColor, CircleShape)
+                .border(1.dp, borderColor, CircleShape),
             content = content
         )
     }
@@ -1468,7 +1443,7 @@ private fun TopAlertBellButton(
 ) {
     val priceAlerts by viewModel.priceAlerts.collectAsState()
     val activeAlertsCount = priceAlerts.count { !it.isTriggered }
-    LiquidGlassHeaderIconButton(
+    TerminalHeaderIconButton(
         onClick = onClick,
         isDarkMode = isDarkMode,
         testTag = "alert_bell_button"
@@ -1495,63 +1470,99 @@ private fun TopAlertBellButton(
     }
 }
 
+private data class BannerRateSnapshot(
+    val gold999Ltp: Double = 0.0,
+    val silver1kgLtp: Double = 0.0,
+    val mcxGoldLtp: Double = 0.0,
+    val mcxSilverLtp: Double = 0.0,
+    val spotGoldUsd: Double = 0.0,
+    val spotSilverUsd: Double = 0.0,
+    val spotInr: Double = 0.0
+)
+
 @Composable
 private fun FloatingAdvertisementBannerHost(
-    viewModel: McxViewModel,
-    hazeState: HazeState? = null
+    viewModel: McxViewModel
 ) {
-    val contracts by viewModel.contracts.collectAsState()
-    val activeFeed by viewModel.activeVijayFeed.collectAsState()
+    val bannerRates by remember(viewModel) {
+        viewModel.contracts.map { list ->
+            BannerRateSnapshot(
+                gold999Ltp = list.firstOrNull { it.id == "gold_999" }?.ltp ?: 0.0,
+                silver1kgLtp = list.firstOrNull { it.id == "silver_1kg" }?.ltp ?: 0.0,
+                mcxGoldLtp = list.firstOrNull { it.id == "mcx_gold" }?.ltp ?: 0.0,
+                mcxSilverLtp = list.firstOrNull { it.id == "mcx_silver" }?.ltp ?: 0.0,
+                spotGoldUsd = list.firstOrNull { it.id == "spot_gold" }?.ltp ?: 0.0,
+                spotSilverUsd = list.firstOrNull { it.id == "spot_silver" }?.ltp ?: 0.0,
+                spotInr = list.firstOrNull { it.id == "spot_inr" }?.ltp ?: 0.0
+            )
+        }.distinctUntilChanged()
+    }.collectAsState(initial = BannerRateSnapshot())
     val isMarketOpen by viewModel.isMarketOpen.collectAsState()
     val isPhysicalBullionOpen by viewModel.isPhysicalBullionOpen.collectAsState()
     val marketStatusMode by viewModel.marketStatusMode.collectAsState()
-    val indicativeRates by viewModel.indicativeRates.collectAsState()
-    val lastValidSyncMs by viewModel.lastValidSyncMs.collectAsState()
-    val marketStatusText by viewModel.marketStatusText.collectAsState()
     val marketSessionDetail by viewModel.marketSessionDetail.collectAsState()
-
-    val gold999 = remember(contracts) { contracts.firstOrNull { it.id == "gold_999" } }
-    val silver1kg = remember(contracts) { contracts.firstOrNull { it.id == "silver_1kg" } }
-    val mcxGold = remember(contracts) { contracts.firstOrNull { it.id == "mcx_gold" } }
-    val mcxSilver = remember(contracts) { contracts.firstOrNull { it.id == "mcx_silver" } }
-    val spotGold = remember(contracts) { contracts.firstOrNull { it.id == "spot_gold" } }
-    val spotSilver = remember(contracts) { contracts.firstOrNull { it.id == "spot_silver" } }
-    val spotInr = remember(contracts) { contracts.firstOrNull { it.id == "spot_inr" } }
+    val priceSource by remember(viewModel) {
+        viewModel.activeVijayFeed.map { it.priceSource }.distinctUntilChanged()
+    }.collectAsState(initial = viewModel.activeVijayFeed.value.priceSource)
+    val isOfflineFeedActive by remember(viewModel) {
+        viewModel.activeVijayFeed.map { it.isOfflineFeedActive }.distinctUntilChanged()
+    }.collectAsState(initial = viewModel.activeVijayFeed.value.isOfflineFeedActive)
+    val lastValidSyncMinute by remember(viewModel) {
+        viewModel.lastValidSyncMs.map { it / 60_000L }.distinctUntilChanged()
+    }.collectAsState(initial = viewModel.lastValidSyncMs.value / 60_000L)
 
     FloatingAdvertisementBanner(
         isMarketOpen = isMarketOpen,
-        marketStatusText = marketStatusText,
+        marketStatusText = marketSessionDetail,
         marketSessionDetail = marketSessionDetail,
-        goldRate10g = gold999?.ltp ?: activeFeed.goldBarRate10g,
-        silverRate1kg = silver1kg?.ltp ?: activeFeed.silverBarRate1kg,
-        mcxGoldLtp = mcxGold?.ltp ?: activeFeed.mcxGoldLtp,
-        mcxSilverLtp = mcxSilver?.ltp ?: activeFeed.mcxSilverLtp,
-        spotGoldUsd = spotGold?.ltp ?: activeFeed.spotGoldBid,
-        spotSilverUsd = spotSilver?.ltp ?: activeFeed.spotSilverBid,
-        spotInr = spotInr?.ltp ?: activeFeed.spotInrBid,
+        goldRate10g = bannerRates.gold999Ltp,
+        silverRate1kg = bannerRates.silver1kgLtp,
+        mcxGoldLtp = bannerRates.mcxGoldLtp,
+        mcxSilverLtp = bannerRates.mcxSilverLtp,
+        spotGoldUsd = bannerRates.spotGoldUsd,
+        spotSilverUsd = bannerRates.spotSilverUsd,
+        spotInr = bannerRates.spotInr,
         isPhysicalBullionOpen = isMarketOpen && isPhysicalBullionOpen,
         marketStatusMode = marketStatusMode,
-        indicativeRates = indicativeRates,
-        lastValidSyncMs = lastValidSyncMs,
-        priceSource = activeFeed.priceSource,
-        liveIstClockProvider = { viewModel.liveIstClock.collectAsState().value },
-        hazeState = hazeState
+        lastValidSyncMs = lastValidSyncMinute * 60_000L,
+        priceSource = priceSource,
+        isOfflineFeedActive = isOfflineFeedActive,
+        liveIstClockProvider = { viewModel.liveIstClock.collectAsState().value }
     )
 }
 
 @Composable
 private fun <T> rememberActiveState(
     flow: StateFlow<T>,
-    isActive: Boolean
+    isActive: Boolean,
+    isScrollPaused: State<Boolean>? = null
 ): T {
-    val collected by flow.collectAsState()
-    val frozenState = remember(flow) { mutableStateOf(collected) }
-    SideEffect {
-        if (isActive && frozenState.value != collected) {
-            frozenState.value = collected
+    val cached = remember(flow) { mutableStateOf(flow.value) }
+    LaunchedEffect(flow, isActive) {
+        if (isActive) {
+            flow.collect { nextValue ->
+                if (isScrollPaused?.value != true) {
+                    cached.value = nextValue
+                }
+            }
         }
     }
-    return if (isActive) collected else frozenState.value
+    LaunchedEffect(flow, isActive, isScrollPaused) {
+        if (isActive && isScrollPaused != null) {
+            snapshotFlow { isScrollPaused.value }.collect { paused ->
+                if (!paused) {
+                    val latest = flow.value
+                    if (cached.value != latest) {
+                        kotlinx.coroutines.delay(90L)
+                        if (isScrollPaused.value != true && cached.value != flow.value) {
+                            cached.value = flow.value
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return cached.value
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1583,7 +1594,11 @@ private fun SettingsDialogHost(
         onDismissRequest = onDismiss,
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        LiquidGlassBackdrop(isDarkMode = isDarkMode) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(if (isDarkMode) TerminalDarkBg else TerminalLightBg)
+        ) {
             Scaffold(
                 topBar = {
                     TopAppBar(
@@ -1605,7 +1620,7 @@ private fun SettingsDialogHost(
                             }
                         },
                         colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = if (isDarkMode) LiquidGlassTokens.DarkGlassElevatedTop else LiquidGlassTokens.LightGlassElevatedTop
+                            containerColor = if (isDarkMode) TerminalSecondaryBg else TerminalLightCard
                         )
                     )
                 },
@@ -1674,6 +1689,9 @@ private fun SettingsDialogHost(
                             preferredReleaseNotes = releaseNotes
                         )
                     },
+                    onSetOfficialOpeningPrices = { goldOpen, silverOpen, onResult ->
+                        viewModel.setOfficialOpeningPricesAsAdmin(goldOpen, silverOpen, onResult)
+                    },
                     modifier = Modifier
                         .padding(innerPad)
                         .padding(14.dp)
@@ -1706,6 +1724,19 @@ private fun LiveDashboardTabContent(
     onRequestBannerDeleteConfirm: () -> Unit
 ) {
     val listState = rememberLazyListState()
+    val isScrollingState = remember(listState) {
+        derivedStateOf { listState.isScrollInProgress }
+    }
+    var rateBoardCategory by remember { mutableStateOf(BullionBoardCategory.ALL) }
+    val rateBoardContracts = rememberActiveState(viewModel.contracts, isActiveTab, isScrollingState)
+    val selectedContractId = rememberActiveState(viewModel.selectedContractId, isActiveTab, isScrollingState)
+    val homeIsMarketOpen = rememberActiveState(viewModel.isMarketOpen, isActiveTab, isScrollingState)
+    val homeMarketSessionDetail = rememberActiveState(viewModel.marketSessionDetail, isActiveTab, isScrollingState)
+    val homeCityRates = rememberActiveState(viewModel.cityRates, isActiveTab, isScrollingState)
+    val filteredRateBoard = remember(rateBoardContracts, rateBoardCategory) {
+        filterRateBoardContracts(rateBoardContracts, rateBoardCategory)
+    }
+
     val hasRemoteUpdate = remember(
         appUpdateConfig,
         currentUsername,
@@ -1730,7 +1761,7 @@ private fun LiveDashboardTabContent(
             .fillMaxSize()
             .testTag("home_live_list"),
         contentPadding = contentPadding,
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         if (hasRemoteUpdate && appUpdateConfig != null) {
             item(key = "home_update_banner", contentType = "update_banner") {
@@ -1753,12 +1784,12 @@ private fun LiveDashboardTabContent(
 
         if (announcements.isNotEmpty()) {
             item(key = "home_latest_announcement", contentType = "announcement_banner") {
-                LiquidGlassCard(
+                TerminalCard(
                     shape = RoundedCornerShape(16.dp),
                     isDarkMode = isDarkMode,
                     accentTint = GoldPrimary,
                     elevated = true,
-                    borderWidth = 1.2.dp,
+                    borderWidth = 1.dp,
                     onClick = onOpenNoticesTab,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1816,33 +1847,63 @@ private fun LiveDashboardTabContent(
         }
 
         item(key = "home_physical_bullion", contentType = "physical_bullion_table") {
-            HomePhysicalBullionSection(viewModel = viewModel, isActiveTab = isActiveTab)
+            HomePhysicalBullionSection(viewModel = viewModel, isActiveTab = isActiveTab, isScrollPaused = isScrollingState)
+        }
+
+        item(key = "home_rates_disclaimer", contentType = "rates_disclaimer") {
+            RatesDisclaimerBanner(tag = "home_rates_disclaimer_card")
         }
 
         item(key = "home_mcx_futures", contentType = "mcx_futures_table") {
             HomeMcxFuturesSection(
                 viewModel = viewModel,
                 isActiveTab = isActiveTab,
+                isScrollPaused = isScrollingState,
                 onOpenMarketDepth = onOpenMarketDepth
             )
         }
 
         item(key = "home_spot_cent", contentType = "spot_cent_table") {
-            HomeSpotCentSection(viewModel = viewModel, isActiveTab = isActiveTab)
+            HomeSpotCentSection(viewModel = viewModel, isActiveTab = isActiveTab, isScrollPaused = isScrollingState)
         }
 
-        item(key = "home_widget_promo", contentType = "widget_promo_card") {
-            HomeWidgetPromoSection(viewModel = viewModel, isActiveTab = isActiveTab)
+        item(key = "home_widget_promo_rates", contentType = "widget_promo_rates_card") {
+            HomeRatesWidgetPromoSection(viewModel = viewModel, isActiveTab = isActiveTab, isScrollPaused = isScrollingState)
         }
 
-        item(key = "home_krs_rate_board", contentType = "krs_rate_board") {
-            HomeKrsRateBoardSection(viewModel = viewModel, isActiveTab = isActiveTab)
+        item(key = "home_widget_promo_gold_graph", contentType = "widget_promo_graph_card") {
+            HomeGoldGraphWidgetPromoSection(viewModel = viewModel, isActiveTab = isActiveTab, isScrollPaused = isScrollingState)
+        }
+
+        item(key = "home_widget_promo_silver_graph", contentType = "widget_promo_graph_card") {
+            HomeSilverGraphWidgetPromoSection(viewModel = viewModel, isActiveTab = isActiveTab, isScrollPaused = isScrollingState)
+        }
+
+        item(key = "home_krs_rate_board_header", contentType = "krs_rate_board_header") {
+            VijayBullionRateBoardHeader(
+                selectedCategory = rateBoardCategory,
+                onSelectCategory = { rateBoardCategory = it },
+                isMarketOpen = homeIsMarketOpen
+            )
+        }
+
+        items(
+            items = filteredRateBoard,
+            key = { contract -> "home_rate_board_${contract.id}" },
+            contentType = { "krs_rate_board_card" }
+        ) { contract ->
+            BullionDualRateCard(
+                contract = contract,
+                isSelected = contract.id == selectedContractId,
+                onClick = { viewModel.selectContract(contract.id) }
+            )
         }
 
         item(key = "home_live_chart", contentType = "live_tick_chart") {
             HomeLiveChartSection(
                 viewModel = viewModel,
                 isActiveTab = isActiveTab,
+                isScrollPaused = isScrollingState,
                 chartRange = chartRange,
                 onChartRangeChange = onChartRangeChange
             )
@@ -1852,12 +1913,33 @@ private fun LiveDashboardTabContent(
             HomeOrderBookSection(
                 viewModel = viewModel,
                 isActiveTab = isActiveTab,
+                isScrollPaused = isScrollingState,
                 onOpenMarketDepth = onOpenMarketDepth
             )
         }
 
-        item(key = "home_city_rates", contentType = "city_rates") {
-            HomeCityRatesSection(viewModel = viewModel, isActiveTab = isActiveTab)
+        item(key = "home_city_rates_header", contentType = "city_rates_header") {
+            CityRatesSectionHeader(
+                isMarketOpen = homeIsMarketOpen,
+                marketSessionDetail = homeMarketSessionDetail
+            )
+        }
+
+        if (!homeIsMarketOpen) {
+            item(key = "home_city_rates_closed", contentType = "city_rates_closed") {
+                CityRatesClosedCard(marketSessionDetail = homeMarketSessionDetail)
+            }
+        } else {
+            item(key = "home_city_rates_table_header", contentType = "city_rates_table_header") {
+                CityRatesTableHeaderCard()
+            }
+            items(
+                items = homeCityRates,
+                key = { cityRate -> "home_city_${cityRate.city}" },
+                contentType = { "city_rate_row" }
+            ) { cityRate ->
+                CityRateLazyRowCard(cityRate = cityRate)
+            }
         }
 
         item(key = "home_bottom_spacer", contentType = "spacer") {
@@ -1867,20 +1949,22 @@ private fun LiveDashboardTabContent(
 }
 
 @Composable
-private fun HomePhysicalBullionSection(viewModel: McxViewModel, isActiveTab: Boolean) {
-    val contracts = rememberActiveState(viewModel.contracts, isActiveTab)
-    val isMarketOpen = rememberActiveState(viewModel.isMarketOpen, isActiveTab)
-    val isPhysicalBullionOpen = rememberActiveState(viewModel.isPhysicalBullionOpen, isActiveTab)
-    val marketSessionDetail = rememberActiveState(viewModel.marketSessionDetail, isActiveTab)
-    val liveIstClock = rememberActiveState(viewModel.liveIstClock, isActiveTab)
+private fun HomePhysicalBullionSection(
+    viewModel: McxViewModel,
+    isActiveTab: Boolean,
+    isScrollPaused: State<Boolean>? = null
+) {
+    val contracts = rememberActiveState(viewModel.contracts, isActiveTab, isScrollPaused)
+    val isMarketOpen = rememberActiveState(viewModel.isMarketOpen, isActiveTab, isScrollPaused)
+    val isPhysicalBullionOpen = rememberActiveState(viewModel.isPhysicalBullionOpen, isActiveTab, isScrollPaused)
+    val marketSessionDetail = rememberActiveState(viewModel.marketSessionDetail, isActiveTab, isScrollPaused)
     val gold999 = remember(contracts) { contracts.firstOrNull { it.id == "gold_999" } }
     val silver1kg = remember(contracts) { contracts.firstOrNull { it.id == "silver_1kg" } }
     PhysicalBullionTableView(
         physicalGold = gold999,
         physicalSilver = silver1kg,
         isPhysicalBullionOpen = isMarketOpen && isPhysicalBullionOpen,
-        marketSessionDetail = marketSessionDetail,
-        liveIstClock = liveIstClock
+        marketSessionDetail = marketSessionDetail
     )
 }
 
@@ -1888,12 +1972,12 @@ private fun HomePhysicalBullionSection(viewModel: McxViewModel, isActiveTab: Boo
 private fun HomeMcxFuturesSection(
     viewModel: McxViewModel,
     isActiveTab: Boolean,
+    isScrollPaused: State<Boolean>? = null,
     onOpenMarketDepth: (String) -> Unit
 ) {
-    val contracts = rememberActiveState(viewModel.contracts, isActiveTab)
-    val isMarketOpen = rememberActiveState(viewModel.isMarketOpen, isActiveTab)
-    val marketSessionDetail = rememberActiveState(viewModel.marketSessionDetail, isActiveTab)
-    val liveIstClock = rememberActiveState(viewModel.liveIstClock, isActiveTab)
+    val contracts = rememberActiveState(viewModel.contracts, isActiveTab, isScrollPaused)
+    val isMarketOpen = rememberActiveState(viewModel.isMarketOpen, isActiveTab, isScrollPaused)
+    val marketSessionDetail = rememberActiveState(viewModel.marketSessionDetail, isActiveTab, isScrollPaused)
     val mcxGold = remember(contracts) { contracts.firstOrNull { it.id == "mcx_gold" } }
     val mcxSilver = remember(contracts) { contracts.firstOrNull { it.id == "mcx_silver" } }
     McxFuturesTableView(
@@ -1901,17 +1985,19 @@ private fun HomeMcxFuturesSection(
         mcxSilver = mcxSilver,
         isMarketOpen = isMarketOpen,
         marketSessionDetail = marketSessionDetail,
-        liveIstClock = liveIstClock,
         onOpenMarketDepth = onOpenMarketDepth
     )
 }
 
 @Composable
-private fun HomeSpotCentSection(viewModel: McxViewModel, isActiveTab: Boolean) {
-    val contracts = rememberActiveState(viewModel.contracts, isActiveTab)
-    val isMarketOpen = rememberActiveState(viewModel.isMarketOpen, isActiveTab)
-    val marketSessionDetail = rememberActiveState(viewModel.marketSessionDetail, isActiveTab)
-    val liveIstClock = rememberActiveState(viewModel.liveIstClock, isActiveTab)
+private fun HomeSpotCentSection(
+    viewModel: McxViewModel,
+    isActiveTab: Boolean,
+    isScrollPaused: State<Boolean>? = null
+) {
+    val contracts = rememberActiveState(viewModel.contracts, isActiveTab, isScrollPaused)
+    val isMarketOpen = rememberActiveState(viewModel.isMarketOpen, isActiveTab, isScrollPaused)
+    val marketSessionDetail = rememberActiveState(viewModel.marketSessionDetail, isActiveTab, isScrollPaused)
     val spotGold = remember(contracts) { contracts.firstOrNull { it.id == "spot_gold" } }
     val spotSilver = remember(contracts) { contracts.firstOrNull { it.id == "spot_silver" } }
     val spotInr = remember(contracts) { contracts.firstOrNull { it.id == "spot_inr" } }
@@ -1920,21 +2006,25 @@ private fun HomeSpotCentSection(viewModel: McxViewModel, isActiveTab: Boolean) {
         spotSilver = spotSilver,
         spotInr = spotInr,
         isMarketOpen = isMarketOpen,
-        marketSessionDetail = marketSessionDetail,
-        liveIstClock = liveIstClock
+        marketSessionDetail = marketSessionDetail
     )
 }
 
 @Composable
-private fun HomeWidgetPromoSection(viewModel: McxViewModel, isActiveTab: Boolean) {
-    val contracts = rememberActiveState(viewModel.contracts, isActiveTab)
-    val historyMap = rememberActiveState(viewModel.historyMap, isActiveTab)
-    val isMarketOpen = rememberActiveState(viewModel.isMarketOpen, isActiveTab)
-    val isPhysicalBullionOpen = rememberActiveState(viewModel.isPhysicalBullionOpen, isActiveTab)
-    val marketSessionDetail = rememberActiveState(viewModel.marketSessionDetail, isActiveTab)
-    val marketStatusMode = rememberActiveState(viewModel.marketStatusMode, isActiveTab)
-    val indicativeRates = rememberActiveState(viewModel.indicativeRates, isActiveTab)
-    val lastValidSyncMs = rememberActiveState(viewModel.lastValidSyncMs, isActiveTab)
+private fun HomeRatesWidgetPromoSection(
+    viewModel: McxViewModel,
+    isActiveTab: Boolean,
+    isScrollPaused: State<Boolean>? = null
+) {
+    val contracts = rememberActiveState(viewModel.contracts, isActiveTab, isScrollPaused)
+    val isMarketOpen = rememberActiveState(viewModel.isMarketOpen, isActiveTab, isScrollPaused)
+    val isPhysicalBullionOpen = rememberActiveState(viewModel.isPhysicalBullionOpen, isActiveTab, isScrollPaused)
+    val marketSessionDetail = rememberActiveState(viewModel.marketSessionDetail, isActiveTab, isScrollPaused)
+    val marketStatusMode = rememberActiveState(viewModel.marketStatusMode, isActiveTab, isScrollPaused)
+    val indicativeRates = rememberActiveState(viewModel.indicativeRates, isActiveTab, isScrollPaused)
+    val lastValidSyncMinute by remember(viewModel) {
+        viewModel.lastValidSyncMs.map { it / 60_000L }.distinctUntilChanged()
+    }.collectAsState(initial = viewModel.lastValidSyncMs.value / 60_000L)
 
     val gold999 = remember(contracts) { contracts.firstOrNull { it.id == "gold_999" } }
     val silver1kg = remember(contracts) { contracts.firstOrNull { it.id == "silver_1kg" } }
@@ -1943,7 +2033,7 @@ private fun HomeWidgetPromoSection(viewModel: McxViewModel, isActiveTab: Boolean
     val spotSilver = remember(contracts) { contracts.firstOrNull { it.id == "spot_silver" } }
     val spotInr = remember(contracts) { contracts.firstOrNull { it.id == "spot_inr" } }
 
-    HomeScreenWidgetPromoCard(
+    BullionRatesWidgetPromoCard(
         goldContract = gold999,
         silverContract = silver1kg,
         mcxSilverContract = mcxSilver,
@@ -1955,10 +2045,60 @@ private fun HomeWidgetPromoSection(viewModel: McxViewModel, isActiveTab: Boolean
         marketSessionDetail = marketSessionDetail,
         marketStatusMode = marketStatusMode,
         indicativeRates = indicativeRates,
-        lastValidSyncMs = lastValidSyncMs,
-        goldHistory = historyMap["gold_999"].orEmpty(),
-        silverHistory = historyMap["silver_1kg"].orEmpty(),
-        liveIstClockProvider = { rememberActiveState(viewModel.liveIstClock, isActiveTab) }
+        lastValidSyncMs = lastValidSyncMinute * 60_000L,
+        liveIstClockProvider = { rememberActiveState(viewModel.liveIstClock, isActiveTab, isScrollPaused) }
+    )
+}
+
+@Composable
+private fun HomeGoldGraphWidgetPromoSection(
+    viewModel: McxViewModel,
+    isActiveTab: Boolean,
+    isScrollPaused: State<Boolean>? = null
+) {
+    val contracts = rememberActiveState(viewModel.contracts, isActiveTab, isScrollPaused)
+    val goldHistory by remember(viewModel) {
+        viewModel.historyMap.map { it["gold_999"].orEmpty() }.distinctUntilChanged()
+    }.collectAsState(initial = viewModel.historyMap.value["gold_999"].orEmpty())
+    val isMarketOpen = rememberActiveState(viewModel.isMarketOpen, isActiveTab, isScrollPaused)
+    val marketStatusMode = rememberActiveState(viewModel.marketStatusMode, isActiveTab, isScrollPaused)
+    val lastValidSyncMinute by remember(viewModel) {
+        viewModel.lastValidSyncMs.map { it / 60_000L }.distinctUntilChanged()
+    }.collectAsState(initial = viewModel.lastValidSyncMs.value / 60_000L)
+    val gold999 = remember(contracts) { contracts.firstOrNull { it.id == "gold_999" } }
+
+    GoldGraphWidgetPromoCard(
+        goldContract = gold999,
+        goldHistory = goldHistory,
+        isMarketOpen = isMarketOpen,
+        marketStatusMode = marketStatusMode,
+        lastValidSyncMs = lastValidSyncMinute * 60_000L
+    )
+}
+
+@Composable
+private fun HomeSilverGraphWidgetPromoSection(
+    viewModel: McxViewModel,
+    isActiveTab: Boolean,
+    isScrollPaused: State<Boolean>? = null
+) {
+    val contracts = rememberActiveState(viewModel.contracts, isActiveTab, isScrollPaused)
+    val silverHistory by remember(viewModel) {
+        viewModel.historyMap.map { it["silver_1kg"].orEmpty() }.distinctUntilChanged()
+    }.collectAsState(initial = viewModel.historyMap.value["silver_1kg"].orEmpty())
+    val isMarketOpen = rememberActiveState(viewModel.isMarketOpen, isActiveTab, isScrollPaused)
+    val marketStatusMode = rememberActiveState(viewModel.marketStatusMode, isActiveTab, isScrollPaused)
+    val lastValidSyncMinute by remember(viewModel) {
+        viewModel.lastValidSyncMs.map { it / 60_000L }.distinctUntilChanged()
+    }.collectAsState(initial = viewModel.lastValidSyncMs.value / 60_000L)
+    val silver1kg = remember(contracts) { contracts.firstOrNull { it.id == "silver_1kg" } }
+
+    SilverGraphWidgetPromoCard(
+        silverContract = silver1kg,
+        silverHistory = silverHistory,
+        isMarketOpen = isMarketOpen,
+        marketStatusMode = marketStatusMode,
+        lastValidSyncMs = lastValidSyncMinute * 60_000L
     )
 }
 
@@ -1983,14 +2123,15 @@ private fun HomeKrsRateBoardSection(viewModel: McxViewModel, isActiveTab: Boolea
 private fun HomeLiveChartSection(
     viewModel: McxViewModel,
     isActiveTab: Boolean,
+    isScrollPaused: State<Boolean>? = null,
     chartRange: String,
     onChartRangeChange: (String) -> Unit
 ) {
-    val selectedContract = rememberActiveState(viewModel.selectedContract, isActiveTab)
-    val selectedContractId = rememberActiveState(viewModel.selectedContractId, isActiveTab)
-    val historyMap = rememberActiveState(viewModel.historyMap, isActiveTab)
-    val isMarketOpen = rememberActiveState(viewModel.isMarketOpen, isActiveTab)
-    val marketSessionDetail = rememberActiveState(viewModel.marketSessionDetail, isActiveTab)
+    val selectedContract = rememberActiveState(viewModel.selectedContract, isActiveTab, isScrollPaused)
+    val selectedContractId = rememberActiveState(viewModel.selectedContractId, isActiveTab, isScrollPaused)
+    val historyMap = rememberActiveState(viewModel.historyMap, isActiveTab, isScrollPaused)
+    val isMarketOpen = rememberActiveState(viewModel.isMarketOpen, isActiveTab, isScrollPaused)
+    val marketSessionDetail = rememberActiveState(viewModel.marketSessionDetail, isActiveTab, isScrollPaused)
     val historyPoints = remember(historyMap, selectedContractId) {
         historyMap[selectedContractId] ?: emptyList()
     }
@@ -2008,11 +2149,12 @@ private fun HomeLiveChartSection(
 private fun HomeOrderBookSection(
     viewModel: McxViewModel,
     isActiveTab: Boolean,
+    isScrollPaused: State<Boolean>? = null,
     onOpenMarketDepth: (String) -> Unit
 ) {
-    val selectedContract = rememberActiveState(viewModel.selectedContract, isActiveTab)
-    val isMarketOpen = rememberActiveState(viewModel.isMarketOpen, isActiveTab)
-    val marketSessionDetail = rememberActiveState(viewModel.marketSessionDetail, isActiveTab)
+    val selectedContract = rememberActiveState(viewModel.selectedContract, isActiveTab, isScrollPaused)
+    val isMarketOpen = rememberActiveState(viewModel.isMarketOpen, isActiveTab, isScrollPaused)
+    val marketSessionDetail = rememberActiveState(viewModel.marketSessionDetail, isActiveTab, isScrollPaused)
     OrderBookDepthView(
         contract = selectedContract,
         isMarketOpen = isMarketOpen,
@@ -2112,6 +2254,9 @@ private fun ToolsBullionSubTabContent(
     bottomPadding: androidx.compose.ui.unit.Dp = 12.dp
 ) {
     val listState = rememberLazyListState()
+    val isScrollingState = remember(listState) {
+        derivedStateOf { listState.isScrollInProgress }
+    }
 
     LazyColumn(
         state = listState,
@@ -2121,8 +2266,16 @@ private fun ToolsBullionSubTabContent(
         contentPadding = PaddingValues(bottom = bottomPadding),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        item(key = "tools_widget_promo", contentType = "widget_promo_card") {
-            HomeWidgetPromoSection(viewModel = viewModel, isActiveTab = isActiveTab)
+        item(key = "tools_widget_promo_rates", contentType = "widget_promo_rates_card") {
+            HomeRatesWidgetPromoSection(viewModel = viewModel, isActiveTab = isActiveTab, isScrollPaused = isScrollingState)
+        }
+
+        item(key = "tools_widget_promo_gold_graph", contentType = "widget_promo_graph_card") {
+            HomeGoldGraphWidgetPromoSection(viewModel = viewModel, isActiveTab = isActiveTab, isScrollPaused = isScrollingState)
+        }
+
+        item(key = "tools_widget_promo_silver_graph", contentType = "widget_promo_graph_card") {
+            HomeSilverGraphWidgetPromoSection(viewModel = viewModel, isActiveTab = isActiveTab, isScrollPaused = isScrollingState)
         }
 
         item(key = "tools_city_rates", contentType = "city_rates") {
@@ -2296,12 +2449,12 @@ private fun ToolsAccountSubTabContent(
     ) {
         // 1. Current User Profile Card
         item(key = "tools_profile_card", contentType = "profile_card") {
-            LiquidGlassCard(
-                shape = RoundedCornerShape(18.dp),
+            TerminalCard(
+                shape = RoundedCornerShape(16.dp),
                 isDarkMode = isDarkMode,
                 accentTint = GoldPrimary,
                 elevated = true,
-                borderWidth = 1.2.dp,
+                borderWidth = 1.dp,
                 onClick = onOpenSettingsModal,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2440,8 +2593,8 @@ private fun ToolsAccountSubTabContent(
 
         // 2. 4-Digit App Lock & Biometrics
         item(key = "tools_app_lock", contentType = "app_lock_card") {
-            LiquidGlassCard(
-                shape = RoundedCornerShape(18.dp),
+            TerminalCard(
+                shape = RoundedCornerShape(16.dp),
                 isDarkMode = isDarkMode,
                 elevated = true,
                 borderWidth = 1.dp,
@@ -2506,12 +2659,12 @@ private fun ToolsAccountSubTabContent(
         // 3. Registered Users Directory — Admin-only, virtualized across LazyColumn items
         if (hasAdminAccess) {
             item(key = "tools_users_header", contentType = "users_header") {
-                LiquidGlassCard(
-                    shape = RoundedCornerShape(18.dp),
+                TerminalCard(
+                    shape = RoundedCornerShape(16.dp),
                     isDarkMode = isDarkMode,
                     accentTint = GoldPrimary,
                     elevated = true,
-                    borderWidth = 1.2.dp,
+                    borderWidth = 1.dp,
                     modifier = Modifier.fillMaxWidth().testTag("tools_registered_users_card")
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -2550,19 +2703,16 @@ private fun ToolsAccountSubTabContent(
                             IconButton(
                                 onClick = {
                                     com.example.util.UserAccountManager.syncAllAccountsToCloudNow(force = true)
-                                    viewModel.loadCloudUserAccountsForAdmin()
-                                    viewModel.loadAppInstallationsForAdmin()
-                                    viewModel.loadUpdateDownloadsForAdmin()
-                                    viewModel.loadLoginEventsForAdmin()
+                                    viewModel.refreshAdminDirectory(force = true)
                                     Toast.makeText(
                                         context,
                                         "Syncing latest users & updates from Cloud Firestore...",
                                         Toast.LENGTH_SHORT
                                     ).show()
                                 },
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
-                                Icon(Icons.Default.Refresh, contentDescription = "Refresh Users", tint = GoldPrimary, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.Refresh, contentDescription = "Refresh Users", tint = GoldPrimary, modifier = Modifier.size(18.dp))
                             }
                         }
 
@@ -2639,7 +2789,7 @@ private fun ToolsAccountSubTabContent(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .liquidGlassSurface(
+                        .terminalSurface(
                             shape = RoundedCornerShape(14.dp),
                             isDarkMode = isDarkMode,
                             accentTint = if (isEntryAdmin) GoldPrimary else null,
@@ -2875,8 +3025,8 @@ private fun ToolsAccountSubTabContent(
                     Text("Cancel", color = Color.LightGray)
                 }
             },
-            shape = RoundedCornerShape(26.dp),
-            containerColor = Color(0xD90A0C10)
+            shape = RoundedCornerShape(20.dp),
+            containerColor = TerminalCardElevated
         )
     }
 }
@@ -2900,8 +3050,8 @@ private fun ToolsSettingsSubTabContent(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item(key = "tools_theme_card") {
-            LiquidGlassCard(
-                shape = RoundedCornerShape(18.dp),
+            TerminalCard(
+                shape = RoundedCornerShape(16.dp),
                 isDarkMode = isDarkMode,
                 elevated = true,
                 borderWidth = 1.dp,
@@ -2949,8 +3099,8 @@ private fun ToolsSettingsSubTabContent(
         }
 
         item(key = "tools_alerts_card") {
-            LiquidGlassCard(
-                shape = RoundedCornerShape(18.dp),
+            TerminalCard(
+                shape = RoundedCornerShape(16.dp),
                 isDarkMode = isDarkMode,
                 elevated = true,
                 borderWidth = 1.dp,
@@ -2999,8 +3149,8 @@ private fun ToolsSettingsSubTabContent(
         }
 
         item(key = "tools_version_card") {
-            LiquidGlassCard(
-                shape = RoundedCornerShape(18.dp),
+            TerminalCard(
+                shape = RoundedCornerShape(16.dp),
                 isDarkMode = isDarkMode,
                 elevated = true,
                 borderWidth = 1.dp,
@@ -3048,8 +3198,8 @@ private fun ToolsSettingsSubTabContent(
         }
 
         item(key = "tools_info_card") {
-            LiquidGlassCard(
-                shape = RoundedCornerShape(18.dp),
+            TerminalCard(
+                shape = RoundedCornerShape(16.dp),
                 isDarkMode = isDarkMode,
                 accentTint = GoldPrimary,
                 elevated = true,

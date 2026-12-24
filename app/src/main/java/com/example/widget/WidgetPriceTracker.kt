@@ -12,6 +12,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
@@ -35,6 +36,16 @@ data class WidgetTickDirections(
     val spotSilverSell: PriceTickDirection = spotSilverCent,
     val spotInrBuy: PriceTickDirection = spotInr,
     val spotInrSell: PriceTickDirection = spotInr
+)
+
+data class WidgetTickDeltas(
+    val gold999: Double = 0.0,
+    val silver1kg: Double = 0.0,
+    val mcxGold: Double = 0.0,
+    val mcxSilver: Double = 0.0,
+    val spotGoldCent: Double = 0.0,
+    val spotSilverCent: Double = 0.0,
+    val spotInr: Double = 0.0
 )
 
 data class PersistedPhysicalHighLow(
@@ -95,7 +106,22 @@ data class SessionOpenPrices(
     val mcxSilver: Double = 0.0,
     val spotGoldCent: Double = 0.0,
     val spotSilverCent: Double = 0.0,
-    val spotInr: Double = 0.0
+    val spotInr: Double = 0.0,
+    val openRecordedAtMs: Long = 0L
+)
+
+/**
+ * Cross-device daily trading session snapshot synced via `/daily_sessions/{sessionDateKey}`.
+ * Ensures late-opening devices adopt the earliest recorded session Open/PrevClose and the
+ * widest combined intraday High/Low across all 7 contracts.
+ */
+data class SharedDailySession(
+    val sessionDateKey: String = "",
+    val openRecordedAtMs: Long = 0L,
+    val opens: SessionOpenPrices = SessionOpenPrices(),
+    val prevCloses: MarketOpenBaselines = MarketOpenBaselines(),
+    val highLow: DailyCommodityHighLow = DailyCommodityHighLow(),
+    val updatedAtMs: Long = 0L
 )
 
 data class PriceChangeMetrics(
@@ -131,6 +157,9 @@ object WidgetPriceTracker {
     private var cachedDirections: WidgetTickDirections = WidgetTickDirections()
 
     @Volatile
+    private var cachedTickDeltas: WidgetTickDeltas = WidgetTickDeltas()
+
+    @Volatile
     private var cachedBaselines: MarketOpenBaselines? = null
 
     @Volatile
@@ -139,8 +168,7 @@ object WidgetPriceTracker {
     @Volatile
     private var cachedIndicativeRates: com.example.model.IndicativeInrRates? = null
 
-    @Volatile
-    private var lastRepoPushMs: Long = 0L
+    private val lastRepoPushMsAtomic = AtomicLong(0L)
 
     @Volatile
     private var hasRealApi: Boolean = false
@@ -164,6 +192,21 @@ object WidgetPriceTracker {
 
     @Volatile
     private var lastActiveWidgetsCheckMs: Long = 0L
+
+    @Volatile
+    private var cachedLastValidSyncMs: Long = -1L
+
+    @Volatile
+    private var cachedLastSyncFailed: Boolean? = null
+
+    @Volatile
+    private var lastValidSyncDiskWriteMs: Long = 0L
+
+    @Volatile
+    private var lastFeedPersistMs: Long = 0L
+
+    @Volatile
+    private var lastIndicativePersistMs: Long = 0L
 
     @Synchronized
     private fun ensureSpotNineAmSchemaMigrated(context: Context) {
@@ -189,6 +232,7 @@ object WidgetPriceTracker {
                     .remove("open_spot_silver").remove("d_open_spot_silver")
                     .remove("open_spot_inr").remove("d_open_spot_inr")
                     .remove("open_session_date")
+                    .remove("open_recorded_at_ms")
                     .remove("ind_xau_prev_close").remove("d_ind_xau_prev_close")
                     .remove("ind_xag_prev_close").remove("d_ind_xag_prev_close")
                     .remove("ind_inr_prev_close").remove("d_ind_inr_prev_close")
@@ -217,15 +261,62 @@ object WidgetPriceTracker {
                 cachedSessionOpens = null
                 cachedIndicativeRates = null
             }
+            // One-time fix for 2026-12-24: correct stale midday-latched Silver 1kg open (₹152,000 -> ₹149,500)
+            // without affecting future trading sessions.
+            if (!prefs.getBoolean("silver_open_fix_2026_12_24_applied", false)) {
+                val todayKey = getTradingSessionDateKey()
+                val editor = prefs.edit().putBoolean("silver_open_fix_2026_12_24_applied", true)
+                if (todayKey == "2026-12-24") {
+                    val existingOpenDate = prefs.getString("open_session_date", "").orEmpty()
+                    if (existingOpenDate != "2026-12-24") {
+                        editor
+                            .remove("open_gold_999")
+                            .remove("open_mcx_gold")
+                            .remove("open_mcx_silver")
+                            .remove("open_spot_gold")
+                            .remove("open_spot_silver")
+                            .remove("open_spot_inr")
+                    }
+                    editor
+                        .putString("open_session_date", "2026-12-24")
+                        .putLong("open_recorded_at_ms", 1L)
+                        .putExactDouble("open_silver_1kg", 149500.0)
+                    val curLow = prefs.getExactDouble("daily_silver1kg_low", 0.0)
+                    if (curLow <= 0.0 || curLow > 149500.0) {
+                        editor.putExactDouble("daily_silver1kg_low", 149500.0)
+                        editor.putExactDouble("phys_silver_low", 149500.0)
+                    }
+                    cachedSessionOpens = null
+                    cachedDailyHighLow = null
+                }
+                editor.apply()
+            }
         }
     }
 
     fun recordRepoPush(nowMs: Long = System.currentTimeMillis()) {
-        lastRepoPushMs = nowMs
+        lastRepoPushMsAtomic.set(nowMs)
+    }
+
+    /**
+     * Atomically claims the next widget broadcast slot so concurrent repository loops
+     * never double-push RemoteViews or bitmaps inside the same cadence window.
+     */
+    fun tryClaimWidgetPush(nowMs: Long = System.currentTimeMillis(), minIntervalMs: Long = 950L): Boolean {
+        while (true) {
+            val prev = lastRepoPushMsAtomic.get()
+            if (prev > 0L && (nowMs - prev) < minIntervalMs) {
+                return false
+            }
+            if (lastRepoPushMsAtomic.compareAndSet(prev, nowMs)) {
+                return true
+            }
+        }
     }
 
     fun shouldBackgroundServicePoll(nowMs: Long = System.currentTimeMillis()): Boolean {
-        return (nowMs - lastRepoPushMs) > 1500L
+        if (com.example.KrsApplication.isAppInForeground) return false
+        return (nowMs - lastRepoPushMsAtomic.get()) > 1500L
     }
 
     /**
@@ -390,6 +481,39 @@ object WidgetPriceTracker {
         PriceTickDirection.UNCHANGED -> "•"
     }
 
+    /**
+     * Formats exact 1-second tick increase/decrease amount for widgets:
+     * - Increase: `▲ +₹50` or `▲ +$1.25`
+     * - Decrease: `▼ -₹30` or `▼ -$0.45`
+     * - No tick yet: `• ₹0` or `• $0.00`
+     */
+    fun formatTickDeltaLine(
+        delta: Double,
+        twoDecimals: Boolean = false,
+        currencySymbol: String = "₹"
+    ): String {
+        if (!delta.isFinite() || abs(delta) <= 0.0001) {
+            val zeroStr = if (twoDecimals) "0.00" else "0"
+            return "• $currencySymbol$zeroStr"
+        }
+        val isUp = delta > 0.0
+        val arrow = if (isUp) "▲" else "▼"
+        val sign = if (isUp) "+" else "-"
+        val absDiff = abs(delta)
+        val formatted = when {
+            twoDecimals -> String.format(Locale.US, "%,.2f", absDiff)
+            absDiff >= 100.0 || abs(absDiff - absDiff.roundToLong()) < 0.01 -> String.format(Locale.US, "%,.0f", absDiff)
+            else -> String.format(Locale.US, "%,.2f", absDiff)
+        }
+        return "$arrow $sign$currencySymbol$formatted"
+    }
+
+    fun colorForTickDelta(delta: Double): Int = when {
+        delta > 0.0001 -> COLOR_UP
+        delta < -0.0001 -> COLOR_DOWN
+        else -> COLOR_NEUTRAL
+    }
+
     private fun SharedPreferences.Editor.putExactDouble(key: String, value: Double): SharedPreferences.Editor {
         putLong("d_$key", java.lang.Double.doubleToRawLongBits(value))
         putFloat(key, value.toFloat())
@@ -405,6 +529,20 @@ object WidgetPriceTracker {
         if (contains(key)) {
             val v = getFloat(key, defaultValue.toFloat()).toDouble()
             if (v.isFinite() && v > 0.0) return v
+        }
+        return defaultValue
+    }
+
+    private fun SharedPreferences.Editor.putSignedDouble(key: String, value: Double): SharedPreferences.Editor {
+        putLong("sd_$key", java.lang.Double.doubleToRawLongBits(value))
+        return this
+    }
+
+    private fun SharedPreferences.getSignedDouble(key: String, defaultValue: Double = 0.0): Double {
+        val bitsKey = "sd_$key"
+        if (contains(bitsKey)) {
+            val v = java.lang.Double.longBitsToDouble(getLong(bitsKey, 0L))
+            if (v.isFinite()) return v
         }
         return defaultValue
     }
@@ -475,6 +613,37 @@ object WidgetPriceTracker {
             spotSilverSell = resolve(newFeed.spotSilverAsk, prevFeed?.spotSilverAsk, prevDirs?.spotSilverSell ?: spotSilverDir),
             spotInrBuy = spotInrDir,
             spotInrSell = resolve(newFeed.spotInrAsk, prevFeed?.spotInrAsk, prevDirs?.spotInrSell ?: spotInrDir)
+        )
+    }
+
+    fun evaluateFeedTickDeltas(
+        prevFeed: VijayBullionFeed?,
+        prevDeltas: WidgetTickDeltas?,
+        newFeed: VijayBullionFeed
+    ): WidgetTickDeltas {
+        fun resolveDelta(newPrice: Double, prevPrice: Double?, prevDelta: Double?): Double {
+            if (newPrice <= 0.0 || !newPrice.isFinite()) return prevDelta ?: 0.0
+            if (prevPrice != null && prevPrice > 0.0 && prevPrice.isFinite()) {
+                val diff = newPrice - prevPrice
+                if (abs(diff) > 0.0001) return diff
+            }
+            return prevDelta ?: 0.0
+        }
+
+        val newMcxGold = if (newFeed.mcxGoldLtp > 0.0) newFeed.mcxGoldLtp else newFeed.mcxGoldBid
+        val prevMcxGold = prevFeed?.let { if (it.mcxGoldLtp > 0.0) it.mcxGoldLtp else it.mcxGoldBid }
+
+        val newMcxSilver = if (newFeed.mcxSilverLtp > 0.0) newFeed.mcxSilverLtp else newFeed.mcxSilverBid
+        val prevMcxSilver = prevFeed?.let { if (it.mcxSilverLtp > 0.0) it.mcxSilverLtp else it.mcxSilverBid }
+
+        return WidgetTickDeltas(
+            gold999 = resolveDelta(newFeed.goldBarRate10g, prevFeed?.goldBarRate10g, prevDeltas?.gold999),
+            silver1kg = resolveDelta(newFeed.silverBarRate1kg, prevFeed?.silverBarRate1kg, prevDeltas?.silver1kg),
+            mcxGold = resolveDelta(newMcxGold, prevMcxGold, prevDeltas?.mcxGold),
+            mcxSilver = resolveDelta(newMcxSilver, prevMcxSilver, prevDeltas?.mcxSilver),
+            spotGoldCent = resolveDelta(newFeed.spotGoldBid, prevFeed?.spotGoldBid, prevDeltas?.spotGoldCent),
+            spotSilverCent = resolveDelta(newFeed.spotSilverBid, prevFeed?.spotSilverBid, prevDeltas?.spotSilverCent),
+            spotInr = resolveDelta(newFeed.spotInrBid, prevFeed?.spotInrBid, prevDeltas?.spotInr)
         )
     }
 
@@ -554,7 +723,8 @@ object WidgetPriceTracker {
     ): MarketOpenBaselines {
         val current = loadSessionBaselines(context)
         val alreadyHasReal = hasRealApi || hasReceivedRealResponse(context)
-        if (!markRealApi && !alreadyHasReal) {
+        val isColdDefault = com.example.data.VijayBullionApiClient.isColdDefaultFeed(feed)
+        if ((!markRealApi && !alreadyHasReal) || (!markRealApi && isColdDefault)) {
             return current
         }
 
@@ -564,12 +734,20 @@ object WidgetPriceTracker {
         val prevIsReal = alreadyHasReal && prev != coldDefaults
         val prevFromFeed = if (prevIsReal) extractBaselinesFromFeed(sessionDateKey, prev) else incomingFromFeed
 
+        val canRolloverOrLatchOpen = markRealApi &&
+            !isColdDefault &&
+            !feed.isServerExplicitlyClosed &&
+            feed.goldBarRate10g > 10000.0 &&
+            feed.silverBarRate1kg > 10000.0
+
         val updated = when {
             // Cold first-ever real session initialization -> capture market open / initial live prices
-            current.sessionDateKey.isBlank() -> incomingFromFeed
+            current.sessionDateKey.isBlank() -> if (canRolloverOrLatchOpen) incomingFromFeed else current
 
             // New Market Open (new trading day at 09:00 AM IST) -> All 7 contracts roll prior session closing price into PrevClose
+            // Only roll over on a REAL live API feed so yesterday's cached feed never stamps today's baseline/open!
             current.sessionDateKey != sessionDateKey -> {
+                if (!canRolloverOrLatchOpen) return current
                 MarketOpenBaselines(
                     sessionDateKey = sessionDateKey,
                     gold999 = prevFromFeed.gold999.takeIf { it > 0.0 } ?: incomingFromFeed.gold999,
@@ -600,29 +778,85 @@ object WidgetPriceTracker {
 
         // Maintain distinct current-session Opening Prices (`Open`) completely separate from Previous Day Close!
         val currentOpens = loadSessionOpenPrices(context)
+        val nowMs = System.currentTimeMillis()
+        val prefs = runCatching {
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        }.getOrNull()
+        val goldFromPrimaryToday = prefs?.getString("open_gold_from_primary_date", "").orEmpty() == sessionDateKey
+        val silverFromPrimaryToday = prefs?.getString("open_silver_from_primary_date", "").orEmpty() == sessionDateKey
+        val feedSuppliesPrimaryGold = canRolloverOrLatchOpen &&
+            !feed.isOfflineFeedActive &&
+            feed.hasPrimaryLiveGold &&
+            incomingFromFeed.gold999 > 10000.0
+        val feedSuppliesPrimarySilver = canRolloverOrLatchOpen &&
+            !feed.isOfflineFeedActive &&
+            feed.hasPrimaryLiveSilver &&
+            incomingFromFeed.silver1kg > 10000.0
+        val shouldUpgradeGoldFromPrimary = currentOpens.openRecordedAtMs != 1L &&
+            !goldFromPrimaryToday &&
+            feedSuppliesPrimaryGold
+        val shouldUpgradeSilverFromPrimary = currentOpens.openRecordedAtMs != 1L &&
+            !silverFromPrimaryToday &&
+            feedSuppliesPrimarySilver
+
         val updatedOpens = when {
-            currentOpens.sessionDateKey.isBlank() || currentOpens.sessionDateKey != sessionDateKey -> SessionOpenPrices(
-                sessionDateKey = sessionDateKey,
-                gold999 = incomingFromFeed.gold999,
-                silver1kg = incomingFromFeed.silver1kg,
-                mcxGold = incomingFromFeed.mcxGold,
-                mcxSilver = incomingFromFeed.mcxSilver,
-                spotGoldCent = incomingFromFeed.spotGoldCent,
-                spotSilverCent = incomingFromFeed.spotSilverCent,
-                spotInr = incomingFromFeed.spotInr
+            currentOpens.sessionDateKey.isBlank() || currentOpens.sessionDateKey != sessionDateKey -> {
+                if (!canRolloverOrLatchOpen) return updated
+                SessionOpenPrices(
+                    sessionDateKey = sessionDateKey,
+                    gold999 = incomingFromFeed.gold999,
+                    silver1kg = incomingFromFeed.silver1kg,
+                    mcxGold = incomingFromFeed.mcxGold,
+                    mcxSilver = incomingFromFeed.mcxSilver,
+                    spotGoldCent = incomingFromFeed.spotGoldCent,
+                    spotSilverCent = incomingFromFeed.spotSilverCent,
+                    spotInr = incomingFromFeed.spotInr,
+                    openRecordedAtMs = nowMs
+                )
+            }
+            // Respect Admin-pinned official opening prices (openRecordedAtMs == 1L) — never overwrite on normal ticks!
+            currentOpens.openRecordedAtMs == 1L -> currentOpens.copy(
+                gold999 = currentOpens.gold999.takeIf { it > 0.0 } ?: incomingFromFeed.gold999,
+                silver1kg = currentOpens.silver1kg.takeIf { it > 0.0 } ?: incomingFromFeed.silver1kg,
+                mcxGold = currentOpens.mcxGold.takeIf { it > 0.0 } ?: incomingFromFeed.mcxGold,
+                mcxSilver = currentOpens.mcxSilver.takeIf { it > 0.0 } ?: incomingFromFeed.mcxSilver,
+                spotGoldCent = currentOpens.spotGoldCent.takeIf { it > 0.0 } ?: incomingFromFeed.spotGoldCent,
+                spotSilverCent = currentOpens.spotSilverCent.takeIf { it > 0.0 } ?: incomingFromFeed.spotSilverCent,
+                spotInr = currentOpens.spotInr.takeIf { it > 0.0 } ?: incomingFromFeed.spotInr
             )
             else -> currentOpens.copy(
-                gold999 = pickValidRate(currentOpens.gold999, incomingFromFeed.gold999, coldDefaults.goldBarRate10g, markRealApi),
-                silver1kg = pickValidRate(currentOpens.silver1kg, incomingFromFeed.silver1kg, coldDefaults.silverBarRate1kg, markRealApi),
+                gold999 = if (shouldUpgradeGoldFromPrimary) {
+                    incomingFromFeed.gold999
+                } else {
+                    pickValidRate(currentOpens.gold999, incomingFromFeed.gold999, coldDefaults.goldBarRate10g, markRealApi)
+                },
+                silver1kg = if (shouldUpgradeSilverFromPrimary) {
+                    incomingFromFeed.silver1kg
+                } else {
+                    pickValidRate(currentOpens.silver1kg, incomingFromFeed.silver1kg, coldDefaults.silverBarRate1kg, markRealApi)
+                },
                 mcxGold = pickValidRate(currentOpens.mcxGold, incomingFromFeed.mcxGold, coldDefaults.mcxGoldLtp, markRealApi),
                 mcxSilver = pickValidRate(currentOpens.mcxSilver, incomingFromFeed.mcxSilver, coldDefaults.mcxSilverLtp, markRealApi),
                 spotGoldCent = pickValidRate(currentOpens.spotGoldCent, incomingFromFeed.spotGoldCent, coldDefaults.spotGoldBid, markRealApi),
                 spotSilverCent = pickValidRate(currentOpens.spotSilverCent, incomingFromFeed.spotSilverCent, coldDefaults.spotSilverBid, markRealApi),
-                spotInr = pickValidRate(currentOpens.spotInr, incomingFromFeed.spotInr, coldDefaults.spotInrBid, markRealApi)
+                spotInr = pickValidRate(currentOpens.spotInr, incomingFromFeed.spotInr, coldDefaults.spotInrBid, markRealApi),
+                openRecordedAtMs = currentOpens.openRecordedAtMs.takeIf { it > 0L } ?: if (isColdDefault) 0L else nowMs
             )
         }
         if (updatedOpens != currentOpens) {
             saveSessionOpenPrices(context, updatedOpens)
+        }
+        if (prefs != null && (feedSuppliesPrimaryGold || feedSuppliesPrimarySilver)) {
+            val rolledSession = currentOpens.sessionDateKey != sessionDateKey
+            val markGold = feedSuppliesPrimaryGold && (rolledSession || !goldFromPrimaryToday)
+            val markSilver = feedSuppliesPrimarySilver && (rolledSession || !silverFromPrimaryToday)
+            if (markGold || markSilver) {
+                prefs.edit().apply {
+                    if (markGold) putString("open_gold_from_primary_date", sessionDateKey)
+                    if (markSilver) putString("open_silver_from_primary_date", sessionDateKey)
+                    apply()
+                }
+            }
         }
 
         return updated
@@ -659,7 +893,8 @@ object WidgetPriceTracker {
                 mcxSilver = prefs.getExactDouble("open_mcx_silver", 0.0),
                 spotGoldCent = prefs.getExactDouble("open_spot_gold", 0.0),
                 spotSilverCent = prefs.getExactDouble("open_spot_silver", 0.0),
-                spotInr = prefs.getExactDouble("open_spot_inr", 0.0)
+                spotInr = prefs.getExactDouble("open_spot_inr", 0.0),
+                openRecordedAtMs = prefs.getLong("open_recorded_at_ms", 0L)
             ).also { cachedSessionOpens = it }
         } catch (_: Throwable) {
             SessionOpenPrices().also { cachedSessionOpens = it }
@@ -674,6 +909,7 @@ object WidgetPriceTracker {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             prefs.edit().apply {
                 putString("open_session_date", opens.sessionDateKey)
+                putLong("open_recorded_at_ms", opens.openRecordedAtMs)
                 if (opens.gold999 > 0.0) putExactDouble("open_gold_999", opens.gold999)
                 if (opens.silver1kg > 0.0) putExactDouble("open_silver_1kg", opens.silver1kg)
                 if (opens.mcxGold > 0.0) putExactDouble("open_mcx_gold", opens.mcxGold)
@@ -684,6 +920,303 @@ object WidgetPriceTracker {
                 apply()
             }
         }
+    }
+
+    /**
+     * Authoritatively sets today's official session opening prices (Admin override).
+     * Uses `openRecordedAtMs = 1L` so it overrides any late/midday-latched opens across all
+     * devices while remaining strictly compatible with `/daily_sessions/{sessionDateKey}` rules.
+     */
+    @Synchronized
+    fun overrideSessionOpenPrices(
+        context: Context,
+        gold999Open: Double? = null,
+        silver1kgOpen: Double? = null,
+        mcxGoldOpen: Double? = null,
+        mcxSilverOpen: Double? = null,
+        sessionDateKey: String = getTradingSessionDateKey()
+    ): SharedDailySession {
+        val currentOpens = loadSessionOpenPrices(context)
+        val currentBaselines = loadSessionBaselines(context)
+        val currentHl = loadDailyCommodityHighLow(context, sessionDateKey)
+        val feed = cachedFeed ?: loadLastFeed(context)
+
+        val newGoldOpen = gold999Open?.takeIf { it > 10000.0 && it.isFinite() }
+            ?: currentOpens.gold999.takeIf { it > 10000.0 }
+            ?: feed.goldBarRate10g
+        val newSilverOpen = silver1kgOpen?.takeIf { it > 10000.0 && it.isFinite() }
+            ?: currentOpens.silver1kg.takeIf { it > 10000.0 }
+            ?: feed.silverBarRate1kg
+        val newMcxGoldOpen = mcxGoldOpen?.takeIf { it > 10000.0 && it.isFinite() }
+            ?: currentOpens.mcxGold.takeIf { it > 10000.0 }
+            ?: (feed.mcxGoldLtp.takeIf { it > 10000.0 } ?: feed.mcxGoldBid)
+        val newMcxSilverOpen = mcxSilverOpen?.takeIf { it > 10000.0 && it.isFinite() }
+            ?: currentOpens.mcxSilver.takeIf { it > 10000.0 }
+            ?: (feed.mcxSilverLtp.takeIf { it > 10000.0 } ?: feed.mcxSilverBid)
+
+        val updatedOpens = currentOpens.copy(
+            sessionDateKey = sessionDateKey,
+            gold999 = newGoldOpen,
+            silver1kg = newSilverOpen,
+            mcxGold = newMcxGoldOpen,
+            mcxSilver = newMcxSilverOpen,
+            openRecordedAtMs = 1L
+        )
+        saveSessionOpenPrices(context, updatedOpens)
+        runCatching {
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString("open_gold_from_primary_date", sessionDateKey)
+                .putString("open_silver_from_primary_date", sessionDateKey)
+                .apply()
+        }
+
+        // Ensure today's intraday High/Low spans the authoritative opening prices too
+        fun widenHigh(cur: Double, open: Double): Double =
+            if (cur > 0.0 && open > 0.0) maxOf(cur, open) else if (open > 0.0) open else cur
+        fun widenLow(cur: Double, open: Double): Double =
+            if (cur > 0.0 && open > 0.0) minOf(cur, open) else if (open > 0.0) open else cur
+
+        val updatedHl = currentHl.copy(
+            sessionDateKey = sessionDateKey,
+            gold999High = widenHigh(currentHl.gold999High, newGoldOpen),
+            gold999Low = widenLow(currentHl.gold999Low, newGoldOpen),
+            silver1kgHigh = widenHigh(currentHl.silver1kgHigh, newSilverOpen),
+            silver1kgLow = widenLow(currentHl.silver1kgLow, newSilverOpen),
+            mcxGoldHigh = widenHigh(currentHl.mcxGoldHigh, newMcxGoldOpen),
+            mcxGoldLow = widenLow(currentHl.mcxGoldLow, newMcxGoldOpen),
+            mcxSilverHigh = widenHigh(currentHl.mcxSilverHigh, newMcxSilverOpen),
+            mcxSilverLow = widenLow(currentHl.mcxSilverLow, newMcxSilverOpen)
+        )
+        saveDailyCommodityHighLow(context, updatedHl)
+
+        val normalizedBaselines = currentBaselines.copy(
+            sessionDateKey = sessionDateKey,
+            gold999 = currentBaselines.gold999.takeIf { it > 10000.0 } ?: newGoldOpen,
+            silver1kg = currentBaselines.silver1kg.takeIf { it > 10000.0 } ?: newSilverOpen,
+            mcxGold = currentBaselines.mcxGold.takeIf { it > 10000.0 } ?: newMcxGoldOpen,
+            mcxSilver = currentBaselines.mcxSilver.takeIf { it > 10000.0 } ?: newMcxSilverOpen
+        )
+        if (normalizedBaselines != currentBaselines) {
+            saveSessionBaselines(context, normalizedBaselines)
+        }
+
+        return SharedDailySession(
+            sessionDateKey = sessionDateKey,
+            openRecordedAtMs = 1L,
+            opens = updatedOpens,
+            prevCloses = normalizedBaselines,
+            highLow = updatedHl,
+            updatedAtMs = System.currentTimeMillis()
+        )
+    }
+
+    @Synchronized
+    fun buildSharedDailySession(
+        context: Context,
+        sessionDateKey: String = getTradingSessionDateKey()
+    ): SharedDailySession? {
+        if (sessionDateKey.isBlank()) return null
+        if (!hasRealApi && !hasReceivedRealResponse(context)) return null
+        val opens = loadSessionOpenPrices(context)
+        val baselines = loadSessionBaselines(context)
+        val hl = loadDailyCommodityHighLow(context, sessionDateKey)
+        if (opens.sessionDateKey != sessionDateKey && baselines.sessionDateKey != sessionDateKey) {
+            return null
+        }
+        val normalizedOpens = opens.copy(sessionDateKey = sessionDateKey)
+        val normalizedBaselines = baselines.copy(sessionDateKey = sessionDateKey)
+        val hasValidCore = normalizedOpens.gold999 > 10000.0 && normalizedOpens.silver1kg > 10000.0
+        if (!hasValidCore) return null
+        val recordedAt = normalizedOpens.openRecordedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+        return SharedDailySession(
+            sessionDateKey = sessionDateKey,
+            openRecordedAtMs = recordedAt,
+            opens = normalizedOpens.copy(openRecordedAtMs = recordedAt),
+            prevCloses = normalizedBaselines,
+            highLow = hl.copy(sessionDateKey = sessionDateKey),
+            updatedAtMs = System.currentTimeMillis()
+        )
+    }
+
+    private fun isWithinBand(value: Double, ref: Double, maxPct: Double = 0.10): Boolean {
+        if (value <= 0.0 || !value.isFinite()) return false
+        if (ref <= 0.0 || !ref.isFinite()) return true
+        return value in (ref * (1.0 - maxPct))..(ref * (1.0 + maxPct))
+    }
+
+    private fun mergeHigh(local: Double, cloud: Double, ref: Double): Double {
+        val lOk = isWithinBand(local, ref)
+        val cOk = isWithinBand(cloud, ref)
+        return when {
+            lOk && cOk -> maxOf(local, cloud)
+            cOk -> cloud
+            lOk -> local
+            else -> 0.0
+        }
+    }
+
+    private fun mergeLow(local: Double, cloud: Double, ref: Double): Double {
+        val lOk = isWithinBand(local, ref)
+        val cOk = isWithinBand(cloud, ref)
+        return when {
+            lOk && cOk -> minOf(local, cloud)
+            cOk -> cloud
+            lOk -> local
+            else -> 0.0
+        }
+    }
+
+    /**
+     * Merges a shared cloud daily session snapshot into this device's persisted session state.
+     * - Adopts cloud Open & PrevClose when local is missing/cold-default, on a stale session date,
+     *   or when the cloud session was recorded earlier (`shared.openRecordedAtMs < local - 1000ms`).
+     * - Always widens intraday High/Low across all 7 contracts (never shrinks).
+     * Returns true if any local value changed.
+     */
+    @Synchronized
+    fun applySharedDailySession(
+        context: Context,
+        shared: SharedDailySession,
+        currentFeed: VijayBullionFeed? = cachedFeed
+    ): Boolean {
+        val dateKey = shared.sessionDateKey
+        if (dateKey.isBlank()) return false
+
+        val coldDefaults = VijayBullionFeed()
+        val localBaselines = loadSessionBaselines(context)
+        val localOpens = loadSessionOpenPrices(context)
+        val localHl = loadDailyCommodityHighLow(context, dateKey)
+        val localReal = hasRealApi || hasReceivedRealResponse(context)
+        val feedIsReal = currentFeed != null && localReal && !com.example.data.VijayBullionApiClient.isColdDefaultFeed(currentFeed)
+
+        val localSessionStale = localOpens.sessionDateKey != dateKey || localBaselines.sessionDateKey != dateKey
+        val cloudIsAdminPin = shared.openRecordedAtMs == 1L
+        val localIsAdminPin = localOpens.openRecordedAtMs == 1L && !localSessionStale
+        val cloudEarlier = cloudIsAdminPin || (!localIsAdminPin && shared.openRecordedAtMs > 0L && (
+            localOpens.openRecordedAtMs <= 0L ||
+                shared.openRecordedAtMs < localOpens.openRecordedAtMs - 1000L
+            ))
+
+        fun pickOpen(localVal: Double, cloudVal: Double, coldVal: Double): Double {
+            if (cloudVal <= 0.0 || !cloudVal.isFinite()) return localVal
+            if (localVal <= 0.0 || !localVal.isFinite()) return cloudVal
+            if (cloudIsAdminPin) return cloudVal
+            if (isColdDefaultRate(localVal, cloudVal, coldVal)) return cloudVal
+            if (abs(cloudVal - coldVal) < 0.001 && abs(localVal - coldVal) > 0.001) return localVal
+            if (localSessionStale || cloudEarlier) return cloudVal
+            return localVal
+        }
+
+        fun pickPrev(localVal: Double, cloudVal: Double, coldVal: Double): Double {
+            if (cloudVal <= 0.0 || !cloudVal.isFinite()) return localVal
+            if (localVal <= 0.0 || !localVal.isFinite()) return cloudVal
+            if (isColdDefaultRate(localVal, cloudVal, coldVal)) return cloudVal
+            if (abs(cloudVal - coldVal) < 0.001 && abs(localVal - coldVal) > 0.001) return localVal
+            if (localSessionStale || cloudEarlier) return cloudVal
+            return localVal
+        }
+
+        val mergedOpenTs = when {
+            localSessionStale && shared.openRecordedAtMs > 0L -> shared.openRecordedAtMs
+            shared.openRecordedAtMs > 0L && localOpens.openRecordedAtMs > 0L -> minOf(shared.openRecordedAtMs, localOpens.openRecordedAtMs)
+            shared.openRecordedAtMs > 0L -> shared.openRecordedAtMs
+            else -> localOpens.openRecordedAtMs
+        }
+
+        val updatedOpens = SessionOpenPrices(
+            sessionDateKey = dateKey,
+            gold999 = pickOpen(localOpens.gold999, shared.opens.gold999, coldDefaults.goldBarRate10g),
+            silver1kg = pickOpen(localOpens.silver1kg, shared.opens.silver1kg, coldDefaults.silverBarRate1kg),
+            mcxGold = pickOpen(localOpens.mcxGold, shared.opens.mcxGold, coldDefaults.mcxGoldLtp),
+            mcxSilver = pickOpen(localOpens.mcxSilver, shared.opens.mcxSilver, coldDefaults.mcxSilverLtp),
+            spotGoldCent = pickOpen(localOpens.spotGoldCent, shared.opens.spotGoldCent, coldDefaults.spotGoldBid),
+            spotSilverCent = pickOpen(localOpens.spotSilverCent, shared.opens.spotSilverCent, coldDefaults.spotSilverBid),
+            spotInr = pickOpen(localOpens.spotInr, shared.opens.spotInr, coldDefaults.spotInrBid),
+            openRecordedAtMs = mergedOpenTs
+        )
+
+        val updatedBaselines = MarketOpenBaselines(
+            sessionDateKey = dateKey,
+            gold999 = pickPrev(localBaselines.gold999, shared.prevCloses.gold999, coldDefaults.goldBarRate10g),
+            silver1kg = pickPrev(localBaselines.silver1kg, shared.prevCloses.silver1kg, coldDefaults.silverBarRate1kg),
+            mcxGold = pickPrev(localBaselines.mcxGold, shared.prevCloses.mcxGold, coldDefaults.mcxGoldLtp),
+            mcxSilver = pickPrev(localBaselines.mcxSilver, shared.prevCloses.mcxSilver, coldDefaults.mcxSilverLtp),
+            spotGoldCent = pickPrev(localBaselines.spotGoldCent, shared.prevCloses.spotGoldCent, coldDefaults.spotGoldBid),
+            spotSilverCent = pickPrev(localBaselines.spotSilverCent, shared.prevCloses.spotSilverCent, coldDefaults.spotSilverBid),
+            spotInr = pickPrev(localBaselines.spotInr, shared.prevCloses.spotInr, coldDefaults.spotInrBid)
+        )
+
+        fun refPrice(feedVal: Double, openVal: Double, cloudHigh: Double): Double {
+            if (feedIsReal && feedVal > 0.0) return feedVal
+            if (openVal > 0.0) return openVal
+            if (cloudHigh > 0.0) return cloudHigh
+            return 0.0
+        }
+
+        val gRef = refPrice(currentFeed?.goldBarRate10g ?: 0.0, updatedOpens.gold999, shared.highLow.gold999High)
+        val sRef = refPrice(currentFeed?.silverBarRate1kg ?: 0.0, updatedOpens.silver1kg, shared.highLow.silver1kgHigh)
+        val mgRef = refPrice(
+            currentFeed?.let { if (it.mcxGoldLtp > 10000.0) it.mcxGoldLtp else it.mcxGoldBid } ?: 0.0,
+            updatedOpens.mcxGold,
+            shared.highLow.mcxGoldHigh
+        )
+        val msRef = refPrice(
+            currentFeed?.let { if (it.mcxSilverLtp > 10000.0) it.mcxSilverLtp else it.mcxSilverBid } ?: 0.0,
+            updatedOpens.mcxSilver,
+            shared.highLow.mcxSilverHigh
+        )
+        val sgRef = refPrice(currentFeed?.spotGoldBid ?: 0.0, updatedOpens.spotGoldCent, shared.highLow.spotGoldHigh)
+        val ssRef = refPrice(currentFeed?.spotSilverBid ?: 0.0, updatedOpens.spotSilverCent, shared.highLow.spotSilverHigh)
+        val siRef = refPrice(currentFeed?.spotInrBid ?: 0.0, updatedOpens.spotInr, shared.highLow.spotInrHigh)
+
+        val gHigh = mergeHigh(mergeHigh(localHl.gold999High, shared.highLow.gold999High, gRef), updatedOpens.gold999, gRef)
+        val gLow = mergeLow(mergeLow(localHl.gold999Low, shared.highLow.gold999Low, gRef), updatedOpens.gold999, gRef)
+        val sHigh = mergeHigh(mergeHigh(localHl.silver1kgHigh, shared.highLow.silver1kgHigh, sRef), updatedOpens.silver1kg, sRef)
+        val sLow = mergeLow(mergeLow(localHl.silver1kgLow, shared.highLow.silver1kgLow, sRef), updatedOpens.silver1kg, sRef)
+        val mgHigh = mergeHigh(mergeHigh(localHl.mcxGoldHigh, shared.highLow.mcxGoldHigh, mgRef), updatedOpens.mcxGold, mgRef)
+        val mgLow = mergeLow(mergeLow(localHl.mcxGoldLow, shared.highLow.mcxGoldLow, mgRef), updatedOpens.mcxGold, mgRef)
+        val msHigh = mergeHigh(mergeHigh(localHl.mcxSilverHigh, shared.highLow.mcxSilverHigh, msRef), updatedOpens.mcxSilver, msRef)
+        val msLow = mergeLow(mergeLow(localHl.mcxSilverLow, shared.highLow.mcxSilverLow, msRef), updatedOpens.mcxSilver, msRef)
+        val sgHigh = mergeHigh(mergeHigh(localHl.spotGoldHigh, shared.highLow.spotGoldHigh, sgRef), updatedOpens.spotGoldCent, sgRef)
+        val sgLow = mergeLow(mergeLow(localHl.spotGoldLow, shared.highLow.spotGoldLow, sgRef), updatedOpens.spotGoldCent, sgRef)
+        val ssHigh = mergeHigh(mergeHigh(localHl.spotSilverHigh, shared.highLow.spotSilverHigh, ssRef), updatedOpens.spotSilverCent, ssRef)
+        val ssLow = mergeLow(mergeLow(localHl.spotSilverLow, shared.highLow.spotSilverLow, ssRef), updatedOpens.spotSilverCent, ssRef)
+        val siHigh = mergeHigh(mergeHigh(localHl.spotInrHigh, shared.highLow.spotInrHigh, siRef), updatedOpens.spotInr, siRef)
+        val siLow = mergeLow(mergeLow(localHl.spotInrLow, shared.highLow.spotInrLow, siRef), updatedOpens.spotInr, siRef)
+
+        val updatedHl = DailyCommodityHighLow(
+            sessionDateKey = dateKey,
+            gold999High = gHigh,
+            gold999Low = gLow,
+            silver1kgHigh = sHigh,
+            silver1kgLow = sLow,
+            mcxGoldHigh = mgHigh,
+            mcxGoldLow = mgLow,
+            mcxSilverHigh = msHigh,
+            mcxSilverLow = msLow,
+            spotGoldHigh = sgHigh,
+            spotGoldLow = sgLow,
+            spotSilverHigh = ssHigh,
+            spotSilverLow = ssLow,
+            spotInrHigh = siHigh,
+            spotInrLow = siLow
+        )
+
+        var changed = false
+        if (updatedOpens != localOpens) {
+            saveSessionOpenPrices(context, updatedOpens)
+            changed = true
+        }
+        if (updatedBaselines != localBaselines) {
+            saveSessionBaselines(context, updatedBaselines)
+            changed = true
+        }
+        if (updatedHl != localHl) {
+            saveDailyCommodityHighLow(context, updatedHl)
+            changed = true
+        }
+        return changed
     }
 
     @Synchronized
@@ -725,7 +1258,15 @@ object WidgetPriceTracker {
                     isServerExplicitlyClosed = prefs.getBoolean("server_closed", false),
                     isBroadcastOpen = prefs.getBoolean("broadcast_open", true),
                     goldBarBuy10g = prefs.getExactDouble("gold_bar_buy_10g", 0.0),
-                    silverBarBuy1kg = prefs.getExactDouble("silver_bar_buy_1kg", 0.0)
+                    silverBarBuy1kg = prefs.getExactDouble("silver_bar_buy_1kg", 0.0),
+                    isOfflineFeedActive = prefs.getBoolean("is_offline_feed_active", false),
+                    priceSource = com.example.data.VijayBullionApiClient.sanitizeSourceLabel(
+                        prefs.getString("price_source_label", "").orEmpty()
+                    ),
+                    goldBarHigh10g = prefs.getExactDouble("gold_bar_high_10g", 0.0),
+                    goldBarLow10g = prefs.getExactDouble("gold_bar_low_10g", 0.0),
+                    silverBarHigh1kg = prefs.getExactDouble("silver_bar_high_1kg", 0.0),
+                    silverBarLow1kg = prefs.getExactDouble("silver_bar_low_1kg", 0.0)
                 )
                 hasRealApi = prefs.getBoolean("has_real_api", false)
                 val dGold = parseDir(prefs.getString("dir_gold999", null))
@@ -755,6 +1296,15 @@ object WidgetPriceTracker {
                     spotSilverSell = parseDirOrDefault(prefs.getString("dir_spotSilver_sell", null), dSpotSilver),
                     spotInrBuy = dSpotInr,
                     spotInrSell = parseDirOrDefault(prefs.getString("dir_spotInr_sell", null), dSpotInr)
+                )
+                cachedTickDeltas = WidgetTickDeltas(
+                    gold999 = prefs.getSignedDouble("delta_gold999", 0.0),
+                    silver1kg = prefs.getSignedDouble("delta_silver1kg", 0.0),
+                    mcxGold = prefs.getSignedDouble("delta_mcxGold", 0.0),
+                    mcxSilver = prefs.getSignedDouble("delta_mcxSilver", 0.0),
+                    spotGoldCent = prefs.getSignedDouble("delta_spotGoldCent", 0.0),
+                    spotSilverCent = prefs.getSignedDouble("delta_spotSilverCent", 0.0),
+                    spotInr = prefs.getSignedDouble("delta_spotInr", 0.0)
                 )
                 cachedFeed = restored
                 restored
@@ -951,15 +1501,29 @@ object WidgetPriceTracker {
 
         val comparisonPrev = if (!alreadyHasReal && markRealApi) null else prev
         val dirs = evaluateFeedTicks(comparisonPrev, cachedDirections, effectiveFeed)
-        val changed = prev != effectiveFeed || dirs != cachedDirections || (markRealApi && !hasRealApi)
+        val deltas = evaluateFeedTickDeltas(comparisonPrev, cachedTickDeltas, effectiveFeed)
+        val nowMs = System.currentTimeMillis()
+        val criticalStateChanged =
+            (markRealApi && !hasRealApi) ||
+                dirs != cachedDirections ||
+                prev.isBroadcastOpen != effectiveFeed.isBroadcastOpen ||
+                prev.isServerExplicitlyClosed != effectiveFeed.isServerExplicitlyClosed ||
+                prev.isOfflineFeedActive != effectiveFeed.isOfflineFeedActive
+        val materialFeedChanged = hasFeedMaterialChange(prev, effectiveFeed)
+        val feedPersistIntervalMs = if (com.example.KrsApplication.isAppInForeground) 10_000L else 3_000L
+        val shouldPersistToDisk = criticalStateChanged ||
+            ((materialFeedChanged || deltas != cachedTickDeltas || prev != effectiveFeed) &&
+                (nowMs - lastFeedPersistMs) >= feedPersistIntervalMs)
 
         cachedFeed = effectiveFeed
         cachedDirections = dirs
+        cachedTickDeltas = deltas
         if (markRealApi) {
             hasRealApi = true
         }
 
-        if (changed) {
+        if (shouldPersistToDisk) {
+            lastFeedPersistMs = nowMs
             runCatching {
                 context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     .edit()
@@ -992,10 +1556,19 @@ object WidgetPriceTracker {
                     .putBoolean("has_physical", effectiveFeed.hasPhysicalBullionQuotes)
                     .putBoolean("server_closed", effectiveFeed.isServerExplicitlyClosed)
                     .putBoolean("broadcast_open", effectiveFeed.isBroadcastOpen)
+                    .putBoolean("is_offline_feed_active", effectiveFeed.isOfflineFeedActive)
+                    .putString(
+                        "price_source_label",
+                        com.example.data.VijayBullionApiClient.sanitizeSourceLabel(effectiveFeed.priceSource)
+                    )
                     .putBoolean("has_real_api", hasRealApi)
                     .apply {
                         if (effectiveFeed.goldBarBuy10g > 10000.0) putExactDouble("gold_bar_buy_10g", effectiveFeed.goldBarBuy10g)
                         if (effectiveFeed.silverBarBuy1kg > 10000.0) putExactDouble("silver_bar_buy_1kg", effectiveFeed.silverBarBuy1kg)
+                        if (effectiveFeed.goldBarHigh10g > 10000.0) putExactDouble("gold_bar_high_10g", effectiveFeed.goldBarHigh10g)
+                        if (effectiveFeed.goldBarLow10g > 10000.0) putExactDouble("gold_bar_low_10g", effectiveFeed.goldBarLow10g)
+                        if (effectiveFeed.silverBarHigh1kg > 10000.0) putExactDouble("silver_bar_high_1kg", effectiveFeed.silverBarHigh1kg)
+                        if (effectiveFeed.silverBarLow1kg > 10000.0) putExactDouble("silver_bar_low_1kg", effectiveFeed.silverBarLow1kg)
                     }
                     .putString("dir_gold999", dirs.gold999.name)
                     .putString("dir_silver1kg", dirs.silver1kg.name)
@@ -1013,6 +1586,13 @@ object WidgetPriceTracker {
                     .putString("dir_spotGold_sell", dirs.spotGoldSell.name)
                     .putString("dir_spotSilver_sell", dirs.spotSilverSell.name)
                     .putString("dir_spotInr_sell", dirs.spotInrSell.name)
+                    .putSignedDouble("delta_gold999", deltas.gold999)
+                    .putSignedDouble("delta_silver1kg", deltas.silver1kg)
+                    .putSignedDouble("delta_mcxGold", deltas.mcxGold)
+                    .putSignedDouble("delta_mcxSilver", deltas.mcxSilver)
+                    .putSignedDouble("delta_spotGoldCent", deltas.spotGoldCent)
+                    .putSignedDouble("delta_spotSilverCent", deltas.spotSilverCent)
+                    .putSignedDouble("delta_spotInr", deltas.spotInr)
                     .apply()
             }
         }
@@ -1022,20 +1602,54 @@ object WidgetPriceTracker {
                 gold999Price = effectiveFeed.goldBarRate10g,
                 silver1kgPrice = effectiveFeed.silverBarRate1kg
             )
-            // Keep daily High/Low synchronized even when background widget service polls while app is closed
-            if (markRealApi) {
+            // Keep daily High/Low synchronized across all 7 contracts even when background widget service polls while app is closed
+            if (markRealApi && !com.example.data.VijayBullionApiClient.isColdDefaultFeed(effectiveFeed)) {
                 val hl = loadDailyCommodityHighLow(context, sessionDateKey)
+                val opens = loadSessionOpenPrices(context)
+                val opensForHl = if (opens.sessionDateKey == sessionDateKey) opens else SessionOpenPrices()
+                fun boundHigh(existing: Double, ref: Double, vararg candidates: Double): Double {
+                    var best = if (ref > 0.0 && existing in (ref * 0.90)..(ref * 1.10)) existing else 0.0
+                    for (c in candidates) {
+                        if (ref > 0.0 && c in (ref * 0.90)..(ref * 1.10)) {
+                            best = if (best > 0.0) maxOf(best, c) else c
+                        }
+                    }
+                    return best.takeIf { it > 0.0 } ?: existing
+                }
+                fun boundLow(existing: Double, ref: Double, vararg candidates: Double): Double {
+                    var best = if (ref > 0.0 && existing in (ref * 0.90)..(ref * 1.10)) existing else 0.0
+                    for (c in candidates) {
+                        if (ref > 0.0 && c in (ref * 0.90)..(ref * 1.10)) {
+                            best = if (best > 0.0) minOf(best, c) else c
+                        }
+                    }
+                    return best.takeIf { it > 0.0 } ?: existing
+                }
+
                 val gRate = effectiveFeed.goldBarRate10g
                 val sRate = effectiveFeed.silverBarRate1kg
-                val newGHigh = if (gRate > 10000.0) maxOf(hl.gold999High.takeIf { it in (gRate * 0.95)..(gRate * 1.05) } ?: gRate, gRate) else hl.gold999High
-                val newGLow = if (gRate > 10000.0) minOf(hl.gold999Low.takeIf { it in (gRate * 0.95)..(gRate * 1.05) } ?: gRate, gRate) else hl.gold999Low
-                val newSHigh = if (sRate > 10000.0) maxOf(hl.silver1kgHigh.takeIf { it in (sRate * 0.95)..(sRate * 1.05) } ?: sRate, sRate) else hl.silver1kgHigh
-                val newSLow = if (sRate > 10000.0) minOf(hl.silver1kgLow.takeIf { it in (sRate * 0.95)..(sRate * 1.05) } ?: sRate, sRate) else hl.silver1kgLow
-                val updatedHl = hl.copy(
-                    gold999High = newGHigh,
-                    gold999Low = newGLow,
-                    silver1kgHigh = newSHigh,
-                    silver1kgLow = newSLow
+                val mgRate = if (effectiveFeed.mcxGoldLtp > 10000.0) effectiveFeed.mcxGoldLtp else effectiveFeed.mcxGoldBid
+                val msRate = if (effectiveFeed.mcxSilverLtp > 10000.0) effectiveFeed.mcxSilverLtp else effectiveFeed.mcxSilverBid
+                val sgRate = effectiveFeed.spotGoldBid
+                val ssRate = effectiveFeed.spotSilverBid
+                val siRate = effectiveFeed.spotInrBid
+
+                val updatedHl = DailyCommodityHighLow(
+                    sessionDateKey = sessionDateKey,
+                    gold999High = boundHigh(hl.gold999High, gRate, gRate, effectiveFeed.goldBarBuy10g, effectiveFeed.goldBarHigh10g, opensForHl.gold999),
+                    gold999Low = boundLow(hl.gold999Low, gRate, gRate, effectiveFeed.goldBarBuy10g, effectiveFeed.goldBarLow10g, opensForHl.gold999),
+                    silver1kgHigh = boundHigh(hl.silver1kgHigh, sRate, sRate, effectiveFeed.silverBarBuy1kg, effectiveFeed.silverBarHigh1kg, opensForHl.silver1kg),
+                    silver1kgLow = boundLow(hl.silver1kgLow, sRate, sRate, effectiveFeed.silverBarBuy1kg, effectiveFeed.silverBarLow1kg, opensForHl.silver1kg),
+                    mcxGoldHigh = boundHigh(hl.mcxGoldHigh, mgRate, mgRate, effectiveFeed.mcxGoldBid, effectiveFeed.mcxGoldAsk, effectiveFeed.mcxGoldHigh, opensForHl.mcxGold),
+                    mcxGoldLow = boundLow(hl.mcxGoldLow, mgRate, mgRate, effectiveFeed.mcxGoldBid, effectiveFeed.mcxGoldAsk, effectiveFeed.mcxGoldLow, opensForHl.mcxGold),
+                    mcxSilverHigh = boundHigh(hl.mcxSilverHigh, msRate, msRate, effectiveFeed.mcxSilverBid, effectiveFeed.mcxSilverAsk, effectiveFeed.mcxSilverHigh, opensForHl.mcxSilver),
+                    mcxSilverLow = boundLow(hl.mcxSilverLow, msRate, msRate, effectiveFeed.mcxSilverBid, effectiveFeed.mcxSilverAsk, effectiveFeed.mcxSilverLow, opensForHl.mcxSilver),
+                    spotGoldHigh = boundHigh(hl.spotGoldHigh, sgRate, sgRate, effectiveFeed.spotGoldAsk, effectiveFeed.spotGoldHigh, opensForHl.spotGoldCent),
+                    spotGoldLow = boundLow(hl.spotGoldLow, sgRate, sgRate, effectiveFeed.spotGoldAsk, effectiveFeed.spotGoldLow, opensForHl.spotGoldCent),
+                    spotSilverHigh = boundHigh(hl.spotSilverHigh, ssRate, ssRate, effectiveFeed.spotSilverAsk, effectiveFeed.spotSilverHigh, opensForHl.spotSilverCent),
+                    spotSilverLow = boundLow(hl.spotSilverLow, ssRate, ssRate, effectiveFeed.spotSilverAsk, effectiveFeed.spotSilverLow, opensForHl.spotSilverCent),
+                    spotInrHigh = boundHigh(hl.spotInrHigh, siRate, siRate, effectiveFeed.spotInrAsk, effectiveFeed.spotInrHigh, opensForHl.spotInr),
+                    spotInrLow = boundLow(hl.spotInrLow, siRate, siRate, effectiveFeed.spotInrAsk, effectiveFeed.spotInrLow, opensForHl.spotInr)
                 )
                 if (updatedHl != hl) {
                     saveDailyCommodityHighLow(context, updatedHl)
@@ -1045,12 +1659,57 @@ object WidgetPriceTracker {
         return dirs
     }
 
+    private fun hasFeedMaterialChange(prev: VijayBullionFeed, next: VijayBullionFeed): Boolean {
+        return prev.goldBarRate10g != next.goldBarRate10g ||
+            prev.silverBarRate1kg != next.silverBarRate1kg ||
+            prev.goldBarBuy10g != next.goldBarBuy10g ||
+            prev.silverBarBuy1kg != next.silverBarBuy1kg ||
+            prev.goldBarHigh10g != next.goldBarHigh10g ||
+            prev.goldBarLow10g != next.goldBarLow10g ||
+            prev.silverBarHigh1kg != next.silverBarHigh1kg ||
+            prev.silverBarLow1kg != next.silverBarLow1kg ||
+            prev.mcxGoldBid != next.mcxGoldBid ||
+            prev.mcxGoldAsk != next.mcxGoldAsk ||
+            prev.mcxGoldLtp != next.mcxGoldLtp ||
+            prev.mcxGoldHigh != next.mcxGoldHigh ||
+            prev.mcxGoldLow != next.mcxGoldLow ||
+            prev.mcxSilverBid != next.mcxSilverBid ||
+            prev.mcxSilverAsk != next.mcxSilverAsk ||
+            prev.mcxSilverLtp != next.mcxSilverLtp ||
+            prev.mcxSilverHigh != next.mcxSilverHigh ||
+            prev.mcxSilverLow != next.mcxSilverLow ||
+            prev.spotGoldBid != next.spotGoldBid ||
+            prev.spotGoldAsk != next.spotGoldAsk ||
+            prev.spotGoldHigh != next.spotGoldHigh ||
+            prev.spotGoldLow != next.spotGoldLow ||
+            prev.spotSilverBid != next.spotSilverBid ||
+            prev.spotSilverAsk != next.spotSilverAsk ||
+            prev.spotSilverHigh != next.spotSilverHigh ||
+            prev.spotSilverLow != next.spotSilverLow ||
+            prev.spotInrBid != next.spotInrBid ||
+            prev.spotInrAsk != next.spotInrAsk ||
+            prev.spotInrHigh != next.spotInrHigh ||
+            prev.spotInrLow != next.spotInrLow ||
+            prev.hasPhysicalBullionQuotes != next.hasPhysicalBullionQuotes ||
+            prev.isServerExplicitlyClosed != next.isServerExplicitlyClosed ||
+            prev.isBroadcastOpen != next.isBroadcastOpen ||
+            prev.isOfflineFeedActive != next.isOfflineFeedActive
+    }
+
     @Synchronized
     fun getCachedDirections(context: Context): WidgetTickDirections {
         if (cachedFeed == null) {
             loadLastFeed(context)
         }
         return cachedDirections
+    }
+
+    @Synchronized
+    fun getCachedTickDeltas(context: Context): WidgetTickDeltas {
+        if (cachedFeed == null) {
+            loadLastFeed(context)
+        }
+        return cachedTickDeltas
     }
 
     fun recordGraphPoints(
@@ -1097,7 +1756,8 @@ object WidgetPriceTracker {
                 silverListRef = list
             }
 
-            if (memoryChanged && (lastGraphPersistMs == 0L || abs(timestampMs - lastGraphPersistMs) >= 3_000L)) {
+            val graphPersistIntervalMs = if (com.example.KrsApplication.isAppInForeground) 10_000L else 3_000L
+            if (memoryChanged && (lastGraphPersistMs == 0L || abs(timestampMs - lastGraphPersistMs) >= graphPersistIntervalMs)) {
                 lastGraphPersistMs = timestampMs
                 val editor = prefs.edit()
                 goldListRef?.let { editor.putString("graph_hist_gold_999", encodeGraphSeries(it)) }
@@ -1203,17 +1863,26 @@ object WidgetPriceTracker {
 
     @Synchronized
     fun recordValidSync(context: Context, syncTimeMs: Long = System.currentTimeMillis()) {
-        runCatching {
-            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putLong("last_valid_sync_ms", syncTimeMs)
-                .putBoolean("last_sync_failed", false)
-                .apply()
+        val wasFailed = cachedLastSyncFailed == true
+        val isFirstWrite = cachedLastValidSyncMs <= 0L || lastValidSyncDiskWriteMs == 0L
+        cachedLastValidSyncMs = syncTimeMs
+        cachedLastSyncFailed = false
+        if (wasFailed || isFirstWrite || (syncTimeMs - lastValidSyncDiskWriteMs) >= 15_000L) {
+            lastValidSyncDiskWriteMs = syncTimeMs
+            runCatching {
+                context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putLong("last_valid_sync_ms", syncTimeMs)
+                    .putBoolean("last_sync_failed", false)
+                    .apply()
+            }
         }
     }
 
     @Synchronized
     fun recordSyncFailure(context: Context) {
+        if (cachedLastSyncFailed == true) return
+        cachedLastSyncFailed = true
         runCatching {
             context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
@@ -1223,19 +1892,26 @@ object WidgetPriceTracker {
     }
 
     fun getLastValidSyncMs(context: Context): Long {
+        val cached = cachedLastValidSyncMs
+        if (cached >= 0L) return cached
         return try {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val validMs = prefs.getLong("last_valid_sync_ms", 0L)
-            if (validMs > 0L) validMs else prefs.getLong("last_updated_ms", 0L)
+            val resolved = if (validMs > 0L) validMs else prefs.getLong("last_updated_ms", 0L)
+            cachedLastValidSyncMs = resolved
+            resolved
         } catch (_: Throwable) {
             0L
         }
     }
 
     fun isLastSyncFailed(context: Context): Boolean {
+        cachedLastSyncFailed?.let { return it }
         return try {
-            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val failed = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .getBoolean("last_sync_failed", false)
+            cachedLastSyncFailed = failed
+            failed
         } catch (_: Throwable) {
             false
         }
@@ -1259,7 +1935,24 @@ object WidgetPriceTracker {
 
     @Synchronized
     fun saveIndicativeRates(context: Context, rates: com.example.model.IndicativeInrRates) {
+        val prev = cachedIndicativeRates
+        val nowMs = System.currentTimeMillis()
+        val sameValues = prev != null &&
+            prev.xauUsd == rates.xauUsd &&
+            prev.xagUsd == rates.xagUsd &&
+            prev.usdInr == rates.usdInr &&
+            prev.indicativeGold10gInr == rates.indicativeGold10gInr &&
+            prev.indicativeSilver1kgInr == rates.indicativeSilver1kgInr &&
+            prev.mcxGoldLast == rates.mcxGoldLast &&
+            prev.mcxSilverLast == rates.mcxSilverLast
         cachedIndicativeRates = rates
+        val indicativePersistIntervalMs = if (com.example.KrsApplication.isAppInForeground) 15_000L else 5_000L
+        if (lastIndicativePersistMs > 0L && (nowMs - lastIndicativePersistMs) < indicativePersistIntervalMs &&
+            (sameValues || com.example.KrsApplication.isAppInForeground)
+        ) {
+            return
+        }
+        lastIndicativePersistMs = nowMs
         runCatching {
             context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
@@ -1289,7 +1982,7 @@ object WidgetPriceTracker {
                 .putExactDouble("ind_mcx_silver_high", rates.mcxSilverHigh)
                 .putExactDouble("ind_mcx_silver_low", rates.mcxSilverLow)
                 .putLong("ind_fetched_ms", rates.fetchedAtMillis)
-                .putString("ind_source_label", rates.sourceLabel)
+                .putString("ind_source_label", com.example.data.VijayBullionApiClient.sanitizeSourceLabel(rates.sourceLabel))
                 .apply()
         }
     }
@@ -1309,7 +2002,7 @@ object WidgetPriceTracker {
                 indicativeGold10gInr = prefs.getExactDouble("ind_gold_10g", 0.0),
                 indicativeSilver1kgInr = prefs.getExactDouble("ind_silver_1kg", 0.0),
                 fetchedAtMillis = fetchedAt,
-                sourceLabel = prefs.getString("ind_source_label", "").orEmpty(),
+                sourceLabel = com.example.data.VijayBullionApiClient.sanitizeSourceLabel(prefs.getString("ind_source_label", "").orEmpty()),
                 xauAsk = prefs.getExactDouble("ind_xau_ask", 0.0),
                 xagAsk = prefs.getExactDouble("ind_xag_ask", 0.0),
                 usdInrAsk = prefs.getExactDouble("ind_usd_inr_ask", 0.0),
@@ -1344,6 +2037,7 @@ object WidgetPriceTracker {
     fun resetForTesting(context: Context? = null) {
         cachedFeed = null
         cachedDirections = WidgetTickDirections()
+        cachedTickDeltas = WidgetTickDeltas()
         cachedBaselines = null
         cachedSessionOpens = null
         cachedIndicativeRates = null
@@ -1351,7 +2045,12 @@ object WidgetPriceTracker {
         cachedHasActiveWidgets = false
         lastActiveWidgetsCheckMs = 0L
         lastGraphPersistMs = 0L
-        lastRepoPushMs = 0L
+        lastRepoPushMsAtomic.set(0L)
+        cachedLastValidSyncMs = -1L
+        cachedLastSyncFailed = null
+        lastValidSyncDiskWriteMs = 0L
+        lastFeedPersistMs = 0L
+        lastIndicativePersistMs = 0L
         hasRealApi = false
         spotNineAmSchemaChecked = false
         synchronized(graphHistoryLock) {

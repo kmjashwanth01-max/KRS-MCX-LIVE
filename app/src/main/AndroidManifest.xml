@@ -5,21 +5,13 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
-    <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <queries>
-        <intent>
-            <action android:name="android.speech.RecognitionService" />
-        </intent>
-        <intent>
-            <action android:name="android.intent.action.TTS_SERVICE" />
-        </intent>
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" />
@@ -114,6 +106,26 @@
             android:name="com.example.widget.WidgetLiveTickerService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- Automatic Daily Market Open (9:00 AM IST) & Close (12:00 AM IST) Alert Receiver -->
+        <receiver
+            android:name="com.example.util.MarketSessionAlertReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.example.ACTION_MARKET_OPEN_ALERT" />
+                <action android:name="com.example.ACTION_MARKET_CLOSE_ALERT" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Play-compliant JobScheduler backup service for Market Open & Close Alerts -->
+        <service
+            android:name="com.example.util.MarketSessionAlertJobService"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="false" />
 
         <!-- FileProvider for Exporting Account Files -->
         <provider

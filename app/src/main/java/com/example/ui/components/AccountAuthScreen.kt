@@ -41,7 +41,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.ui.theme.*
-import com.example.util.BiometricAuthManager
 import com.example.util.UserAccountManager
 import com.example.util.UserProfile
 import com.google.firebase.auth.auth
@@ -100,9 +99,6 @@ fun AccountAuthScreen(
         "Gold/Silver Investor"
     )
 
-    val isBiometricReady = remember {
-        try { BiometricAuthManager.isBiometricAvailable(context) } catch (_: Throwable) { false }
-    }
     val coroutineScope = rememberCoroutineScope()
     val credentialManager = remember(context) {
         try { androidx.credentials.CredentialManager.create(context) } catch (_: Throwable) { null }
@@ -169,13 +165,13 @@ fun AccountAuthScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "The account '@${existingAcc.username}' (${existingAcc.name}) already exists in our database manager.",
+                        text = "The account '${existingAcc.phone.ifBlank { "@${existingAcc.username}" }}' already exists in our database.",
                         color = Color.White,
                         fontSize = 13.5.sp,
                         lineHeight = 19.sp
                     )
                     Text(
-                        text = "Please sign in with your existing Username and Password / PIN to access your account.",
+                        text = "Please sign in with your existing phone number or Google account to continue.",
                         color = GoldLight,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -186,7 +182,7 @@ fun AccountAuthScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        val targetUser = existingAcc.username
+                        val targetUser = existingAcc.phone.ifBlank { existingAcc.username }
                         existingAccountForPopup = null
                         regValidationError = null
                         signInError = null
@@ -213,7 +209,7 @@ fun AccountAuthScreen(
                     Text("Cancel", color = Color.LightGray)
                 }
             },
-            containerColor = Color(0xEB07090D),
+            containerColor = TerminalCardElevated,
             modifier = Modifier.testTag("account_exists_popup")
         )
     }
@@ -251,10 +247,12 @@ fun AccountAuthScreen(
                 if (accessDeniedAccountMissing) {
                     Button(
                         onClick = {
-                            val attemptedUser = signInUsername.trim().removePrefix("@")
+                            val attemptedInput = signInUsername.trim().removePrefix("@")
                             accessDeniedPopupMessage = null
                             signInError = null
-                            regUsername = attemptedUser
+                            if (attemptedInput.count { it.isDigit() } >= 10) {
+                                regPhone = attemptedInput
+                            }
                             isSignInTab = false
                         },
                         colors = ButtonDefaults.buttonColors(
@@ -289,14 +287,16 @@ fun AccountAuthScreen(
                     }
                 }
             },
-            containerColor = Color(0xEB07090D),
+            containerColor = TerminalCardElevated,
             modifier = Modifier.testTag("access_denied_popup")
         )
     }
 
-    LiquidGlassBackdrop(
-        isDarkMode = true,
-        modifier = Modifier.testTag("account_auth_screen")
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(TerminalDarkBg)
+            .testTag("account_auth_screen")
     ) {
         Column(
             modifier = Modifier
@@ -392,7 +392,7 @@ fun AccountAuthScreen(
 
             // Database Verification Security Notice
             Spacer(modifier = Modifier.height(16.dp))
-            LiquidGlassCard(
+            TerminalCard(
                 shape = RoundedCornerShape(16.dp),
                 isDarkMode = true,
                 accentTint = MarketGreen,
@@ -419,7 +419,7 @@ fun AccountAuthScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Checks existing accounts before creation and verifies your Username & Password / PIN with the app database on sign-in.",
+                            text = "Create your account with your Phone Number or Google Sign-In.",
                             color = Color.LightGray,
                             fontSize = 10.5.sp,
                             lineHeight = 15.sp
@@ -432,7 +432,7 @@ fun AccountAuthScreen(
             val activeRevokedMessage = revokedAccountMessage
             if (!activeRevokedMessage.isNullOrBlank()) {
                 Spacer(modifier = Modifier.height(12.dp))
-                LiquidGlassCard(
+                TerminalCard(
                     shape = RoundedCornerShape(16.dp),
                     isDarkMode = true,
                     accentTint = Color(0xFFFF5252),
@@ -488,7 +488,7 @@ fun AccountAuthScreen(
                 divider = {},
                 modifier = Modifier
                     .fillMaxWidth()
-                    .liquidGlassSurface(shape = RoundedCornerShape(16.dp), isDarkMode = true, borderWidth = 0.9.dp)
+                    .terminalSurface(shape = RoundedCornerShape(16.dp), isDarkMode = true, borderWidth = 1.dp)
             ) {
                 Tab(
                     selected = !isSignInTab,
@@ -541,7 +541,7 @@ fun AccountAuthScreen(
                 },
                 label = "authTabTransition"
             ) { showSignIn ->
-            LiquidGlassCard(
+            TerminalCard(
                 shape = RoundedCornerShape(20.dp),
                 isDarkMode = true,
                 accentTint = GoldPrimary,
@@ -551,65 +551,31 @@ fun AccountAuthScreen(
             ) {
             Column(modifier = Modifier.padding(16.dp)) {
             if (!showSignIn) {
-                // ==================== CREATE ACCOUNT FLOW ====================
+                // ==================== CREATE ACCOUNT FLOW (PHONE NUMBER & GOOGLE SIGN-IN ONLY) ====================
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        text = "Create Personal Bullion Account",
+                        text = "Create Account with Phone Number or Google",
                         color = GoldLight,
-                        fontSize = 13.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Bold
                     )
-
-                    // 1. Username Field
-                    OutlinedTextField(
-                        value = regUsername,
-                        onValueChange = { regUsername = it; regValidationError = null },
-                        label = { Text("Username *") },
-                        placeholder = { Text("e.g. jashwanth01") },
-                        leadingIcon = { Icon(Icons.Default.AlternateEmail, contentDescription = null, tint = GoldPrimary) },
-                        singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = GoldPrimary,
-                            unfocusedBorderColor = TitaniumBorder,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
-                        ),
-                        modifier = Modifier.fillMaxWidth().testTag("auth_input_username")
+                    Text(
+                        text = "Enter your 10-digit mobile number below, or continue instantly with Google.",
+                        color = Color.LightGray,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
                     )
 
-                    // 2. Full Name Field
-                    OutlinedTextField(
-                        value = regName,
-                        onValueChange = {
-                            regName = it
-                            regValidationError = null
-                            if (regUsername.isBlank()) {
-                                regUsername = it.trim().lowercase().replace("\\s+".toRegex(), "_")
-                            }
-                        },
-                        label = { Text("Full Name *") },
-                        placeholder = { Text("e.g. Jashwanth") },
-                        leadingIcon = { Icon(Icons.Default.Person, contentDescription = null, tint = GoldPrimary) },
-                        singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = GoldPrimary,
-                            unfocusedBorderColor = TitaniumBorder,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
-                        ),
-                        modifier = Modifier.fillMaxWidth().testTag("auth_input_name")
-                    )
-
-                    // 3. Mobile Number
+                    // Mobile / Phone Number Field (Only field required for new account)
                     OutlinedTextField(
                         value = regPhone,
                         onValueChange = { regPhone = it; regValidationError = null },
-                        label = { Text("Mobile Number (for WhatsApp Alerts) *") },
+                        label = { Text("Phone Number *") },
                         placeholder = { Text("+91 98422 12345") },
-                        leadingIcon = { Icon(Icons.Default.Phone, contentDescription = null, tint = GoldPrimary) },
+                        leadingIcon = { Icon(Icons.Default.Phone, contentDescription = "Phone Number", tint = GoldPrimary) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
@@ -620,84 +586,6 @@ fun AccountAuthScreen(
                         ),
                         modifier = Modifier.fillMaxWidth().testTag("auth_input_phone")
                     )
-
-
-                    // 5. Email Address
-                    OutlinedTextField(
-                        value = regEmail,
-                        onValueChange = { regEmail = it; regValidationError = null },
-                        label = { Text("Email Address (Optional)") },
-                        placeholder = { Text("trader@example.com") },
-                        leadingIcon = { Icon(Icons.Default.Email, contentDescription = null, tint = GoldPrimary) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                        singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = GoldPrimary,
-                            unfocusedBorderColor = TitaniumBorder,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
-                        ),
-                        modifier = Modifier.fillMaxWidth().testTag("auth_input_email")
-                    )
-
-                    // 6. City / Bullion Market
-                    OutlinedTextField(
-                        value = regCity,
-                        onValueChange = { regCity = it; regValidationError = null },
-                        label = { Text("City / Bullion Market") },
-                        placeholder = { Text("Coimbatore") },
-                        leadingIcon = { Icon(Icons.Default.LocationOn, contentDescription = null, tint = GoldPrimary) },
-                        singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = GoldPrimary,
-                            unfocusedBorderColor = TitaniumBorder,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
-                        ),
-                        modifier = Modifier.fillMaxWidth().testTag("auth_input_city")
-                    )
-
-                    // 7. Trading Role Chips
-                    Text(
-                        text = "Business / Trading Role:",
-                        color = Color.LightGray,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        roles.take(2).forEach { role ->
-                            FilterChip(
-                                selected = regSelectedRole == role,
-                                onClick = { regSelectedRole = role },
-                                label = { Text(role, fontSize = 11.sp) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = GoldPrimary,
-                                    selectedLabelColor = Color.Black
-                                ),
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        roles.drop(2).forEach { role ->
-                            FilterChip(
-                                selected = regSelectedRole == role,
-                                onClick = { regSelectedRole = role },
-                                label = { Text(role, fontSize = 11.sp) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = GoldPrimary,
-                                    selectedLabelColor = Color.Black
-                                ),
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
 
                     // Validation Error Text
                     if (regValidationError != null) {
@@ -717,58 +605,52 @@ fun AccountAuthScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(2.dp))
 
-                    // Primary Button: Check Database Manager & Create Account
+                    // Primary Button: Create Account with Phone Number
                     Button(
                         onClick = {
-                            val cleanUser = regUsername.trim().removePrefix("@")
-                            val cleanName = regName.trim()
-                            val cleanPhone = regPhone.trim()
-
-                            if (cleanUser.isBlank()) {
-                                regValidationError = "Please enter a username for your account."
+                            val rawPhone = regPhone.trim()
+                            val digitsOnly = rawPhone.filter { it.isDigit() }
+                            if (digitsOnly.length < 10) {
+                                regValidationError = "Please enter a valid 10-digit mobile number."
                                 return@Button
                             }
-                            if (cleanName.isBlank()) {
-                                regValidationError = "Please enter your full name."
-                                return@Button
-                            }
-                            if (cleanPhone.isBlank()) {
-                                regValidationError = "Please enter your mobile number."
-                                return@Button
-                            }
+                            val last10 = digitsOnly.takeLast(10)
+                            val generatedUser = "u$last10"
+                            val displayName = "Trader ${last10.takeLast(4)}"
+                            val normalizedPhone = if (rawPhone.startsWith("+")) rawPhone else "+91 $last10"
 
                             coroutineScope.launch {
                                 // 0. Block deleted users from recreating records in app or cloud
-                                if (UserAccountManager.checkAccountDeletedInCloud(context, cleanUser, regEmail)) {
-                                    regValidationError = "Account '@$cleanUser' was permanently deleted by the administrator and cannot recreate an account."
+                                if (UserAccountManager.checkAccountDeletedInCloud(context, generatedUser, "")) {
+                                    regValidationError = "This phone number's account was permanently deleted by the administrator and cannot recreate an account."
                                     return@launch
                                 }
 
                                 // Sync account from Cloud Firestore first if present
-                                UserAccountManager.fetchAndSyncAccountFromCloudIfPresent(cleanUser)
+                                UserAccountManager.fetchAndSyncAccountFromCloudIfPresent(generatedUser)
 
-                                // 1. Check whether the account already exists in our Database Manager
+                                // 1. Check whether an account with this phone number already exists
                                 val existingAccount = UserAccountManager.findExistingAccount(
-                                    username = cleanUser,
-                                    email = regEmail,
-                                    phone = cleanPhone
+                                    username = generatedUser,
+                                    email = "",
+                                    phone = last10
                                 )
                                 if (existingAccount != null) {
                                     existingAccountForPopup = existingAccount
-                                    regValidationError = "Account '@${existingAccount.username}' already exists! Please sign in."
+                                    regValidationError = "An account with this phone number already exists! Please sign in."
                                     return@launch
                                 }
 
-                                // 2. Account is brand-new -> Create & Save in Database Manager
-                                val created = UserAccountManager.createAccount(
-                                    username = cleanUser,
-                                    name = cleanName,
-                                    email = regEmail,
-                                    phone = cleanPhone,
-                                    city = regCity,
-                                    role = regSelectedRole,
+                                // 2. Create & Save in Database Manager
+                                UserAccountManager.createAccount(
+                                    username = generatedUser,
+                                    name = displayName,
+                                    email = "",
+                                    phone = normalizedPhone,
+                                    city = "Salem",
+                                    role = "Bullion Trader",
                                     pin4Digit = "1234",
                                     enableLockImmediately = false,
                                     enableBiometric = false
@@ -778,7 +660,7 @@ fun AccountAuthScreen(
                                 UserAccountManager.unlockApp()
                                 Toast.makeText(
                                     context,
-                                    "Account Created! Welcome @${created.username}!",
+                                    "Account Created! Welcome $displayName!",
                                     Toast.LENGTH_LONG
                                 ).show()
                                 onAuthSuccess()
@@ -791,13 +673,23 @@ fun AccountAuthScreen(
                             .height(50.dp)
                             .testTag("auth_submit_button")
                     ) {
-                        Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Default.PhoneAndroid, contentDescription = null, modifier = Modifier.size(20.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Create Account & Enter Market",
+                            text = "Create Account with Phone Number",
                             fontWeight = FontWeight.Bold,
                             fontSize = 14.sp
                         )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        HorizontalDivider(modifier = Modifier.weight(1f), color = TitaniumBorder)
+                        Text("OR", color = Color.Gray, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        HorizontalDivider(modifier = Modifier.weight(1f), color = TitaniumBorder)
                     }
 
                     com.example.util.GoogleSignInButton(
@@ -840,12 +732,14 @@ fun AccountAuthScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                             .clickable {
                                 isSignInTab = true
                                 signInError = null
                             }
                             .padding(vertical = 8.dp),
-                        horizontalArrangement = Arrangement.Center
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             text = "Already have an account? ",
@@ -853,7 +747,7 @@ fun AccountAuthScreen(
                             fontSize = 12.sp
                         )
                         Text(
-                            text = "Sign In with Username & Password / PIN",
+                            text = "Sign In",
                             color = GoldPrimary,
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.sp
@@ -874,23 +768,23 @@ fun AccountAuthScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Enter your Username to sign in to the bullion terminal",
+                        text = "Enter your Phone Number or Username, or continue with Google",
                         color = Color.LightGray,
                         fontSize = 12.sp,
                         textAlign = TextAlign.Center
                     )
 
-                    // 1. Sign In Username Field
+                    // 1. Sign In Phone Number / Username Field
                     OutlinedTextField(
                         value = signInUsername,
                         onValueChange = {
                             signInUsername = it
                             signInError = null
                         },
-                        label = { Text("Username *") },
-                        placeholder = { Text("e.g. jashwanth01") },
+                        label = { Text("Phone Number or Username *") },
+                        placeholder = { Text("e.g. +91 98422 12345 or username") },
                         leadingIcon = {
-                            Icon(Icons.Default.Person, contentDescription = null, tint = GoldPrimary)
+                            Icon(Icons.Default.Person, contentDescription = "Phone Number or Username", tint = GoldPrimary)
                         },
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
@@ -922,20 +816,25 @@ fun AccountAuthScreen(
                         }
                     }
 
-                    // Direct Submit Button: Verify Username with App Database
+                    // Direct Submit Button: Verify Phone Number or Username with App Database
                     Button(
                         onClick = {
-                            val cleanUser = signInUsername.trim()
+                            val cleanInput = signInUsername.trim()
 
-                            if (cleanUser.isBlank()) {
-                                signInError = "Please enter your username."
+                            if (cleanInput.isBlank()) {
+                                signInError = "Please enter your phone number or username."
                                 return@Button
                             }
 
+                            val digitsOnly = cleanInput.filter { it.isDigit() }
+                            val cloudLookupHandle = if (digitsOnly.length >= 10) "u${digitsOnly.takeLast(10)}" else cleanInput
+
                             coroutineScope.launch {
                                 // Block deleted users before syncing or signing in
-                                if (UserAccountManager.checkAccountDeletedInCloud(context, cleanUser)) {
-                                    val msg = "Account '@$cleanUser' was permanently deleted by the administrator and cannot sign in."
+                                if (UserAccountManager.checkAccountDeletedInCloud(context, cleanInput) ||
+                                    (cloudLookupHandle != cleanInput && UserAccountManager.checkAccountDeletedInCloud(context, cloudLookupHandle))
+                                ) {
+                                    val msg = "This account was permanently deleted by the administrator and cannot sign in."
                                     signInError = msg
                                     accessDeniedAccountMissing = false
                                     accessDeniedPopupMessage = msg
@@ -943,19 +842,23 @@ fun AccountAuthScreen(
                                 }
 
                                 // Sync account from Cloud Firestore first if present
-                                UserAccountManager.fetchAndSyncAccountFromCloudIfPresent(cleanUser)
+                                UserAccountManager.fetchAndSyncAccountFromCloudIfPresent(cleanInput)
+                                if (cloudLookupHandle != cleanInput) {
+                                    UserAccountManager.fetchAndSyncAccountFromCloudIfPresent(cloudLookupHandle)
+                                }
 
-                                val (success, err) = UserAccountManager.signIn(cleanUser)
+                                val (success, err) = UserAccountManager.signIn(cleanInput)
                                 if (success) {
                                     UserAccountManager.clearRevokedAccountMessage()
+                                    val activeUser = UserAccountManager.currentUser.value
                                     Toast.makeText(
                                         context,
-                                        "Welcome back, @${UserAccountManager.currentUser.value?.username ?: cleanUser}!",
+                                        "Welcome back, ${activeUser?.phone?.ifBlank { "@${activeUser.username}" } ?: cleanInput}!",
                                         Toast.LENGTH_SHORT
                                     ).show()
                                     onAuthSuccess()
                                 } else {
-                                    val message = err ?: "Account '@$cleanUser' does not exist."
+                                    val message = err ?: "Account '$cleanInput' does not exist."
                                     signInError = message
                                     accessDeniedAccountMissing = message.contains("does not exist", ignoreCase = true)
                                     accessDeniedPopupMessage = message
@@ -1058,6 +961,18 @@ fun AccountAuthScreen(
                 color = GoldLight,
                 textAlign = TextAlign.Center,
                 fontSize = 10.sp
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = stringResource(id = R.string.rates_informational_disclaimer),
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.Gray,
+                textAlign = TextAlign.Center,
+                fontSize = 9.5.sp,
+                lineHeight = 13.sp,
+                modifier = Modifier
+                    .padding(horizontal = 16.dp)
+                    .testTag("auth_rates_disclaimer")
             )
         }
     }

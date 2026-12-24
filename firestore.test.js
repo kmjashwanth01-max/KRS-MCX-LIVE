@@ -832,6 +832,113 @@ test("Client write to user_files/jashwanth and login_events succeeds for active 
       deletedAt: now,
     })
   );
+
+  // Even if a protected admin handle had a legacy tombstone, unauthenticated startup login_events still succeed
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().collection("deleted_users").doc("kmjashwanth01").set({
+      accountId: "kmjashwanth01",
+      username: "kmjashwanth01",
+      deletedBy: ADMIN_EMAIL,
+      deletedAt: now,
+    });
+  });
+  await assertSucceeds(
+    unauthDb.collection("login_events").doc("2rTTtqiritmyz3f45uXS").set({
+      userId: "kmjashwanth01",
+      username: "kmjashwanth01",
+      name: "K.M. Jashwanth",
+      eventType: "DATABASE INITIALIZED & USER TEXT FILES SYNCED",
+      savedTheme: "Dark Titanium Mode",
+      totalAccountsCount: 1,
+      createdAt: now,
+    })
+  );
+  // Dot/special username never causes path evaluation errors in login_events
+  await assertSucceeds(
+    unauthDb.collection("login_events").doc("evt_dot_safe_1").set({
+      userId: "trader",
+      username: ".",
+      name: "Trader",
+      eventType: "USER SIGN-IN ALERT",
+      savedTheme: "Dark Titanium Mode",
+      totalAccountsCount: 1,
+      createdAt: now,
+    })
+  );
+});
+
+test("daily_sessions: shared session get is allowed by valid date key, writes require auth and exact schema", async () => {
+  const now = serverTimestamp();
+  const dateKey = "2026-12-23";
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const userDb = testEnv.authenticatedContext("trader_uid_1", {
+    email: "trader@example.com",
+    email_verified: true,
+  }).firestore();
+  const adminDb = testEnv.authenticatedContext("admin_uid_1", {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+
+  const validSession = {
+    sessionDateKey: dateKey,
+    openRecordedAtMs: 1766460600000,
+    gold999Open: 128620,
+    silver1kgOpen: 152140,
+    mcxGoldOpen: 125070,
+    mcxSilverOpen: 150118,
+    spotGoldOpen: 3637.58,
+    spotSilverOpen: 42.66,
+    spotInrOpen: 92.41,
+    gold999PrevClose: 128200,
+    silver1kgPrevClose: 151800,
+    mcxGoldPrevClose: 124900,
+    mcxSilverPrevClose: 149900,
+    spotGoldPrevClose: 3628.0,
+    spotSilverPrevClose: 42.4,
+    spotInrPrevClose: 92.35,
+    gold999High: 129100,
+    gold999Low: 128100,
+    silver1kgHigh: 153200,
+    silver1kgLow: 151500,
+    mcxGoldHigh: 125600,
+    mcxGoldLow: 124800,
+    mcxSilverHigh: 151000,
+    mcxSilverLow: 149700,
+    spotGoldHigh: 3648.0,
+    spotGoldLow: 3625.0,
+    spotSilverHigh: 43.1,
+    spotSilverLow: 42.2,
+    spotInrHigh: 92.6,
+    spotInrLow: 92.25,
+    updatedAt: now,
+  };
+
+  await assertFails(unauthDb.collection("daily_sessions").doc(dateKey).set(validSession));
+  await assertSucceeds(userDb.collection("daily_sessions").doc(dateKey).set(validSession));
+  await assertSucceeds(unauthDb.collection("daily_sessions").doc(dateKey).get());
+  await assertFails(unauthDb.collection("daily_sessions").get());
+  await assertFails(userDb.collection("daily_sessions").get());
+
+  await assertFails(userDb.collection("daily_sessions").doc("bad-date").set({
+    ...validSession,
+    sessionDateKey: "bad-date",
+  }));
+  await assertFails(userDb.collection("daily_sessions").doc(dateKey).set({
+    ...validSession,
+    sessionDateKey: "2026-12-22",
+  }));
+  await assertFails(userDb.collection("daily_sessions").doc(dateKey).set({
+    ...validSession,
+    extraField: "nope",
+  }));
+  await assertFails(userDb.collection("daily_sessions").doc(dateKey).set({
+    ...validSession,
+    gold999High: 99999999,
+  }));
+
+  await assertFails(userDb.collection("daily_sessions").doc(dateKey).delete());
+  await assertSucceeds(adminDb.collection("daily_sessions").doc(dateKey).delete());
 });
 
 

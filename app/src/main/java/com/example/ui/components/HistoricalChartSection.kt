@@ -34,12 +34,12 @@ fun HistoricalChartSection(
     val isDark = LocalIsDarkTheme.current
     val ranges = listOf("1D", "1W", "1M", "1Y", "5Y")
 
-    LiquidGlassCard(
+    TerminalCard(
         shape = RoundedCornerShape(20.dp),
         isDarkMode = isDark,
         accentTint = GoldPrimary,
         elevated = true,
-        borderWidth = 0.9.dp,
+        borderWidth = 1.dp,
         modifier = modifier
             .fillMaxWidth()
             .testTag("historical_chart_card")
@@ -94,8 +94,8 @@ fun HistoricalChartSection(
                     .fillMaxWidth()
                     .height(160.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(if (isDark) Color(0xB8040507) else Color(0xE6F7FAFF))
-                    .border(0.75.dp, liquidGlassBorderBrush(isDarkMode = isDark), RoundedCornerShape(14.dp))
+                    .background(if (isDark) TerminalDarkBg else TerminalLightBg)
+                    .border(1.dp, if (isDark) TerminalDivider else TerminalLightDivider, RoundedCornerShape(14.dp))
                     .padding(8.dp)
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
@@ -127,7 +127,7 @@ fun HistoricalChartSection(
             ) {
                 ranges.forEach { range ->
                     val isSel = selectedRange == range
-                    LiquidGlassPill(
+                    TerminalPill(
                         selected = isSel,
                         onClick = { onSelectRange(range) },
                         isDarkMode = isDark,

@@ -327,8 +327,8 @@ class ExampleUnitTest {
                 "4\t4\t-\t1\t0\t\t\"11/08/2026 02:26:46 PM\"\t-\t-\t-\t-"
 
         val parsed = com.example.data.VijayBullionApiClient.parseBroadcast(samplePayload)
-        assertEquals(146300.0, parsed.goldBarRate10g, 0.01)
-        assertEquals(189440.0, parsed.silverBarRate1kg, 0.01)
+        assertEquals(146310.0, parsed.goldBarRate10g, 0.01)
+        assertEquals(189450.0, parsed.silverBarRate1kg, 0.01)
         assertEquals(142468.0, parsed.mcxGoldBid, 0.01)
         assertEquals(142500.0, parsed.mcxGoldAsk, 0.01)
         assertEquals(142480.0, parsed.mcxGoldLtp, 0.01)
@@ -938,10 +938,10 @@ class ExampleUnitTest {
         """.trimIndent()
 
         val ravindranFeed = com.example.data.VijayBullionApiClient.parseRavindranBroadcast(ravindranPayload)
-        // Gold RTGS 99.9 per 1g (12665) scales cleanly to 10g (126650) and offline view is ignored
-        assertEquals(126650.0, ravindranFeed.goldBarRate10g, 0.001)
-        // SILVER RTGS (153611) preferred over generic SILVER (148911) and offline view ignored
-        assertEquals(153611.0, ravindranFeed.silverBarRate1kg, 0.001)
+        // Gold RTGS 99.9 per 1g (12665) scales cleanly to 10g (126650) + Rs 10 markup (126660) and offline view is ignored
+        assertEquals(126660.0, ravindranFeed.goldBarRate10g, 0.001)
+        // SILVER RTGS (153611) + Rs 10 markup (153621) preferred over generic SILVER (148911) and offline view ignored
+        assertEquals(153621.0, ravindranFeed.silverBarRate1kg, 0.001)
         assertEquals(121800.0, ravindranFeed.mcxGoldBid, 0.001)
         assertEquals(121950.0, ravindranFeed.mcxGoldAsk, 0.001)
         assertEquals(148900.0, ravindranFeed.mcxSilverBid, 0.001)
@@ -949,7 +949,7 @@ class ExampleUnitTest {
         assertEquals(3537.89, ravindranFeed.spotGoldBid, 0.001)
         assertEquals(41.22, ravindranFeed.spotSilverBid, 0.001)
         assertEquals(92.675, ravindranFeed.spotInrBid, 0.001)
-        assertEquals("Ravindran Jewellers", ravindranFeed.priceSource)
+        assertEquals("KRS Extended Feed", ravindranFeed.priceSource)
 
         // When Vijay Bullion returns MCX & Spot but omits type 3 Physical Bullion rows,
         // mergeWithRavindranBackup fills ONLY missing Physical rates and keeps exact Vijay MCX/Spot rates!
@@ -963,15 +963,15 @@ class ExampleUnitTest {
         val vijayParsed = com.example.data.VijayBullionApiClient.parseBroadcast(vijayPartialPayload)
         assertEquals(0.0, vijayParsed.goldBarRate10g, 0.001)
         val merged = com.example.data.VijayBullionApiClient.mergeWithRavindranBackup(vijayParsed, ravindranFeed)
-        // Missing Physical filled from Ravindran
-        assertEquals(126650.0, merged.goldBarRate10g, 0.001)
-        assertEquals(153611.0, merged.silverBarRate1kg, 0.001)
+        // Missing Physical filled from Ravindran (already includes +Rs 10 markup, never double-added)
+        assertEquals(126660.0, merged.goldBarRate10g, 0.001)
+        assertEquals(153621.0, merged.silverBarRate1kg, 0.001)
         // Live Vijay Bullion MCX & Spot preserved untouched
         assertEquals(121778.0, merged.mcxGoldLtp, 0.001)
         assertEquals(147813.0, merged.mcxSilverLtp, 0.001)
         assertEquals(3537.83, merged.spotGoldBid, 0.001)
         assertEquals(92.66, merged.spotInrBid, 0.001)
-        assertEquals("KRS Live Feed + Ravindran Jewellers", merged.priceSource)
+        assertEquals("KRS Live Feed + KRS Extended Feed", merged.priceSource)
     }
 
     @Test
@@ -1287,7 +1287,7 @@ class ExampleUnitTest {
             spotInrBid = 94.05,
             isBroadcastOpen = true,
             hasPhysicalBullionQuotes = true,
-            priceSource = "Ravindran Jewellers"
+            priceSource = "KRS Extended Feed"
         )
         val held = com.example.data.VijayBullionApiClient.holdVerifiedLastTick(verified)
         assertEquals(verified.goldBarRate10g, held.goldBarRate10g, 0.0001)
@@ -1298,7 +1298,7 @@ class ExampleUnitTest {
         assertEquals(verified.spotGoldBid, held.spotGoldBid, 0.0001)
         assertEquals(verified.spotSilverBid, held.spotSilverBid, 0.0001)
         assertEquals(verified.spotInrBid, held.spotInrBid, 0.0001)
-        assertEquals("Ravindran Jewellers", held.priceSource)
+        assertEquals("KRS Extended Feed", held.priceSource)
         assertTrue(held.isRealApiConnected)
         assertFalse(held.isAutoCorrected)
     }
@@ -1693,9 +1693,11 @@ class ExampleUnitTest {
         assertEquals(30.91, ravindranFeed.spotSilverBid, 0.001)
         assertEquals(30.95, ravindranFeed.spotSilverAsk, 0.001)
         assertEquals(84.60, ravindranFeed.spotInrBid, 0.001)
-        assertEquals(146300.0, ravindranFeed.goldBarRate10g, 0.01)
-        assertEquals(189440.0, ravindranFeed.silverBarRate1kg, 0.01)
-        assertEquals("Ravindran Jewellers", ravindranFeed.priceSource)
+        assertEquals(146310.0, ravindranFeed.goldBarRate10g, 0.01)
+        assertEquals(146210.0, ravindranFeed.goldBarBuy10g, 0.01)
+        assertEquals(189450.0, ravindranFeed.silverBarRate1kg, 0.01)
+        assertEquals(189310.0, ravindranFeed.silverBarBuy1kg, 0.01)
+        assertEquals("KRS Extended Feed", ravindranFeed.priceSource)
 
         // Silver Cent previous close $31.40 moved to $30.90 -> -$0.50 (-1.59%)
         val delta = com.example.widget.WidgetPriceTracker.computePriceChange(30.90, 31.40)
@@ -1743,7 +1745,7 @@ class ExampleUnitTest {
             isBroadcastOpen = true,
             hasPhysicalBullionQuotes = true,
             isServerExplicitlyClosed = false,
-            priceSource = "Ravindran Jewellers"
+            priceSource = "KRS Extended Feed"
         )
 
         val merged = com.example.data.VijayBullionApiClient.mergeWithRavindranBackup(vijayClosedPartial, ravindranLive)
@@ -1765,7 +1767,7 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun testApkInstallerDriveFallbackArchiveValidationAndAppleWebAppHelper() {
+    fun testApkInstallerDriveFallbackArchiveValidationAndSourceSanitization() {
         val driveId = com.example.util.AppUpdateInstaller.extractGoogleDriveFileId(
             "https://drive.google.com/file/d/1XyZ_987abc/view?usp=sharing"
         )
@@ -1797,15 +1799,42 @@ class ExampleUnitTest {
             tempDir.deleteRecursively()
         }
 
-        val defaultShareMsg = com.example.util.AppleWebAppHelper.buildIosShareMessage()
-        assertTrue(defaultShareMsg.contains("Safari"))
-        assertTrue(defaultShareMsg.contains("Add to Home Screen"))
-        assertTrue(defaultShareMsg.contains(com.example.util.AppleWebAppHelper.SHARE_IOS_WEB_APP_FILENAME))
-        assertFalse(defaultShareMsg.contains(".run.app/ios"))
-        assertFalse(com.example.util.AppleWebAppHelper.isValidPublicIosUrl("https://ais-pre-3gtygrehcfqjkigndmg7ri-628057474569.asia-east1.run.app/ios/"))
-        assertTrue(com.example.util.AppleWebAppHelper.isValidPublicIosUrl("https://krsbullion.example.com/ios/"))
-        val customShareMsg = com.example.util.AppleWebAppHelper.buildIosShareMessage("https://krsbullion.example.com/ios/")
-        assertTrue(customShareMsg.contains("https://krsbullion.example.com/ios/"))
+        // Source label sanitizer must scrub dealer names completely
+        assertEquals(
+            "KRS Live Feed",
+            com.example.data.VijayBullionApiClient.sanitizeSourceLabel("Vijay Bullion")
+        )
+        assertEquals(
+            "KRS Live Feed",
+            com.example.data.VijayBullionApiClient.sanitizeSourceLabel("Bijay Bullion Live")
+        )
+        assertEquals(
+            "KRS Extended Feed",
+            com.example.data.VijayBullionApiClient.sanitizeSourceLabel("Ravindran Jewellers")
+        )
+        assertEquals(
+            "KRS Live Feed + KRS Extended Feed",
+            com.example.data.VijayBullionApiClient.sanitizeSourceLabel("Vijay Bullion + Ravindran Jewellers")
+        )
+
+        // Closed-market extended merge keeps extended values and fills only missing quotes from fallback
+        val extendedPartial = VijayBullionFeed(
+            goldBarRate10g = 0.0,
+            silverBarRate1kg = 189440.0,
+            spotGoldBid = 4075.00,
+            priceSource = "KRS Extended Feed"
+        )
+        val primaryFallback = VijayBullionFeed(
+            goldBarRate10g = 146300.0,
+            silverBarRate1kg = 188000.0,
+            spotGoldBid = 4060.00,
+            priceSource = "KRS Live Feed"
+        )
+        val closedMerged = com.example.data.VijayBullionApiClient.mergeWithPrimaryFallback(extendedPartial, primaryFallback)
+        assertEquals(146300.0, closedMerged.goldBarRate10g, 0.01)
+        assertEquals(189440.0, closedMerged.silverBarRate1kg, 0.01)
+        assertEquals(4075.00, closedMerged.spotGoldBid, 0.001)
+        assertEquals("KRS Extended Feed + KRS Live Feed", closedMerged.priceSource)
     }
 
     @Test
@@ -1819,13 +1848,41 @@ class ExampleUnitTest {
         """.trimIndent()
 
         val parsed = com.example.data.VijayBullionApiClient.parseRavindranBroadcast(offlineOnlyPayload)
-        assertFalse("Offline market must remain disabled", parsed.isOfflineFeedActive)
+        assertFalse("Offline market must remain disabled by default", parsed.isOfflineFeedActive)
         assertEquals(0.0, parsed.goldBarRate10g, 0.001)
         assertEquals(0.0, parsed.silverBarRate1kg, 0.001)
         // International Spot Gold / Silver / INR quotes remain intact
         assertEquals(3537.89, parsed.spotGoldBid, 0.001)
         assertEquals(41.22, parsed.spotSilverBid, 0.001)
         assertEquals(92.675, parsed.spotInrBid, 0.001)
+
+        // When market is closed, offline rate rows are enabled and tagged for 1s display
+        val parsedOffline = com.example.data.VijayBullionApiClient.parseRavindranBroadcast(
+            offlineOnlyPayload,
+            includeOfflineRates = true
+        )
+        assertTrue("Offline feed flag must be active when closed-market offline rates are enabled", parsedOffline.isOfflineFeedActive)
+        assertEquals(126880.0, parsedOffline.goldBarRate10g, 0.01)
+        assertEquals(153181.0, parsedOffline.silverBarRate1kg, 0.01)
+        assertEquals(3537.89, parsedOffline.spotGoldBid, 0.001)
+        assertEquals(41.22, parsedOffline.spotSilverBid, 0.001)
+        assertEquals(92.675, parsedOffline.spotInrBid, 0.001)
+
+        val validatedOffline = com.example.data.VijayBullionApiClient.autoCorrectAndValidateFeed(
+            parsed = parsedOffline,
+            fallback = VijayBullionFeed()
+        )
+        assertTrue("autoCorrectAndValidateFeed must preserve isOfflineFeedActive", validatedOffline.isOfflineFeedActive)
+        assertEquals("autoCorrectAndValidateFeed must not double-add +10 markup", 126880.0, validatedOffline.goldBarRate10g, 0.01)
+        assertEquals("autoCorrectAndValidateFeed must not double-add +10 markup", 153181.0, validatedOffline.silverBarRate1kg, 0.01)
+
+        val mergedOffline = com.example.data.VijayBullionApiClient.mergeWithPrimaryFallback(
+            extended = parsedOffline,
+            fallback = VijayBullionFeed(goldBarRate10g = 125000.0, silverBarRate1kg = 150000.0, priceSource = "KRS Live Feed")
+        )
+        assertTrue("mergeWithPrimaryFallback must preserve isOfflineFeedActive", mergedOffline.isOfflineFeedActive)
+        assertEquals(126880.0, mergedOffline.goldBarRate10g, 0.01)
+        assertEquals(153181.0, mergedOffline.silverBarRate1kg, 0.01)
 
         // 35-year future-proof MCX contract expiry rollover (2026 through 2061+)
         fun istCal(year: Int, month: Int, day: Int, hour: Int, minute: Int): java.util.Calendar {
@@ -1911,8 +1968,10 @@ class ExampleUnitTest {
         """.trimIndent()
 
         val parsed = com.example.data.VijayBullionApiClient.parseBroadcast(mixedBroadcast)
-        assertEquals(146450.0, parsed.goldBarRate10g, 0.01)
-        assertEquals(189350.0, parsed.silverBarRate1kg, 0.01)
+        assertEquals(146460.0, parsed.goldBarRate10g, 0.01)
+        assertEquals(146130.0, parsed.goldBarBuy10g, 0.01)
+        assertEquals(189360.0, parsed.silverBarRate1kg, 0.01)
+        assertEquals(188910.0, parsed.silverBarBuy1kg, 0.01)
         assertEquals(142150.0, parsed.mcxGoldLtp, 0.01)
         assertEquals(142100.0, parsed.mcxGoldBid, 0.01)
         assertEquals(142180.0, parsed.mcxGoldAsk, 0.01)
@@ -1969,6 +2028,64 @@ class ExampleUnitTest {
                 previousClosePrice = 142100.0
             )
         )
+    }
+
+    @Test
+    fun testCommodityContractEqualityIgnoresTimestampAndDetectsRealTicks() {
+        val base = com.example.model.CommodityContract(
+            id = "gold_999",
+            symbol = "GOLD 999",
+            name = "Gold 999 Pure Bar (10g)",
+            expiry = "Physical",
+            type = CommodityType.GOLD,
+            unit = ContractUnit.TEN_GRAMS,
+            ltp = 146450.0,
+            previousClose = 145900.0,
+            high = 146800.0,
+            low = 145500.0,
+            open = 146000.0,
+            volume = 100L,
+            openInterest = 10L,
+            bidPrice = 146120.0,
+            bidQty = 5,
+            askPrice = 146450.0,
+            askQty = 5,
+            lastTickDirection = com.example.model.PriceTickDirection.UP,
+            bidTickDirection = com.example.model.PriceTickDirection.UP,
+            askTickDirection = com.example.model.PriceTickDirection.UP,
+            lastUpdatedMillis = 1000L
+        )
+        val sameTickLaterTime = base.copy(lastUpdatedMillis = 2000L)
+        val changedDirection = base.copy(
+            askTickDirection = com.example.model.PriceTickDirection.DOWN,
+            lastUpdatedMillis = 2000L
+        )
+        val changedPrice = base.copy(ltp = 146460.0, lastUpdatedMillis = 2000L)
+
+        assertEquals(base, sameTickLaterTime)
+        assertEquals(base.hashCode(), sameTickLaterTime.hashCode())
+        assertNotEquals(base, changedDirection)
+        assertNotEquals(base, changedPrice)
+    }
+
+    @Test
+    fun testHoldVerifiedLastTickReusesStableLiveFeedInstance() {
+        val liveFeed = VijayBullionFeed(
+            goldBarRate10g = 146450.0,
+            silverBarRate1kg = 189350.0,
+            mcxGoldBid = 142100.0,
+            mcxGoldAsk = 142180.0,
+            mcxGoldLtp = 142150.0,
+            spotGoldBid = 4070.50,
+            spotSilverBid = 52.10,
+            spotInrBid = 93.85,
+            serverTime = "02:55:00 PM IST",
+            isRealApiConnected = true,
+            isAutoCorrected = false
+        )
+        val held = com.example.data.VijayBullionApiClient.holdVerifiedLastTick(liveFeed)
+        assertSame(liveFeed, held)
+        assertEquals("02:55:00 PM IST", held.serverTime)
     }
 }
 

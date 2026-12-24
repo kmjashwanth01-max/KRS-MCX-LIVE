@@ -211,6 +211,55 @@
         "deletedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of deletion" }
       },
       "required": ["accountId", "username", "deletedBy", "deletedAt"]
+    },
+    "SharedDailySession": {
+      "title": "Shared Daily Trading Session Snapshot",
+      "description": "Cross-device daily trading session Open, Previous Close, and intraday High/Low across all 7 contracts keyed by IST session date (yyyy-MM-dd).",
+      "type": "object",
+      "properties": {
+        "sessionDateKey": { "type": "string", "description": "IST trading session date key (yyyy-MM-dd)" },
+        "openRecordedAtMs": { "type": "integer", "description": "Earliest epoch ms when this session Open was latched" },
+        "gold999Open": { "type": "number" },
+        "silver1kgOpen": { "type": "number" },
+        "mcxGoldOpen": { "type": "number" },
+        "mcxSilverOpen": { "type": "number" },
+        "spotGoldOpen": { "type": "number" },
+        "spotSilverOpen": { "type": "number" },
+        "spotInrOpen": { "type": "number" },
+        "gold999PrevClose": { "type": "number" },
+        "silver1kgPrevClose": { "type": "number" },
+        "mcxGoldPrevClose": { "type": "number" },
+        "mcxSilverPrevClose": { "type": "number" },
+        "spotGoldPrevClose": { "type": "number" },
+        "spotSilverPrevClose": { "type": "number" },
+        "spotInrPrevClose": { "type": "number" },
+        "gold999High": { "type": "number" },
+        "gold999Low": { "type": "number" },
+        "silver1kgHigh": { "type": "number" },
+        "silver1kgLow": { "type": "number" },
+        "mcxGoldHigh": { "type": "number" },
+        "mcxGoldLow": { "type": "number" },
+        "mcxSilverHigh": { "type": "number" },
+        "mcxSilverLow": { "type": "number" },
+        "spotGoldHigh": { "type": "number" },
+        "spotGoldLow": { "type": "number" },
+        "spotSilverHigh": { "type": "number" },
+        "spotSilverLow": { "type": "number" },
+        "spotInrHigh": { "type": "number" },
+        "spotInrLow": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "sessionDateKey", "openRecordedAtMs",
+        "gold999Open", "silver1kgOpen", "mcxGoldOpen", "mcxSilverOpen",
+        "spotGoldOpen", "spotSilverOpen", "spotInrOpen",
+        "gold999PrevClose", "silver1kgPrevClose", "mcxGoldPrevClose", "mcxSilverPrevClose",
+        "spotGoldPrevClose", "spotSilverPrevClose", "spotInrPrevClose",
+        "gold999High", "gold999Low", "silver1kgHigh", "silver1kgLow",
+        "mcxGoldHigh", "mcxGoldLow", "mcxSilverHigh", "mcxSilverLow",
+        "spotGoldHigh", "spotGoldLow", "spotSilverHigh", "spotSilverLow",
+        "spotInrHigh", "spotInrLow", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -257,6 +306,10 @@
     "/deleted_users/{accountId}": {
       "schema": { "$ref": "#/entities/DeletedUser" },
       "description": "Tombstone records written by Admins when deleting user accounts so deleted users cannot recreate records or reappear."
+    },
+    "/daily_sessions/{sessionDateKey}": {
+      "schema": { "$ref": "#/entities/SharedDailySession" },
+      "description": "Shared daily trading session Open, Previous Close, and intraday High/Low across all 7 contracts synced across devices."
     }
   }
 }

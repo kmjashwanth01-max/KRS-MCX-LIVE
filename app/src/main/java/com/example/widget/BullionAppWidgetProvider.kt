@@ -19,6 +19,7 @@ import com.example.model.MarketStatusMode
 import com.example.model.PriceTickDirection
 import kotlinx.coroutines.*
 import java.util.*
+import java.util.concurrent.ConcurrentHashMap
 
 class BullionAppWidgetProvider : AppWidgetProvider() {
 
@@ -40,6 +41,8 @@ class BullionAppWidgetProvider : AppWidgetProvider() {
         @Volatile
         private var lastDirections: WidgetTickDirections = WidgetTickDirections()
 
+        private val lastWidgetSignatures = ConcurrentHashMap<Int, String>()
+
         fun startOneSecondWidgetTicker(context: Context) {
             WidgetLiveTickerService.startSharedWidgetTicker(context.applicationContext)
         }
@@ -57,7 +60,8 @@ class BullionAppWidgetProvider : AppWidgetProvider() {
             sessionOpens: SessionOpenPrices? = null,
             statusMode: MarketStatusMode = if (marketOpen) MarketStatusMode.LIVE_MARKET else MarketStatusMode.MARKET_CLOSED,
             indicativeRates: IndicativeInrRates? = null,
-            lastValidSyncMs: Long = 0L
+            lastValidSyncMs: Long = 0L,
+            tickDeltas: WidgetTickDeltas = WidgetTickDeltas()
         ): BullionWidgetDisplay {
             // Daily movement vs Previous Trading Day Close; Open shows current trading session's opening price
             val prevCloseGold = baselines?.gold999?.takeIf { it > 0.0 } ?: feed.goldBarRate10g
@@ -124,7 +128,15 @@ class BullionAppWidgetProvider : AppWidgetProvider() {
                 goldCentMetrics = goldCentChg,
                 silverCentMetrics = silverCentChg,
                 inrMetrics = inrChg,
-                footerSpotText = footerStr
+                footerSpotText = footerStr,
+                goldTickMoveText = WidgetPriceTracker.formatTickDeltaLine(tickDeltas.gold999, twoDecimals = false, currencySymbol = "₹"),
+                silverTickMoveText = WidgetPriceTracker.formatTickDeltaLine(tickDeltas.silver1kg, twoDecimals = false, currencySymbol = "₹"),
+                goldCentTickMoveText = WidgetPriceTracker.formatTickDeltaLine(tickDeltas.spotGoldCent, twoDecimals = true, currencySymbol = "$"),
+                silverCentTickMoveText = WidgetPriceTracker.formatTickDeltaLine(tickDeltas.spotSilverCent, twoDecimals = true, currencySymbol = "$"),
+                goldTickDelta = tickDeltas.gold999,
+                silverTickDelta = tickDeltas.silver1kg,
+                goldCentTickDelta = tickDeltas.spotGoldCent,
+                silverCentTickDelta = tickDeltas.spotSilverCent
             )
         }
 
@@ -133,10 +145,9 @@ class BullionAppWidgetProvider : AppWidgetProvider() {
             appWidgetManager: AppWidgetManager,
             appWidgetId: Int,
             feed: VijayBullionFeed,
-            directions: WidgetTickDirections = lastDirections
+            directions: WidgetTickDirections = lastDirections,
+            forceRender: Boolean = true
         ) {
-            val views = RemoteViews(context.packageName, R.layout.widget_bullion_rates)
-
             val realResponseSeen = hasReceivedRealApiResponse || WidgetPriceTracker.hasReceivedRealResponse(context)
             val serverClosed = realResponseSeen && feed.isServerExplicitlyClosed
             val lastValidSyncMs = WidgetPriceTracker.getLastValidSyncMs(context)
@@ -153,6 +164,7 @@ class BullionAppWidgetProvider : AppWidgetProvider() {
             val baselines = WidgetPriceTracker.loadSessionBaselines(context)
             val sessionOpens = WidgetPriceTracker.loadSessionOpenPrices(context)
             val indicativeRates = WidgetPriceTracker.loadIndicativeRates(context)
+            val tickDeltas = WidgetPriceTracker.getCachedTickDeltas(context)
 
             val gold10gStr = "₹${String.format(Locale.US, "%,.0f", feed.goldBarRate10g)}"
             val silver1kgStr = "₹${String.format(Locale.US, "%,.0f", feed.silverBarRate1kg)}"
@@ -170,10 +182,6 @@ class BullionAppWidgetProvider : AppWidgetProvider() {
                 MarketStatusMode.DATA_DELAYED -> Color.parseColor("#FF9800")
             }
 
-            views.setTextViewText(R.id.widget_market_badge, "● ${marketStatus.badgeText}")
-            views.setInt(R.id.widget_market_badge, "setBackgroundResource", badgeBgRes)
-            views.setTextColor(R.id.widget_market_badge, badgeTextColor)
-
             val display = formatBullionRatesForWidget(
                 feed = feed,
                 marketOpen = marketOpen,
@@ -183,8 +191,18 @@ class BullionAppWidgetProvider : AppWidgetProvider() {
                 sessionOpens = sessionOpens,
                 statusMode = mode,
                 indicativeRates = indicativeRates,
-                lastValidSyncMs = lastValidSyncMs
+                lastValidSyncMs = lastValidSyncMs,
+                tickDeltas = tickDeltas
             )
+            val widgetSig = "$gold10gStr|$silver1kgStr|$goldCentStr|$silverCentStr|${marketStatus.badgeText}|${display.goldTickMoveText}|${display.silverTickMoveText}|${display.goldCentTickMoveText}|${display.silverCentTickMoveText}|${display.goldChgText}|${display.silverChgText}|${display.goldCentChgText}|${display.silverCentChgText}|${display.footerSpotText}|${sessionOpens.sessionDateKey}|${display.statusText}|$directions"
+            if (!forceRender && lastWidgetSignatures[appWidgetId] == widgetSig) {
+                return
+            }
+            val views = RemoteViews(context.packageName, R.layout.widget_bullion_rates)
+
+            views.setTextViewText(R.id.widget_market_badge, "● ${marketStatus.badgeText}")
+            views.setInt(R.id.widget_market_badge, "setBackgroundResource", badgeBgRes)
+            views.setTextColor(R.id.widget_market_badge, badgeTextColor)
 
             val statusColor = when (mode) {
                 MarketStatusMode.LIVE_MARKET -> Color.parseColor("#69F0AE")
@@ -216,50 +234,58 @@ class BullionAppWidgetProvider : AppWidgetProvider() {
                 sessionOpens.spotSilverCent
             )
 
-            // Card 1: GOLD 999 (10g) — Live Price + Market Open Only
+            // Card 1: GOLD 999 (10g) — Live Price + 1s Tick Delta + Market Open
             views.setTextViewText(R.id.widget_gold_label, "GOLD 999 (10g)")
             views.setTextViewText(R.id.widget_gold_price, gold10gStr)
             views.setTextColor(
                 R.id.widget_gold_price,
                 WidgetPriceTracker.colorForDirection(goldDisplayDir)
             )
-            views.setViewVisibility(R.id.widget_gold_move, View.GONE)
+            views.setViewVisibility(R.id.widget_gold_move, View.VISIBLE)
+            views.setTextViewText(R.id.widget_gold_move, display.goldTickMoveText)
+            views.setTextColor(R.id.widget_gold_move, WidgetPriceTracker.colorForTickDelta(display.goldTickDelta))
             views.setTextViewText(R.id.widget_gold_chg, display.goldChgText)
             views.setTextColor(R.id.widget_gold_chg, Color.parseColor("#CBD5E1"))
             views.setViewVisibility(R.id.widget_gold_sub, View.GONE)
 
-            // Card 2: SILVER 1KG — Live Price + Market Open Only
+            // Card 2: SILVER 1KG — Live Price + 1s Tick Delta + Market Open
             views.setTextViewText(R.id.widget_silver_label, "SILVER 1KG")
             views.setTextViewText(R.id.widget_silver_price, silver1kgStr)
             views.setTextColor(
                 R.id.widget_silver_price,
                 WidgetPriceTracker.colorForDirection(silverDisplayDir)
             )
-            views.setViewVisibility(R.id.widget_silver_move, View.GONE)
+            views.setViewVisibility(R.id.widget_silver_move, View.VISIBLE)
+            views.setTextViewText(R.id.widget_silver_move, display.silverTickMoveText)
+            views.setTextColor(R.id.widget_silver_move, WidgetPriceTracker.colorForTickDelta(display.silverTickDelta))
             views.setTextViewText(R.id.widget_silver_chg, display.silverChgText)
             views.setTextColor(R.id.widget_silver_chg, Color.parseColor("#CBD5E1"))
             views.setViewVisibility(R.id.widget_silver_sub, View.GONE)
 
-            // Card 3: GOLD CENT ($) — Live Price + Market Open Only
+            // Card 3: GOLD CENT ($) — Live Price + 1s Tick Delta + Market Open
             views.setTextViewText(R.id.widget_mcx_gold_label, "GOLD CENT ($)")
             views.setTextViewText(R.id.widget_mcx_gold_price, goldCentStr)
             views.setTextColor(
                 R.id.widget_mcx_gold_price,
                 WidgetPriceTracker.colorForDirection(spotGoldDisplayDir)
             )
-            views.setViewVisibility(R.id.widget_mcx_gold_move, View.GONE)
+            views.setViewVisibility(R.id.widget_mcx_gold_move, View.VISIBLE)
+            views.setTextViewText(R.id.widget_mcx_gold_move, display.goldCentTickMoveText)
+            views.setTextColor(R.id.widget_mcx_gold_move, WidgetPriceTracker.colorForTickDelta(display.goldCentTickDelta))
             views.setTextViewText(R.id.widget_mcx_gold_chg, display.goldCentChgText)
             views.setTextColor(R.id.widget_mcx_gold_chg, Color.parseColor("#CBD5E1"))
             views.setViewVisibility(R.id.widget_mcx_gold_sub, View.GONE)
 
-            // Card 4: SILVER CENT ($) — Live Price + Market Open Only
+            // Card 4: SILVER CENT ($) — Live Price + 1s Tick Delta + Market Open
             views.setTextViewText(R.id.widget_mcx_silver_label, "SILVER CENT ($)")
             views.setTextViewText(R.id.widget_mcx_silver_price, silverCentStr)
             views.setTextColor(
                 R.id.widget_mcx_silver_price,
                 WidgetPriceTracker.colorForDirection(spotSilverDisplayDir)
             )
-            views.setViewVisibility(R.id.widget_mcx_silver_move, View.GONE)
+            views.setViewVisibility(R.id.widget_mcx_silver_move, View.VISIBLE)
+            views.setTextViewText(R.id.widget_mcx_silver_move, display.silverCentTickMoveText)
+            views.setTextColor(R.id.widget_mcx_silver_move, WidgetPriceTracker.colorForTickDelta(display.silverCentTickDelta))
             views.setTextViewText(R.id.widget_mcx_silver_chg, display.silverCentChgText)
             views.setTextColor(R.id.widget_mcx_silver_chg, Color.parseColor("#CBD5E1"))
             views.setViewVisibility(R.id.widget_mcx_silver_sub, View.GONE)
@@ -299,6 +325,7 @@ class BullionAppWidgetProvider : AppWidgetProvider() {
             views.setOnClickPendingIntent(R.id.widget_btn_refresh, pendingRefresh)
 
             appWidgetManager.updateAppWidget(appWidgetId, views)
+            lastWidgetSignatures[appWidgetId] = widgetSig
         }
 
         fun updateAllWidgets(
@@ -338,7 +365,7 @@ class BullionAppWidgetProvider : AppWidgetProvider() {
 
                 for (id in allWidgetIds) {
                     try {
-                        updateWidgetViews(context, appWidgetManager, id, feed, directions)
+                        updateWidgetViews(context, appWidgetManager, id, feed, directions, forceRender = false)
                     } catch (_: Throwable) {}
                 }
             } catch (_: Throwable) {}
@@ -376,6 +403,7 @@ class BullionAppWidgetProvider : AppWidgetProvider() {
         super.onDisabled(context)
         runCatching {
             WidgetPriceTracker.invalidateActiveWidgetsCache()
+            lastWidgetSignatures.clear()
             WidgetLiveTickerService.stopSharedTickerIfNoWidgets(context)
         }
     }
@@ -419,7 +447,15 @@ data class BullionWidgetDisplay(
     val goldCentMetrics: PriceChangeMetrics = PriceChangeMetrics(),
     val silverCentMetrics: PriceChangeMetrics = PriceChangeMetrics(),
     val inrMetrics: PriceChangeMetrics = PriceChangeMetrics(),
-    val footerSpotText: String = "USD/INR ₹93.90 • Open: ₹93.90"
+    val footerSpotText: String = "USD/INR ₹93.90 • Open: ₹93.90",
+    val goldTickMoveText: String = "• ₹0",
+    val silverTickMoveText: String = "• ₹0",
+    val goldCentTickMoveText: String = "• $0.00",
+    val silverCentTickMoveText: String = "• $0.00",
+    val goldTickDelta: Double = 0.0,
+    val silverTickDelta: Double = 0.0,
+    val goldCentTickDelta: Double = 0.0,
+    val silverCentTickDelta: Double = 0.0
 )
 
 

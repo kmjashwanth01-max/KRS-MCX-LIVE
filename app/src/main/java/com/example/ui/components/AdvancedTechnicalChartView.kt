@@ -118,12 +118,12 @@ fun AdvancedTechnicalChartView(
     val activeCandle = scrubIndex?.let { candles.getOrNull(it) } ?: candles.lastOrNull()
     val isDark = LocalIsDarkTheme.current
 
-    LiquidGlassCard(
+    TerminalCard(
         shape = RoundedCornerShape(20.dp),
         isDarkMode = isDark,
         accentTint = GoldPrimary,
         elevated = true,
-        borderWidth = 0.9.dp,
+        borderWidth = 1.dp,
         modifier = modifier
             .fillMaxWidth()
             .testTag("advanced_technical_chart_card")
@@ -322,8 +322,8 @@ fun AdvancedTechnicalChartView(
                     .fillMaxWidth()
                     .height(180.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(if (isDark) Color(0xB8040507) else Color(0xE6F7FAFF))
-                    .border(0.75.dp, liquidGlassBorderBrush(isDarkMode = isDark), RoundedCornerShape(14.dp))
+                    .background(if (isDark) TerminalDarkBg else TerminalLightBg)
+                    .border(1.dp, if (isDark) TerminalDivider else TerminalLightDivider, RoundedCornerShape(14.dp))
                     .pointerInput(candles) {
                         detectDragGestures(
                             onDragEnd = { scrubIndex = null },
@@ -539,8 +539,8 @@ fun AdvancedTechnicalChartView(
                         .fillMaxWidth()
                         .height(50.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(if (isDark) Color(0xB8040507) else Color(0xE6F7FAFF))
-                        .border(0.75.dp, liquidGlassBorderBrush(isDarkMode = isDark), RoundedCornerShape(10.dp))
+                        .background(if (isDark) TerminalDarkBg else TerminalLightBg)
+                        .border(1.dp, if (isDark) TerminalDivider else TerminalLightDivider, RoundedCornerShape(10.dp))
                 ) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val w = size.width
@@ -575,12 +575,12 @@ fun AdvancedTechnicalChartView(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .liquidGlassSurface(
+                    .terminalSurface(
                         shape = RoundedCornerShape(12.dp),
                         isDarkMode = isDark,
                         accentTint = MarketGreen,
                         elevated = false,
-                        borderWidth = 0.8.dp
+                        borderWidth = 1.dp
                     )
                     .padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,

@@ -19,6 +19,7 @@ import com.example.model.MarketStatusMode
 import com.example.model.PriceTickDirection
 import kotlinx.coroutines.*
 import java.util.*
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Dedicated Silver Home Screen Widget showing:
@@ -45,6 +46,8 @@ class SilverAppWidgetProvider : AppWidgetProvider() {
         @Volatile
         private var lastDirections: WidgetTickDirections = WidgetTickDirections()
 
+        private val lastWidgetSignatures = ConcurrentHashMap<Int, String>()
+
         fun startOneSecondWidgetTicker(context: Context) {
             WidgetLiveTickerService.startSharedWidgetTicker(context.applicationContext)
         }
@@ -58,7 +61,8 @@ class SilverAppWidgetProvider : AppWidgetProvider() {
             baselines: MarketOpenBaselines? = null,
             sessionOpens: SessionOpenPrices? = null,
             statusMode: MarketStatusMode = if (marketOpen) MarketStatusMode.LIVE_MARKET else MarketStatusMode.MARKET_CLOSED,
-            indicativeRates: IndicativeInrRates? = null
+            indicativeRates: IndicativeInrRates? = null,
+            tickDeltas: WidgetTickDeltas = WidgetTickDeltas()
         ): SilverWidgetDisplay {
             val mcxLtp = if (feed.mcxSilverLtp > 10000.0) feed.mcxSilverLtp else feed.mcxSilverBid
             val mcxPriceStr = "₹${String.format(Locale.US, "%,.0f", mcxLtp)}"
@@ -123,7 +127,13 @@ class SilverAppWidgetProvider : AppWidgetProvider() {
                 centChangeMetrics = centMetrics,
                 mcxSilverOpenClose = "",
                 silverCentOpenClose = centOpenStr,
-                physicalSilverOpen = ""
+                physicalSilverOpen = "",
+                mcxTickMoveText = WidgetPriceTracker.formatTickDeltaLine(tickDeltas.mcxSilver, twoDecimals = false, currencySymbol = "₹"),
+                physicalTickMoveText = WidgetPriceTracker.formatTickDeltaLine(tickDeltas.silver1kg, twoDecimals = false, currencySymbol = "₹"),
+                centTickMoveText = WidgetPriceTracker.formatTickDeltaLine(tickDeltas.spotSilverCent, twoDecimals = true, currencySymbol = "$"),
+                mcxTickDelta = tickDeltas.mcxSilver,
+                physicalTickDelta = tickDeltas.silver1kg,
+                centTickDelta = tickDeltas.spotSilverCent
             )
         }
 
@@ -132,9 +142,9 @@ class SilverAppWidgetProvider : AppWidgetProvider() {
             appWidgetManager: AppWidgetManager,
             appWidgetId: Int,
             feed: VijayBullionFeed,
-            directions: WidgetTickDirections = lastDirections
+            directions: WidgetTickDirections = lastDirections,
+            forceRender: Boolean = true
         ) {
-            val views = RemoteViews(context.packageName, R.layout.widget_silver_rates)
             val realResponseSeen = hasReceivedRealApiResponse || WidgetPriceTracker.hasReceivedRealResponse(context)
             val serverClosed = realResponseSeen && feed.isServerExplicitlyClosed
             val lastValidSyncMs = WidgetPriceTracker.getLastValidSyncMs(context)
@@ -152,6 +162,7 @@ class SilverAppWidgetProvider : AppWidgetProvider() {
             val baselines = WidgetPriceTracker.loadSessionBaselines(context)
             val sessionOpens = WidgetPriceTracker.loadSessionOpenPrices(context)
             val indicativeRates = WidgetPriceTracker.loadIndicativeRates(context)
+            val tickDeltas = WidgetPriceTracker.getCachedTickDeltas(context)
 
             val display = formatSilverRatesForWidget(
                 feed = feed,
@@ -162,7 +173,8 @@ class SilverAppWidgetProvider : AppWidgetProvider() {
                 baselines = baselines,
                 sessionOpens = sessionOpens,
                 statusMode = mode,
-                indicativeRates = indicativeRates
+                indicativeRates = indicativeRates,
+                tickDeltas = tickDeltas
             )
 
             val badgeBgRes = when (mode) {
@@ -176,15 +188,20 @@ class SilverAppWidgetProvider : AppWidgetProvider() {
                 MarketStatusMode.DATA_DELAYED -> Color.parseColor("#FF9800")
             }
 
-            views.setTextViewText(R.id.silver_widget_market_badge, display.marketBadgeText)
-            views.setInt(R.id.silver_widget_market_badge, "setBackgroundResource", badgeBgRes)
-            views.setTextColor(R.id.silver_widget_market_badge, badgeTextColor)
-
             val syncTime = WidgetPriceTracker.formatCompactIstTime(lastValidSyncMs)
             val statusStr = when (mode) {
                 MarketStatusMode.DATA_DELAYED -> if (syncTime.isNotBlank()) "Last valid $syncTime • ${marketStatus.nextTransitionShort}" else marketStatus.compactStatusLine
                 else -> if (syncTime.isNotBlank()) "${marketStatus.nextTransitionShort} • $syncTime" else marketStatus.nextTransitionShort
             }
+            val widgetSig = "${display.mcxSilverPrice}|${display.physicalSilver1kgPrice}|${display.silverCentPrice}|${display.marketBadgeText}|${display.mcxTickMoveText}|${display.physicalTickMoveText}|${display.centTickMoveText}|${display.mcxSilverChg}|${display.physicalSilver1kgChg}|${display.silverCentOpenClose}|${sessionOpens.sessionDateKey}|$statusStr|${display.mcxDirection}|${display.physicalDirection}|${display.centDirection}"
+            if (!forceRender && lastWidgetSignatures[appWidgetId] == widgetSig) {
+                return
+            }
+            val views = RemoteViews(context.packageName, R.layout.widget_silver_rates)
+
+            views.setTextViewText(R.id.silver_widget_market_badge, display.marketBadgeText)
+            views.setInt(R.id.silver_widget_market_badge, "setBackgroundResource", badgeBgRes)
+            views.setTextColor(R.id.silver_widget_market_badge, badgeTextColor)
             val statusColor = when (mode) {
                 MarketStatusMode.LIVE_MARKET -> Color.parseColor("#69F0AE")
                 MarketStatusMode.MARKET_CLOSED -> Color.parseColor("#FF8A80")
@@ -209,13 +226,15 @@ class SilverAppWidgetProvider : AppWidgetProvider() {
                 sessionOpens.spotSilverCent
             )
 
-            // Box 1: Silver MCX (1kg) — Live Price + Market Open Only
+            // Box 1: Silver MCX (1kg) — Live Price + 1s Tick Delta + Market Open
             views.setTextViewText(R.id.silver_widget_mcx_price, display.mcxSilverPrice)
             views.setTextColor(
                 R.id.silver_widget_mcx_price,
                 WidgetPriceTracker.colorForDirection(mcxDisplayDir)
             )
-            views.setViewVisibility(R.id.silver_widget_mcx_move, View.GONE)
+            views.setViewVisibility(R.id.silver_widget_mcx_move, View.VISIBLE)
+            views.setTextViewText(R.id.silver_widget_mcx_move, display.mcxTickMoveText)
+            views.setTextColor(R.id.silver_widget_mcx_move, WidgetPriceTracker.colorForTickDelta(display.mcxTickDelta))
             views.setTextViewText(R.id.silver_widget_mcx_chg, display.mcxSilverChg)
             views.setTextColor(R.id.silver_widget_mcx_chg, Color.parseColor("#CBD5E1"))
             views.setViewVisibility(R.id.silver_widget_mcx_open_close, View.GONE)
@@ -225,13 +244,15 @@ class SilverAppWidgetProvider : AppWidgetProvider() {
                 WidgetPriceTracker.subColorForDirection(mcxDisplayDir)
             )
 
-            // Box 2: Silver 1kg (Physical) — Live Price + Market Open Only
+            // Box 2: Silver 1kg (Physical) — Live Price + 1s Tick Delta + Market Open
             views.setTextViewText(R.id.silver_widget_physical_price, display.physicalSilver1kgPrice)
             views.setTextColor(
                 R.id.silver_widget_physical_price,
                 WidgetPriceTracker.colorForDirection(physDisplayDir)
             )
-            views.setViewVisibility(R.id.silver_widget_physical_move, View.GONE)
+            views.setViewVisibility(R.id.silver_widget_physical_move, View.VISIBLE)
+            views.setTextViewText(R.id.silver_widget_physical_move, display.physicalTickMoveText)
+            views.setTextColor(R.id.silver_widget_physical_move, WidgetPriceTracker.colorForTickDelta(display.physicalTickDelta))
             views.setTextViewText(R.id.silver_widget_physical_chg, display.physicalSilver1kgChg)
             views.setTextColor(R.id.silver_widget_physical_chg, Color.parseColor("#CBD5E1"))
             views.setViewVisibility(R.id.silver_widget_physical_open, View.GONE)
@@ -241,13 +262,15 @@ class SilverAppWidgetProvider : AppWidgetProvider() {
                 WidgetPriceTracker.subColorForDirection(physDisplayDir)
             )
 
-            // Box 3: Silver Cent ($) — Live Price + Market Open Only
+            // Box 3: Silver Cent ($) — Live Price + 1s Tick Delta + Market Open
             views.setTextViewText(R.id.silver_widget_cent_price, display.silverCentPrice)
             views.setTextColor(
                 R.id.silver_widget_cent_price,
                 WidgetPriceTracker.colorForDirection(centDisplayDir)
             )
-            views.setViewVisibility(R.id.silver_widget_cent_move, View.GONE)
+            views.setViewVisibility(R.id.silver_widget_cent_move, View.VISIBLE)
+            views.setTextViewText(R.id.silver_widget_cent_move, display.centTickMoveText)
+            views.setTextColor(R.id.silver_widget_cent_move, WidgetPriceTracker.colorForTickDelta(display.centTickDelta))
             views.setViewVisibility(R.id.silver_widget_cent_chg, View.GONE)
             views.setTextViewText(R.id.silver_widget_cent_sub, display.silverCentSub)
             views.setTextColor(
@@ -292,6 +315,7 @@ class SilverAppWidgetProvider : AppWidgetProvider() {
             views.setOnClickPendingIntent(R.id.silver_widget_btn_refresh, pendingRefresh)
 
             appWidgetManager.updateAppWidget(appWidgetId, views)
+            lastWidgetSignatures[appWidgetId] = widgetSig
         }
 
         fun updateAllWidgets(
@@ -331,7 +355,7 @@ class SilverAppWidgetProvider : AppWidgetProvider() {
 
                 for (id in allWidgetIds) {
                     try {
-                        updateWidgetViews(context, appWidgetManager, id, feed, directions)
+                        updateWidgetViews(context, appWidgetManager, id, feed, directions, forceRender = false)
                     } catch (_: Throwable) {}
                 }
             } catch (_: Throwable) {}
@@ -369,6 +393,7 @@ class SilverAppWidgetProvider : AppWidgetProvider() {
         super.onDisabled(context)
         runCatching {
             WidgetPriceTracker.invalidateActiveWidgetsCache()
+            lastWidgetSignatures.clear()
             WidgetLiveTickerService.stopSharedTickerIfNoWidgets(context)
         }
     }
@@ -418,6 +443,12 @@ data class SilverWidgetDisplay(
     val centChangeMetrics: PriceChangeMetrics = PriceChangeMetrics(),
     val mcxSilverOpenClose: String = "",
     val silverCentOpenClose: String = "",
-    val physicalSilverOpen: String = ""
+    val physicalSilverOpen: String = "",
+    val mcxTickMoveText: String = "• ₹0",
+    val physicalTickMoveText: String = "• ₹0",
+    val centTickMoveText: String = "• $0.00",
+    val mcxTickDelta: Double = 0.0,
+    val physicalTickDelta: Double = 0.0,
+    val centTickDelta: Double = 0.0
 )
 

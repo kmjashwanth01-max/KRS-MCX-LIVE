@@ -152,9 +152,10 @@ fun JashxVoiceOverlay(
             label = "orbBreath"
         )
 
-        LiquidGlassBackdrop(
-            isDarkMode = true,
+        Box(
             modifier = Modifier
+                .fillMaxSize()
+                .background(TerminalDarkBg)
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .testTag("jashx_fullscreen_voice_dialog")
@@ -206,7 +207,7 @@ fun JashxVoiceOverlay(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             // Capture Mode Switch (Auto Speech vs Direct Audio)
-                            LiquidGlassPill(
+                            TerminalPill(
                                 selected = false,
                                 onClick = { onToggleCaptureMode() },
                                 isDarkMode = true,
@@ -239,7 +240,7 @@ fun JashxVoiceOverlay(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
                                         .size(40.dp)
-                                        .liquidGlassSurface(shape = CircleShape, isDarkMode = true)
+                                        .terminalSurface(shape = CircleShape, isDarkMode = true)
                                 ) {
                                     Icon(
                                         imageVector = if (liveVoiceState.showCaptions) {
@@ -264,7 +265,7 @@ fun JashxVoiceOverlay(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
                                         .size(40.dp)
-                                        .liquidGlassSurface(shape = CircleShape, isDarkMode = true)
+                                        .terminalSurface(shape = CircleShape, isDarkMode = true)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Close,
@@ -281,11 +282,11 @@ fun JashxVoiceOverlay(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .liquidGlassSurface(
+                            .terminalSurface(
                                 shape = RoundedCornerShape(14.dp),
                                 isDarkMode = true,
                                 accentTint = primaryColor,
-                                borderWidth = 0.9.dp
+                                borderWidth = 1.dp
                             )
                     ) {
                         Row(
@@ -398,12 +399,12 @@ fun JashxVoiceOverlay(
                     }
 
                     Box(
-                        modifier = Modifier.liquidGlassSurface(
+                        modifier = Modifier.terminalSurface(
                             shape = RoundedCornerShape(22.dp),
                             isDarkMode = true,
                             accentTint = primaryColor,
                             elevated = false,
-                            borderWidth = 0.9.dp
+                            borderWidth = 1.dp
                         )
                     ) {
                         Text(
@@ -424,12 +425,12 @@ fun JashxVoiceOverlay(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     AnimatedVisibility(visible = liveVoiceState.showCaptions) {
-                        LiquidGlassCard(
+                        TerminalCard(
                             shape = RoundedCornerShape(20.dp),
                             isDarkMode = true,
                             accentTint = primaryColor,
                             elevated = true,
-                            borderWidth = 0.9.dp,
+                            borderWidth = 1.dp,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 82.dp, max = 165.dp)
@@ -503,14 +504,17 @@ fun JashxVoiceOverlay(
                                 onClick = onToggleMute,
                                 modifier = Modifier
                                     .size(56.dp)
-                                    .liquidGlassSurface(
+                                    .terminalSurface(
                                         shape = CircleShape,
                                         isDarkMode = true,
                                         accentTint = if (liveVoiceState.isMuted) Color(0xFFF59E0B) else SilverPrimary,
                                         elevated = true,
-                                        borderWidth = 0.95.dp
+                                        borderWidth = 1.dp
                                     )
-                                    .background(if (liveVoiceState.isMuted) Color(0xFFF59E0B) else Color.Transparent, CircleShape)
+                                    .then(
+                                        if (liveVoiceState.isMuted) Modifier.background(Color(0xFFF59E0B), CircleShape)
+                                        else Modifier
+                                    )
                                     .testTag("voice_mute_btn")
                             ) {
                                 Icon(

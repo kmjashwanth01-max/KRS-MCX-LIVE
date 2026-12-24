@@ -1,7 +1,5 @@
 package com.example.ui.components
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -9,8 +7,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,12 +49,12 @@ fun PhysicalBullionTableView(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .liquidGlassSurface(
+            .terminalSurface(
                 shape = RoundedCornerShape(20.dp),
                 isDarkMode = isDark,
                 accentTint = BullionYellow,
                 elevated = true,
-                borderWidth = 0.9.dp
+                borderWidth = 1.dp
             )
             .testTag("physical_bullion_table_view")
     ) {
@@ -172,37 +168,13 @@ private fun PhysicalBullionRowItem(
         openPrice = contract?.open ?: 0.0
     )
 
-    val buyLightColor = if (effectiveBuyDir == PriceTickDirection.DOWN) {
-        if (isDark) MarketRed else MarketRedDark
-    } else {
-        if (isDark) MarketGreen else MarketGreenDark
-    }
+    val isBuyDown = effectiveBuyDir == PriceTickDirection.DOWN
+    val isSellDown = effectiveSellDir == PriceTickDirection.DOWN
 
-    val sellLightColor = if (effectiveSellDir == PriceTickDirection.DOWN) {
-        if (isDark) MarketRed else MarketRedDark
-    } else {
-        if (isDark) MarketGreen else MarketGreenDark
-    }
-
-    val buyBgColor by animateColorAsState(
-        targetValue = if (effectiveBuyDir == PriceTickDirection.DOWN) {
-            if (isDark) MarketRed.copy(alpha = 0.22f) else Color(0xFFFEE2E2)
-        } else {
-            if (isDark) MarketGreen.copy(alpha = 0.22f) else Color(0xFFDCFCE7)
-        },
-        animationSpec = tween(400),
-        label = "buyFlash"
-    )
-
-    val sellBgColor by animateColorAsState(
-        targetValue = if (effectiveSellDir == PriceTickDirection.DOWN) {
-            if (isDark) MarketRed.copy(alpha = 0.22f) else Color(0xFFFEE2E2)
-        } else {
-            if (isDark) MarketGreen.copy(alpha = 0.22f) else Color(0xFFDCFCE7)
-        },
-        animationSpec = tween(400),
-        label = "sellFlash"
-    )
+    val buyColors = rememberSmoothRateBoxColors(isDark = isDark, isDown = isBuyDown)
+    val sellColors = rememberSmoothRateBoxColors(isDark = isDark, isDown = isSellDown)
+    val buyLightColor = buyColors.textColor
+    val sellLightColor = sellColors.textColor
 
     Row(
         modifier = Modifier
@@ -224,14 +196,16 @@ private fun PhysicalBullionRowItem(
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Medium
             )
-            val openVal = contract?.open?.takeIf { it > 0.0 } ?: contract?.previousClose?.takeIf { it > 0.0 } ?: buyPrice
+            val openVal = contract?.open?.takeIf { it > 0.0 } ?: contract?.previousClose?.takeIf { it > 0.0 } ?: sellPrice
             val prevCloseVal = contract?.previousClose?.takeIf { it > 0.0 } ?: openVal
-            val metrics = WidgetPriceTracker.computePriceChange(buyPrice, prevCloseVal)
-            val moveColor = when {
+            val refLtp = contract?.ltp?.takeIf { it > 0.0 } ?: sellPrice
+            val metrics = WidgetPriceTracker.computePriceChange(refLtp, prevCloseVal)
+            val targetMoveColor = when {
                 metrics.isPositive -> if (isDark) MarketGreen else MarketGreenDark
                 metrics.isNegative -> if (isDark) MarketRed else MarketRedDark
                 else -> subTextColor
             }
+            val moveColor = rememberSmoothMarketColor(targetMoveColor).value
             Text(
                 text = WidgetPriceTracker.formatMovementLine(metrics, twoDecimals = false, currencySymbol = "₹"),
                 color = moveColor,
@@ -261,24 +235,11 @@ private fun PhysicalBullionRowItem(
             )
         }
 
-        val buyBorderBrush = remember(isDark, buyLightColor) {
-            liquidGlassBorderBrush(isDarkMode = isDark, accentTint = buyLightColor)
-        }
-        val sellBorderBrush = remember(isDark, sellLightColor) {
-            liquidGlassBorderBrush(isDarkMode = isDark, accentTint = sellLightColor)
-        }
-
-        // BUY Glass Pill with dynamic Green/Red price tick color
+        // BUY Pill with GPU draw-phase smooth Green/Red transition
         Box(
             modifier = Modifier
                 .weight(1.1f)
-                .clip(RoundedCornerShape(12.dp))
-                .background(buyBgColor)
-                .border(
-                    0.85.dp,
-                    buyBorderBrush,
-                    RoundedCornerShape(12.dp)
-                )
+                .smoothRateBoxSurface(colors = buyColors, cornerRadius = 12.dp, borderWidth = 0.85.dp)
                 .padding(vertical = 6.dp, horizontal = 3.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -306,17 +267,11 @@ private fun PhysicalBullionRowItem(
 
         Spacer(modifier = Modifier.width(6.dp))
 
-        // SELL Glass Pill with dynamic Green/Red price tick color
+        // SELL Pill with GPU draw-phase smooth Green/Red transition
         Box(
             modifier = Modifier
                 .weight(1.1f)
-                .clip(RoundedCornerShape(12.dp))
-                .background(sellBgColor)
-                .border(
-                    0.85.dp,
-                    sellBorderBrush,
-                    RoundedCornerShape(12.dp)
-                )
+                .smoothRateBoxSurface(colors = sellColors, cornerRadius = 12.dp, borderWidth = 0.85.dp)
                 .padding(vertical = 6.dp, horizontal = 3.dp),
             contentAlignment = Alignment.Center
         ) {

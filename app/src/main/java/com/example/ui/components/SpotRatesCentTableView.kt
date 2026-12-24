@@ -1,7 +1,5 @@
 package com.example.ui.components
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -9,8 +7,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,12 +50,12 @@ fun SpotRatesCentTableView(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .liquidGlassSurface(
+            .terminalSurface(
                 shape = RoundedCornerShape(20.dp),
                 isDarkMode = isDark,
                 accentTint = BullionYellow,
                 elevated = true,
-                borderWidth = 0.9.dp
+                borderWidth = 1.dp
             )
             .testTag("spot_rates_cent_table_view")
     ) {
@@ -221,49 +217,26 @@ private fun SpotRateCentRowItem(
         openPrice = openRate
     )
 
-    val bidLightColor = if (effectiveBidDir == PriceTickDirection.DOWN) {
-        if (isDark) MarketRed else MarketRedDark
-    } else {
-        if (isDark) MarketGreen else MarketGreenDark
-    }
-    val bidArrow = if (effectiveBidDir == PriceTickDirection.DOWN) "▼" else "▲"
+    val isBidDown = effectiveBidDir == PriceTickDirection.DOWN
+    val isAskDown = effectiveAskDir == PriceTickDirection.DOWN
 
-    val askLightColor = if (effectiveAskDir == PriceTickDirection.DOWN) {
-        if (isDark) MarketRed else MarketRedDark
-    } else {
-        if (isDark) MarketGreen else MarketGreenDark
-    }
-    val askArrow = if (effectiveAskDir == PriceTickDirection.DOWN) "▼" else "▲"
-
-    val bidBgColor by animateColorAsState(
-        targetValue = if (effectiveBidDir == PriceTickDirection.DOWN) {
-            if (isDark) MarketRed.copy(alpha = 0.22f) else Color(0xFFFEE2E2)
-        } else {
-            if (isDark) MarketGreen.copy(alpha = 0.22f) else Color(0xFFDCFCE7)
-        },
-        animationSpec = tween(350),
-        label = "spotBidFlash"
-    )
-
-    val askBgColor by animateColorAsState(
-        targetValue = if (effectiveAskDir == PriceTickDirection.DOWN) {
-            if (isDark) MarketRed.copy(alpha = 0.22f) else Color(0xFFFEE2E2)
-        } else {
-            if (isDark) MarketGreen.copy(alpha = 0.22f) else Color(0xFFDCFCE7)
-        },
-        animationSpec = tween(350),
-        label = "spotAskFlash"
-    )
+    val bidColors = rememberSmoothRateBoxColors(isDark = isDark, isDown = isBidDown)
+    val askColors = rememberSmoothRateBoxColors(isDark = isDark, isDown = isAskDown)
+    val bidLightColor = bidColors.textColor
+    val bidArrow = if (isBidDown) "▼" else "▲"
+    val askLightColor = askColors.textColor
+    val askArrow = if (isAskDown) "▼" else "▲"
 
     val openPrefix = if (isDollar) "$" else "₹"
     val openText = "Open: $openPrefix${String.format(java.util.Locale.US, "%,.2f", openRate)}"
     val closeText = "Close: $openPrefix${String.format(java.util.Locale.US, "%,.2f", prevCloseRate)}"
     val metrics = WidgetPriceTracker.computePriceChange(bidVal, prevCloseRate)
-    val moveColor = when {
+    val targetMoveColor = when {
         metrics.isPositive -> if (isDark) MarketGreen else MarketGreenDark
         metrics.isNegative -> if (isDark) MarketRed else MarketRedDark
         else -> symbolColor
     }
+    val moveColor = rememberSmoothMarketColor(targetMoveColor).value
     val openLabelColor = symbolColor
 
     Row(
@@ -314,24 +287,11 @@ private fun SpotRateCentRowItem(
             )
         }
 
-        val bidBorderBrush = remember(isDark, bidLightColor) {
-            liquidGlassBorderBrush(isDarkMode = isDark, accentTint = bidLightColor)
-        }
-        val askBorderBrush = remember(isDark, askLightColor) {
-            liquidGlassBorderBrush(isDarkMode = isDark, accentTint = askLightColor)
-        }
-
-        // BID Glass Pill
+        // BID Pill (GPU draw-phase color transition)
         Box(
             modifier = Modifier
                 .weight(1.1f)
-                .clip(RoundedCornerShape(12.dp))
-                .background(bidBgColor)
-                .border(
-                    0.85.dp,
-                    bidBorderBrush,
-                    RoundedCornerShape(12.dp)
-                )
+                .smoothRateBoxSurface(colors = bidColors, cornerRadius = 12.dp, borderWidth = 0.85.dp)
                 .padding(vertical = 6.dp, horizontal = 3.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -359,17 +319,11 @@ private fun SpotRateCentRowItem(
 
         Spacer(modifier = Modifier.width(6.dp))
 
-        // ASK Glass Pill
+        // ASK Pill (GPU draw-phase color transition)
         Box(
             modifier = Modifier
                 .weight(1.1f)
-                .clip(RoundedCornerShape(12.dp))
-                .background(askBgColor)
-                .border(
-                    0.85.dp,
-                    askBorderBrush,
-                    RoundedCornerShape(12.dp)
-                )
+                .smoothRateBoxSurface(colors = askColors, cornerRadius = 12.dp, borderWidth = 0.85.dp)
                 .padding(vertical = 6.dp, horizontal = 3.dp),
             contentAlignment = Alignment.Center
         ) {

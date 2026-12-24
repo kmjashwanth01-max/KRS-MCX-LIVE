@@ -63,14 +63,14 @@ class MainActivityLaunchTest {
 
         composeTestRule.onNodeWithTag("top_all_rights_reserved_jashx_ai")
             .assertIsDisplayed()
-            .assertTextContains("All Rights Reserved By JASHX AI", substring = true)
+            .assertTextContains("Shri Selva Vinayagar Thunai", substring = true)
         composeTestRule.onNodeWithTag("app_brand_header").assertIsDisplayed()
         composeTestRule.onNodeWithTag("top_market_status_label", useUnmergedTree = true).assertIsDisplayed()
         composeTestRule.onNodeWithTag("top_market_clock_label", useUnmergedTree = true).assertIsDisplayed()
         composeTestRule.onNodeWithTag("tn_govt_recognition_badge").assertDoesNotExist()
         val rightsTop = composeTestRule.onNodeWithTag("top_all_rights_reserved_jashx_ai").fetchSemanticsNode().boundsInRoot.top
         val brandTop = composeTestRule.onNodeWithTag("app_brand_header").fetchSemanticsNode().boundsInRoot.top
-        assertTrue("JASHX AI rights strip ($rightsTop) must sit at the top above app brand header ($brandTop)", rightsTop < brandTop)
+        assertTrue("Top devotional strip ($rightsTop) must sit at the top above app brand header ($brandTop)", rightsTop < brandTop)
         composeTestRule.onNodeWithTag("banner_session_detail_text", useUnmergedTree = true).assertIsDisplayed()
         composeTestRule.onNodeWithTag("home_live_list").performScrollToNode(hasTestTag("spot_rates_cent_table_view"))
         composeTestRule.onNodeWithTag("spot_rates_cent_table_view").assertIsDisplayed()
@@ -96,6 +96,8 @@ class MainActivityLaunchTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("floating_advertisement_ticker", useUnmergedTree = true).assertIsDisplayed()
         composeTestRule.onNodeWithTag("live_1s_charts_dashboard").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("charts_pin_gold_graph_widget").assertIsDisplayed().assertIsEnabled()
+        composeTestRule.onNodeWithTag("charts_pin_silver_graph_widget").assertIsDisplayed().assertIsEnabled()
         composeTestRule.onNodeWithTag("live_1s_charts_dashboard").performScrollToNode(hasTestTag("live_chart_silver_1kg"))
         composeTestRule.onNodeWithTag("live_chart_silver_1kg").assertIsDisplayed()
         composeTestRule.onNodeWithTag("live_1s_charts_dashboard").performScrollToNode(hasTestTag("live_chart_gold_999"))
@@ -106,15 +108,14 @@ class MainActivityLaunchTest {
         composeTestRule.onNodeWithTag("historical_chart_card").assertDoesNotExist()
         composeTestRule.onNodeWithTag("all_contracts_list_card").assertDoesNotExist()
 
-        // Open JASHX AI tab and verify Live Voice console renders cleanly WITHOUT voice changer UI
-        composeTestRule.onNodeWithTag("tab_jashx_ai").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("jashx_ai_list").performScrollToNode(hasTestTag("jashx_live_voice_console"))
-        composeTestRule.onNodeWithTag("jashx_live_voice_console").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("jashx_ai_list").performScrollToNode(hasTestTag("jashx_live_voice_button"))
-        composeTestRule.onNodeWithTag("jashx_live_voice_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("voice_persona_kore").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("voice_persona_fenrir").assertDoesNotExist()
+        // Verify JASHX AI tab is removed while Powered By JASHX AI attribution remains visible
+        composeTestRule.onNodeWithTag("tab_jashx_ai").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("top_powered_by_jashx_ai")
+            .assertIsDisplayed()
+            .assertTextContains("Powered By JASHX AI", substring = true)
+        composeTestRule.onNodeWithTag("footer_attribution")
+            .assertIsDisplayed()
+            .assertTextContains("Powered By JASHX AI", substring = true)
 
         // Verify JASHX AI Logo bitmap loads cleanly at 512x512
         val ctx = ApplicationProvider.getApplicationContext<Context>()
@@ -132,6 +133,10 @@ class MainActivityLaunchTest {
         composeTestRule.onNodeWithTag("tools_bullion_list").performScrollToNode(hasTestTag("silver_only_widget_preview"))
         composeTestRule.onNodeWithTag("silver_only_widget_preview").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("pin_silver_widget_button").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("tools_bullion_list").performScrollToNode(hasTestTag("gold_graph_widget_card"))
+        composeTestRule.onNodeWithTag("pin_gold_graph_widget_button").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("tools_bullion_list").performScrollToNode(hasTestTag("silver_graph_widget_card"))
+        composeTestRule.onNodeWithTag("pin_silver_graph_widget_button").performScrollTo().assertIsDisplayed()
 
         // Verify Tools tab and Settings modal hide Registered Users & Admin controls from regular users
         composeTestRule.onNodeWithTag("tools_subtab_0").performClick()

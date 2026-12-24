@@ -762,92 +762,98 @@ class SettingsViewRobolectricTest {
 
     @Test
     fun settingsView_displaysUptodownCompatibilityAndAppleSafariWebAppControls() {
-        composeRule.setContent {
-            KrsBullionTheme(darkTheme = true) {
-                SettingsView(
-                    isDarkMode = true,
-                    onToggleTheme = {}
-                )
-            }
-        }
-        composeRule.waitForIdle()
-
-        composeRule.onNodeWithTag("btn_save_apk_to_downloads").assertDoesNotExist()
-        composeRule.onNodeWithTag("btn_github_release_guide").assertDoesNotExist()
-        composeRule.onNodeWithTag("apk_export_settings_card").assertDoesNotExist()
-        composeRule.onNodeWithTag("share_app_settings_card")
-            .performScrollTo()
-            .assertIsDisplayed()
-        composeRule.onNodeWithTag("btn_share_app")
-            .performScrollTo()
-            .assertIsDisplayed()
-            .assertIsEnabled()
-        composeRule.onNodeWithTag("uptodown_compatibility_summary")
-            .performScrollTo()
-            .assertIsDisplayed()
-            .assertTextContains("com.aistudio.mcxgoldsilver.krtz", substring = true)
-
-        composeRule.onNodeWithTag("ios_webapp_settings_card")
-            .performScrollTo()
-            .assertIsDisplayed()
-        composeRule.onNodeWithText("(Developed by Jashwanth • 1s Live rates over HTTPS", substring = true)
-            .performScrollTo()
-            .assertIsDisplayed()
-        composeRule.onNodeWithTag("btn_share_ios_link")
-            .performScrollTo()
-            .assertIsDisplayed()
-            .assertIsEnabled()
-        composeRule.onNodeWithTag("btn_copy_ios_link")
-            .performScrollTo()
-            .assertIsDisplayed()
-            .assertIsEnabled()
-        composeRule.onNodeWithTag("btn_share_ios_html")
-            .performScrollTo()
-            .assertIsDisplayed()
-            .assertIsEnabled()
-        composeRule.onNodeWithTag("btn_open_ios_webapp")
-            .performScrollTo()
-            .assertIsDisplayed()
-            .assertIsEnabled()
-            .performClick()
-        composeRule.waitForIdle()
-
-        composeRule.onNodeWithTag("ios_webapp_preview_dialog").assertIsDisplayed()
-        composeRule.onNodeWithTag("ios_webapp_native_preview").assertIsDisplayed()
-        composeRule.onNodeWithText("Apple Liquid Glass • Developed by Jashwanth", substring = true).assertIsDisplayed()
-        org.junit.Assert.assertTrue(
-            "Preview dialog must contain no Vijay Bullion or Ravindran branding",
-            composeRule.onAllNodes(
-                hasAnyAncestor(hasTestTag("ios_webapp_preview_dialog")) and
-                    (hasText("Vijay", substring = true, ignoreCase = true) or hasText("Ravindran", substring = true, ignoreCase = true))
-            ).fetchSemanticsNodes().isEmpty()
+        val apkTestCtx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        UserAccountManager.init(apkTestCtx)
+        UserAccountManager.onGoogleSignIn(
+            uid = "admin_jashwanth",
+            email = "kmjashwanth01@gmail.com",
+            displayName = "Jashwanth Admin"
         )
-        composeRule.onNodeWithTag("btn_close_ios_preview").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("ios_webapp_preview_dialog").assertDoesNotExist()
+        try {
+            composeRule.setContent {
+                KrsBullionTheme(darkTheme = true) {
+                    SettingsView(
+                        isDarkMode = true,
+                        onToggleTheme = {}
+                    )
+                }
+            }
+            composeRule.waitForIdle()
 
-        val appCtx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
-        val preparedHtml = com.example.util.AppleWebAppHelper.prepareShareableIosHtml(appCtx)
-        org.junit.Assert.assertNotNull("Safari HTML FileProvider URI must resolve cleanly", preparedHtml)
-        org.junit.Assert.assertTrue("Exported Safari HTML file must exist and be non-empty", preparedHtml!!.first.length() > 1000L)
-        org.junit.Assert.assertTrue("Content URI must use FileProvider", preparedHtml.second.toString().startsWith("content://"))
+            composeRule.onNodeWithTag("btn_save_apk_to_downloads").assertDoesNotExist()
+            composeRule.onNodeWithTag("btn_github_release_guide").assertDoesNotExist()
+            composeRule.onNodeWithTag("apk_export_settings_card").assertDoesNotExist()
+            composeRule.onNodeWithTag("share_app_settings_card")
+                .performScrollTo()
+                .assertIsDisplayed()
+            composeRule.onNodeWithTag("btn_share_app")
+                .performScrollTo()
+                .assertIsDisplayed()
+                .assertIsEnabled()
+                .assertTextContains("Share APK", substring = true)
+            composeRule.onNodeWithTag("uptodown_compatibility_summary")
+                .performScrollTo()
+                .assertIsDisplayed()
+                .assertTextContains("com.aistudio.mcxgoldsilver.krtz", substring = true)
 
-        val htmlText = preparedHtml.first.readText()
-        org.junit.Assert.assertTrue("Safari HTML must embed apple-touch-icon PNG", htmlText.contains("rel=\"apple-touch-icon\""))
-        org.junit.Assert.assertTrue("Safari HTML must embed inline PNG base64 assets", htmlText.contains("data:image/png;base64,"))
-        org.junit.Assert.assertTrue("Safari HTML must include Firestore HTTPS live mirror", htmlText.contains("firestore.googleapis.com"))
-        org.junit.Assert.assertFalse("Standalone HTML must never depend on external ./tn-emblem.png", htmlText.contains("./tn-emblem.png"))
-        org.junit.Assert.assertTrue("Safari HTML must credit Developed by Jashwanth", htmlText.contains("Developed by Jashwanth"))
-        val htmlLower = htmlText.lowercase()
-        org.junit.Assert.assertFalse("iPhone Safari HTML must not mention vijay", htmlLower.contains("vijay"))
-        org.junit.Assert.assertFalse("iPhone Safari HTML must not mention ravindran", htmlLower.contains("ravindran"))
+            val fakeApkSource = java.io.File(apkTestCtx.cacheDir, "sample_installed.apk").apply {
+                writeBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x08, 0x00))
+            }
+            val preparedApk = com.example.util.ApkExportHelper.prepareShareableApk(apkTestCtx, sourceApkOverride = fakeApkSource)
+            org.junit.Assert.assertNotNull("Exported APK and FileProvider URI must resolve cleanly", preparedApk)
+            org.junit.Assert.assertTrue("Exported APK file must exist and have valid ZIP/APK header", com.example.util.ApkExportHelper.isValidApkArchive(preparedApk!!.first))
+            org.junit.Assert.assertTrue("Exported APK filename must end with .apk", preparedApk.first.name.endsWith(".apk"))
+            org.junit.Assert.assertTrue("Exported APK URI must use FileProvider content:// scheme", preparedApk.second.toString().startsWith("content://"))
 
-        com.example.util.AppleWebAppHelper.copyIosWebAppLink(appCtx, "")
-        val cm = appCtx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-        val copied = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
-        org.junit.Assert.assertFalse("Clipboard must never contain raw data:text/html URI", copied.startsWith("data:text/html"))
-        org.junit.Assert.assertTrue("Clipboard must contain Safari Add to Home Screen instructions", copied.contains("Add to Home Screen"))
-        org.junit.Assert.assertTrue("Clipboard share guide must include Developed by Jashwanth", copied.contains("Developed by Jashwanth"))
+            val chooserIntent = com.example.util.ApkExportHelper.buildShareApkChooserIntent(apkTestCtx, preparedApk.first, preparedApk.second)
+            @Suppress("DEPRECATION")
+            val targetIntent = chooserIntent.getParcelableExtra<android.content.Intent>(android.content.Intent.EXTRA_INTENT)
+            org.junit.Assert.assertNotNull("Chooser must wrap ACTION_SEND intent", targetIntent)
+            org.junit.Assert.assertEquals(android.content.Intent.ACTION_SEND, targetIntent!!.action)
+            org.junit.Assert.assertEquals("application/vnd.android.package-archive", targetIntent.type)
+            @Suppress("DEPRECATION")
+            val streamUri = targetIntent.getParcelableExtra<android.net.Uri>(android.content.Intent.EXTRA_STREAM)
+            org.junit.Assert.assertEquals(preparedApk.second, streamUri)
+            org.junit.Assert.assertNotNull("ClipData must be attached for Android 11+ URI read grants", targetIntent.clipData)
+            org.junit.Assert.assertNull("EXTRA_TEXT must be omitted so Google Drive saves the binary .apk instead of a text note", targetIntent.getStringExtra(android.content.Intent.EXTRA_TEXT))
+            org.junit.Assert.assertTrue(
+                "FLAG_GRANT_READ_URI_PERMISSION must be set",
+                (targetIntent.flags and android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0
+            )
+
+            composeRule.onNodeWithTag("ios_webapp_settings_card").assertDoesNotExist()
+        } finally {
+            UserAccountManager.signOut()
+        }
+    }
+
+    @Test
+    fun settingsView_hidesShareApkForNonAdminUsers() {
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        UserAccountManager.init(ctx)
+        UserAccountManager.onGoogleSignIn(
+            uid = "regular_trader_1",
+            email = "regular_trader@example.com",
+            displayName = "Regular Trader"
+        )
+        try {
+            composeRule.setContent {
+                KrsBullionTheme(darkTheme = true) {
+                    SettingsView(
+                        isDarkMode = true,
+                        onToggleTheme = {}
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("share_app_settings_card").assertDoesNotExist()
+            composeRule.onNodeWithTag("btn_share_app").assertDoesNotExist()
+            composeRule.onNodeWithTag("uptodown_compatibility_summary").assertDoesNotExist()
+            composeRule.onNodeWithTag("ios_webapp_settings_card").assertDoesNotExist()
+        } finally {
+            UserAccountManager.signOut()
+        }
     }
 
     @Test
@@ -1111,4 +1117,5 @@ class SettingsViewRobolectricTest {
             .performScrollTo()
             .assertIsDisplayed()
     }
+
 }

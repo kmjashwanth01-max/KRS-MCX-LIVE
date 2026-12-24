@@ -44,7 +44,7 @@
                     android:includeFontPadding="false"
                     android:maxLines="1"
                     android:text="GOLD 999 • 1s GRAPH"
-                    android:textColor="#E8C15A"
+                    android:textColor="#FFD700"
                     android:textSize="12sp"
                     android:textStyle="bold" />
 
@@ -117,7 +117,15 @@
                 android:id="@+id/gold_graph_widget_move"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:visibility="gone" />
+                android:layout_marginTop="1dp"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:text="• ₹0"
+                android:textColor="#B0B8C4"
+                android:textSize="11sp"
+                android:textStyle="bold"
+                android:visibility="visible" />
 
             <TextView
                 android:id="@+id/gold_graph_widget_chg"
@@ -167,7 +175,8 @@
         android:layout_weight="1"
         android:contentDescription="Gold 999 Live 1-Second Graph"
         android:minHeight="76dp"
-        android:scaleType="fitXY" />
+        android:scaleType="fitXY"
+        android:src="@drawable/ic_gold_graph_preview" />
 
     <!-- Bottom Footer Strip -->
     <LinearLayout
@@ -195,7 +204,7 @@
             android:layout_height="wrap_content"
             android:includeFontPadding="false"
             android:text="By Jashwanth"
-            android:textColor="#D9E8C15A"
+            android:textColor="#E6FFD700"
             android:textSize="10sp"
             android:textStyle="bold" />
     </LinearLayout>

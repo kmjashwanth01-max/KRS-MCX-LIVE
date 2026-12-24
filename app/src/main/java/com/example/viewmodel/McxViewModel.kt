@@ -253,6 +253,15 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
     private var adminLoginEventsJob: kotlinx.coroutines.Job? = null
     private var firebaseAuthStateListener: com.google.firebase.auth.FirebaseAuth.AuthStateListener? = null
     private var lastVerifiedAdminAuthEmail: String? = null
+    @Volatile
+    private var lastAdminVerifiedAtMs: Long = 0L
+    @Volatile
+    private var lastAdminFullFetchAtMs: Long = 0L
+    @Volatile
+    private var lastDeletedHandlesRefreshAtMs: Long = 0L
+    @Volatile
+    private var isAdminDirectoryPanelActive: Boolean = false
+    private val adminBulkFetchInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
 
     @Volatile
     private var hasCompletedInitialCloudUpdateSync: Boolean = false
@@ -649,41 +658,47 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
     }
 
     init {
-        // Offload startup SharedPreferences, PackageInfo, and baseline checks to Dispatchers.IO so cold start never stalls
+        val initialIdentity = resolveActiveIdentity()
+        refreshLocalCompletedUpdateState(application, initialIdentity.username)
+        lastNotifiedUpdateReleaseKey = loadLastNotifiedReleaseKey(application)
+
+        // Offload startup baseline & PackageInfo IPC checks to Dispatchers.IO so cold start never stalls
         viewModelScope.launch(Dispatchers.IO) {
-            val initialIdentity = resolveActiveIdentity()
-            refreshLocalCompletedUpdateState(application, initialIdentity.username)
-            lastNotifiedUpdateReleaseKey = loadLastNotifiedReleaseKey(application)
             ensureAnnouncementBaselineInitialized(application)
             checkPackageStampAndForceReportIfUpdated(application)
         }
 
-        // Start 1s live bullion stream immediately, then stagger secondary cloud/AI warm-ups past initial frame draw
-        startOneSecondLiveFeedAndGeminiSync()
+        // Stagger secondary cloud warm-ups past frame 1 without burning CPU on removed JASHX AI tab
         viewModelScope.launch {
             kotlinx.coroutines.delay(550L)
-            JashxKnowledgeDatabase.refreshLiveFeedsAsync(force = false)
-            requestAiAnalysis()
-            refreshPrediction()
             bootstrapAndObserveAnnouncements(application)
             bootstrapAndObserveAppUpdate(application)
             startAdminCloudRealtimeSync()
-            startLiveRatesCloudMirror(application)
         }
 
-        // Continuously update JASHX AI (text & live voice) with the latest 1-second KRS live bullion feeds
-        viewModelScope.launch {
-            activeVijayFeed.collect { feed ->
-                val current = selectedContract.value ?: contracts.value.firstOrNull { it.id == selectedContractId.value }
-                val pred = jashxEngine.calculateLivePrediction(current, feed)
-                _livePrediction.value = pred
-                liveVoiceManager.updateLiveTelemetry(
-                    feed = feed,
-                    isMarketOpen = isMarketOpen.value,
-                    marketStatusText = marketStatusText.value,
-                    prediction = pred
-                )
-            }
+        // Update AI prediction & live voice telemetry ONLY when the AI tab is explicitly active
+        viewModelScope.launch(Dispatchers.Default) {
+            activeVijayFeed
+                .distinctUntilChanged { old, new ->
+                    old.goldBarRate10g == new.goldBarRate10g &&
+                        old.silverBarRate1kg == new.silverBarRate1kg &&
+                        old.mcxGoldLtp == new.mcxGoldLtp &&
+                        old.mcxSilverLtp == new.mcxSilverLtp &&
+                        old.spotGoldBid == new.spotGoldBid &&
+                        old.spotSilverBid == new.spotSilverBid
+                }
+                .collect { feed ->
+                    if (!isAiTabActive) return@collect
+                    val current = selectedContract.value ?: contracts.value.firstOrNull { it.id == selectedContractId.value }
+                    val pred = jashxEngine.calculateLivePrediction(current, feed)
+                    _livePrediction.value = pred
+                    liveVoiceManager.updateLiveTelemetry(
+                        feed = feed,
+                        isMarketOpen = isMarketOpen.value,
+                        marketStatusText = marketStatusText.value,
+                        prediction = pred
+                    )
+                }
         }
 
         // Isolate chat history per individual user profile and sync installed app version telemetry
@@ -725,10 +740,9 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
                     }
                     reportUserAppVersion(application, force = true)
                     if (identity.isAdmin) {
-                        loadAppInstallationsForAdmin()
-                        loadUpdateDownloadsForAdmin()
-                        loadCloudUserAccountsForAdmin()
-                        loadLoginEventsForAdmin()
+                        if (isAdminDirectoryPanelActive) {
+                            refreshAdminDirectory(force = false)
+                        }
                     } else {
                         clearAdminOnlyData()
                     }
@@ -910,50 +924,43 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
                     }
                 }
             }
-            // Also refresh displayed installations & cloud user timestamps after serverTimestamp writes finish
-            if (identity.isAdmin || repo.hasVerifiedCloudAdminAuth()) {
-                runCatching {
-                    val targetCode = _appUpdateConfig.value?.latestVersionCode ?: syncedCode
-                    repo.fetchKnownAdminsUpdateStatus(targetCode).onSuccess { (adminDls, adminInsts) ->
-                        if (adminInsts.isNotEmpty()) {
-                            _appInstallations.value = mergeAppInstallations(_appInstallations.value, adminInsts, preferIncoming = true)
-                        }
-                        if (adminDls.isNotEmpty()) {
-                            _updateDownloads.value = mergeUpdateDownloads(_updateDownloads.value, adminDls, preferIncoming = true)
-                        }
-                    }
-                    if (repo.hasVerifiedCloudAdminAuth()) {
-                        repo.listAppInstallationsForAdmin().onSuccess { list ->
-                            if (list.isNotEmpty()) {
-                                _appInstallations.value = mergeAppInstallations(_appInstallations.value, list, preferIncoming = true)
-                            }
-                        }
-                        repo.listUpdateDownloadsForAdmin().onSuccess { list ->
-                            if (list.isNotEmpty()) {
-                                _updateDownloads.value = mergeUpdateDownloads(_updateDownloads.value, list, preferIncoming = true)
-                            }
-                        }
-                        repo.listAllUserAccountsForAdmin().onSuccess { list ->
-                            if (list.isNotEmpty()) {
-                                _cloudUserAccounts.value = mergeCloudUserAccounts(_cloudUserAccounts.value, list)
-                            }
-                        }
-                        repo.listLoginEventsForAdmin().onSuccess { list ->
-                            if (list.isNotEmpty()) {
-                                _loginEvents.value = mergeLoginEvents(_loginEvents.value, list)
-                            }
-                        }
-                    }
-                }
-            }
+            // Admin directory data is kept fresh via lazy real-time listeners only while the
+            // Admin panel/Settings view is open, avoiding 4x full-collection downloads on every heartbeat.
         }
     }
 
-    private fun clearAdminOnlyData() {
+    private fun pauseAdminCloudRealtimeSync() {
         adminUserAccountsJob?.cancel()
         adminAppInstallationsJob?.cancel()
         adminUpdateDownloadsJob?.cancel()
         adminLoginEventsJob?.cancel()
+        adminUserAccountsJob = null
+        adminAppInstallationsJob = null
+        adminUpdateDownloadsJob = null
+        adminLoginEventsJob = null
+    }
+
+    fun setAdminDirectoryActive(active: Boolean) {
+        if (isAdminDirectoryPanelActive == active) return
+        isAdminDirectoryPanelActive = active
+        if (active) {
+            val repo = AdminCloudDatabaseRepository(getApplication<Application>().applicationContext)
+            if (repo.hasVerifiedCloudAdminAuth()) {
+                startAdminCloudRealtimeSync(forceRestart = false)
+                refreshAdminDirectory(force = false)
+            } else if (resolveActiveIdentity().isAdmin) {
+                refreshAdminDirectory(force = false)
+            }
+        } else {
+            pauseAdminCloudRealtimeSync()
+        }
+    }
+
+    private fun clearAdminOnlyData() {
+        pauseAdminCloudRealtimeSync()
+        lastAdminVerifiedAtMs = 0L
+        lastAdminFullFetchAtMs = 0L
+        lastDeletedHandlesRefreshAtMs = 0L
         _cloudUserAccounts.value = emptyList()
         _appInstallations.value = emptyList()
         _updateDownloads.value = emptyList()
@@ -1025,6 +1032,9 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
     }
 
     private fun startAdminCloudRealtimeSync(forceRestart: Boolean = false) {
+        if (!isAdminDirectoryPanelActive && !forceRestart) {
+            return
+        }
         val appCtx = getApplication<Application>().applicationContext
         val repo = AdminCloudDatabaseRepository(appCtx)
         if (!repo.hasVerifiedCloudAdminAuth()) {
@@ -1033,17 +1043,27 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
             }
             return
         }
+        if (!isAdminDirectoryPanelActive) {
+            return
+        }
 
-        viewModelScope.launch {
-            refreshDeletedHandlesCacheFromCloud(repo)
+        val now = System.currentTimeMillis()
+        if (forceRestart || (now - lastDeletedHandlesRefreshAtMs) >= 60_000L) {
+            lastDeletedHandlesRefreshAtMs = now
+            viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                refreshDeletedHandlesCacheFromCloud(repo)
+            }
         }
 
         if (forceRestart || adminUserAccountsJob?.isActive != true) {
             adminUserAccountsJob?.cancel()
-            adminUserAccountsJob = viewModelScope.launch {
+            adminUserAccountsJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.Default) {
                 try {
                     repo.observeAllUserAccountsForAdmin().collect { list ->
-                        _cloudUserAccounts.value = mergeCloudUserAccounts(emptyList(), list)
+                        val merged = mergeCloudUserAccounts(emptyList(), list)
+                        if (_cloudUserAccounts.value != merged) {
+                            _cloudUserAccounts.value = merged
+                        }
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
@@ -1055,10 +1075,13 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
 
         if (forceRestart || adminAppInstallationsJob?.isActive != true) {
             adminAppInstallationsJob?.cancel()
-            adminAppInstallationsJob = viewModelScope.launch {
+            adminAppInstallationsJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.Default) {
                 try {
                     repo.observeAppInstallationsForAdmin().collect { list ->
-                        _appInstallations.value = mergeAppInstallations(emptyList(), list, preferIncoming = true)
+                        val merged = mergeAppInstallations(emptyList(), list, preferIncoming = true)
+                        if (_appInstallations.value != merged) {
+                            _appInstallations.value = merged
+                        }
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
@@ -1070,10 +1093,13 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
 
         if (forceRestart || adminUpdateDownloadsJob?.isActive != true) {
             adminUpdateDownloadsJob?.cancel()
-            adminUpdateDownloadsJob = viewModelScope.launch {
+            adminUpdateDownloadsJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.Default) {
                 try {
                     repo.observeUpdateDownloadsForAdmin().collect { list ->
-                        _updateDownloads.value = mergeUpdateDownloads(emptyList(), list, preferIncoming = true)
+                        val merged = mergeUpdateDownloads(emptyList(), list, preferIncoming = true)
+                        if (_updateDownloads.value != merged) {
+                            _updateDownloads.value = merged
+                        }
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
@@ -1085,10 +1111,13 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
 
         if (forceRestart || adminLoginEventsJob?.isActive != true) {
             adminLoginEventsJob?.cancel()
-            adminLoginEventsJob = viewModelScope.launch {
+            adminLoginEventsJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.Default) {
                 try {
                     repo.observeLoginEventsForAdmin().collect { list ->
-                        _loginEvents.value = mergeLoginEvents(emptyList(), list)
+                        val merged = mergeLoginEvents(emptyList(), list)
+                        if (_loginEvents.value != merged) {
+                            _loginEvents.value = merged
+                        }
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
@@ -1101,18 +1130,34 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
 
     /**
      * Called when an Admin verifies their Google Cloud account so the Admin's own installation
-     * (with isAdmin=true, role="Admin") is immediately synced to Firestore and real-time Cloud Firestore streams start.
+     * (with isAdmin=true, role="Admin") is synced to Firestore without flooding duplicate reads.
      */
-    fun onAdminAuthVerified() {
+    fun onAdminAuthVerified(force: Boolean = false) {
+        val now = System.currentTimeMillis()
         val app = getApplication<Application>()
         val identity = resolveActiveIdentity()
+        val verifiedEmail = identity.email.trim().lowercase()
+        if (!force &&
+            verifiedEmail.isNotBlank() &&
+            verifiedEmail == lastVerifiedAdminAuthEmail?.trim()?.lowercase() &&
+            (now - lastAdminVerifiedAtMs) < 5_000L
+        ) {
+            if (isAdminDirectoryPanelActive) {
+                startAdminCloudRealtimeSync(forceRestart = false)
+            }
+            return
+        }
+        lastVerifiedAdminAuthEmail = identity.email
+        lastAdminVerifiedAtMs = now
+
         com.example.util.UserAccountManager.clearDeletedBlocklistForAdmin(identity.username, identity.email)
         refreshLocalCompletedUpdateState(app, identity.username)
-        startAdminCloudRealtimeSync(forceRestart = true)
-        com.example.util.UserAccountManager.syncAllAccountsToCloudNow(force = true)
+        if (isAdminDirectoryPanelActive) {
+            startAdminCloudRealtimeSync(forceRestart = true)
+        }
+        com.example.util.UserAccountManager.syncAllAccountsToCloudNow(force = force)
         refreshAnnouncements()
-        checkForAppUpdate(manualTrigger = false)
-        viewModelScope.launch {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             runCatching {
                 AdminCloudDatabaseRepository(app.applicationContext).purgeMistakenAdminTombstones(
                     adminEmail = identity.email,
@@ -1121,11 +1166,10 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
             }
             syncCompletedUpdateStateFromCloud(app, _appUpdateConfig.value)
             autoSyncV4ReleaseIfAuthorizedAdmin(app, _appUpdateConfig.value)
-            reportUserAppVersion(app, force = true)
-            loadAppInstallationsForAdmin()
-            loadUpdateDownloadsForAdmin()
-            loadCloudUserAccountsForAdmin()
-            loadLoginEventsForAdmin()
+            reportUserAppVersion(app, force = false)
+            if (isAdminDirectoryPanelActive) {
+                refreshAdminDirectory(force = false)
+            }
         }
     }
 
@@ -1649,13 +1693,8 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
         if (appUpdateObserverJob?.isActive != true) {
             bootstrapAndObserveAppUpdate(app)
         }
-        startAdminCloudRealtimeSync(forceRestart = false)
-        val repo = AdminCloudDatabaseRepository(app.applicationContext)
-        if (activeIdentity.isAdmin || repo.hasVerifiedCloudAdminAuth()) {
-            loadCloudUserAccountsForAdmin()
-            loadAppInstallationsForAdmin()
-            loadUpdateDownloadsForAdmin()
-            loadLoginEventsForAdmin()
+        if (isAdminDirectoryPanelActive) {
+            startAdminCloudRealtimeSync(forceRestart = false)
         }
         if (now - lastForegroundUpdateCheckMs < 15_000L) return
         lastForegroundUpdateCheckMs = now
@@ -2076,176 +2115,151 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
             .distinctBy { it.lowercase() }
     }
 
-    fun loadAppInstallationsForAdmin() {
+    /**
+     * Single coalesced Admin directory loader with cooldown & in-flight guard so opening
+     * Tab 3 / Settings never fires 4x overlapping full-collection downloads.
+     */
+    fun refreshAdminDirectory(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && (now - lastAdminFullFetchAtMs) < 30_000L && _cloudUserAccounts.value.isNotEmpty()) {
+            if (isAdminDirectoryPanelActive) {
+                startAdminCloudRealtimeSync(forceRestart = false)
+            }
+            return
+        }
+        if (!adminBulkFetchInFlight.compareAndSet(false, true)) {
+            return
+        }
         val appCtx = getApplication<Application>()
-        viewModelScope.launch {
-            val repo = AdminCloudDatabaseRepository(appCtx)
-            if (!resolveActiveIdentity().isAdmin && !repo.hasVerifiedCloudAdminAuth()) {
-                clearAdminOnlyData()
-                return@launch
-            }
-            val targetCode = maxOf(
-                BuildConfig.VERSION_CODE.toLong(),
-                _appUpdateConfig.value?.latestVersionCode ?: BuildConfig.VERSION_CODE.toLong()
-            )
-            // Always fetch the 3 authorized Admins via per-doc get (works even before Google re-verify)
-            runCatching {
-                repo.fetchKnownAdminsUpdateStatus(targetCode).onSuccess { (adminDls, adminInsts) ->
-                    if (adminInsts.isNotEmpty()) {
-                        _appInstallations.value = mergeAppInstallations(_appInstallations.value, adminInsts, preferIncoming = true)
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                val repo = AdminCloudDatabaseRepository(appCtx)
+                if (!resolveActiveIdentity().isAdmin && !repo.hasVerifiedCloudAdminAuth()) {
+                    clearAdminOnlyData()
+                    return@launch
+                }
+                lastAdminFullFetchAtMs = System.currentTimeMillis()
+                val targetCode = maxOf(
+                    BuildConfig.VERSION_CODE.toLong(),
+                    _appUpdateConfig.value?.latestVersionCode ?: BuildConfig.VERSION_CODE.toLong()
+                )
+                if (repo.hasVerifiedCloudAdminAuth()) {
+                    if (isAdminDirectoryPanelActive) {
+                        startAdminCloudRealtimeSync(forceRestart = false)
                     }
-                    if (adminDls.isNotEmpty()) {
-                        _updateDownloads.value = mergeUpdateDownloads(_updateDownloads.value, adminDls, preferIncoming = true)
+                    val streamsAlreadyWarm = _cloudUserAccounts.value.isNotEmpty() &&
+                        _appInstallations.value.isNotEmpty() &&
+                        adminUserAccountsJob?.isActive == true
+                    if (!force && streamsAlreadyWarm) {
+                        return@launch
                     }
-                }
-            }
-            if (repo.hasVerifiedCloudAdminAuth()) {
-                refreshDeletedHandlesCacheFromCloud(repo)
-                startAdminCloudRealtimeSync()
-                // Fetch the complete collection of all users + admins when verified Google Admin session is active
-                runCatching {
-                    repo.listAppInstallationsForAdmin()
-                        .onSuccess { list ->
-                            _appInstallations.value = mergeAppInstallations(emptyList(), list, preferIncoming = true)
-                        }
-                }
-                runCatching {
-                    repo.listUpdateDownloadsForAdmin()
-                        .onSuccess { list ->
-                            _updateDownloads.value = mergeUpdateDownloads(emptyList(), list, preferIncoming = true)
-                        }
-                }
-                runCatching {
-                    repo.listAllUserAccountsForAdmin().onSuccess { list ->
-                        _cloudUserAccounts.value = mergeCloudUserAccounts(emptyList(), list)
+                    if (force || (System.currentTimeMillis() - lastDeletedHandlesRefreshAtMs) >= 60_000L) {
+                        lastDeletedHandlesRefreshAtMs = System.currentTimeMillis()
+                        refreshDeletedHandlesCacheFromCloud(repo)
                     }
-                }
-                runCatching {
-                    repo.listLoginEventsForAdmin().onSuccess { list ->
-                        _loginEvents.value = mergeLoginEvents(emptyList(), list)
-                    }
-                }
-            } else {
-                // Per-doc GET fallback (allowed by rules) until Admin signs in with Google Cloud Auth
-                val knownUsernames = collectKnownUsernamesForFallback()
-                runCatching {
-                    repo.fetchKnownAccountsViaGet(knownUsernames).onSuccess { list ->
-                        if (list.isNotEmpty()) {
-                            _cloudUserAccounts.value = mergeCloudUserAccounts(_cloudUserAccounts.value, list)
+                    runCatching {
+                        repo.listAllUserAccountsForAdmin().onSuccess { list ->
+                            val merged = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                mergeCloudUserAccounts(emptyList(), list)
+                            }
+                            if (_cloudUserAccounts.value != merged) {
+                                _cloudUserAccounts.value = merged
+                            }
                         }
                     }
+                    runCatching {
+                        repo.listAppInstallationsForAdmin().onSuccess { list ->
+                            val merged = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                mergeAppInstallations(emptyList(), list, preferIncoming = true)
+                            }
+                            if (_appInstallations.value != merged) {
+                                _appInstallations.value = merged
+                            }
+                        }
+                    }
+                    runCatching {
+                        repo.listUpdateDownloadsForAdmin().onSuccess { list ->
+                            val merged = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                mergeUpdateDownloads(emptyList(), list, preferIncoming = true)
+                            }
+                            if (_updateDownloads.value != merged) {
+                                _updateDownloads.value = merged
+                            }
+                        }
+                    }
+                    runCatching {
+                        repo.listLoginEventsForAdmin().onSuccess { list ->
+                            val merged = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                mergeLoginEvents(emptyList(), list)
+                            }
+                            if (_loginEvents.value != merged) {
+                                _loginEvents.value = merged
+                            }
+                        }
+                    }
+                } else {
+                    // Per-doc GET fallback (allowed by rules) until Admin verifies Google Cloud Auth
+                    runCatching {
+                        repo.fetchKnownAdminsUpdateStatus(targetCode).onSuccess { (adminDls, adminInsts) ->
+                            if (adminInsts.isNotEmpty()) {
+                                _appInstallations.value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                    mergeAppInstallations(_appInstallations.value, adminInsts, preferIncoming = true)
+                                }
+                            }
+                            if (adminDls.isNotEmpty()) {
+                                _updateDownloads.value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                    mergeUpdateDownloads(_updateDownloads.value, adminDls, preferIncoming = true)
+                                }
+                            }
+                        }
+                    }
+                    val knownUsernames = collectKnownUsernamesForFallback()
+                    runCatching {
+                        repo.fetchKnownAccountsViaGet(knownUsernames).onSuccess { list ->
+                            if (list.isNotEmpty()) {
+                                _cloudUserAccounts.value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                    mergeCloudUserAccounts(_cloudUserAccounts.value, list)
+                                }
+                            }
+                        }
+                    }
+                    runCatching {
+                        val fetchedInstalls = mutableListOf<CloudAppInstallation>()
+                        val fetchedDownloads = mutableListOf<CloudUpdateDownload>()
+                        for (un in knownUsernames) {
+                            val inst = runCatching { repo.getUserAppInstallation(un).getOrNull() }.getOrNull()
+                            if (inst != null) fetchedInstalls.add(inst)
+                            val dl = runCatching { repo.getUserCompletedUpdateDownload(un, targetCode).getOrNull() }.getOrNull()
+                            if (dl != null) fetchedDownloads.add(dl)
+                        }
+                        if (fetchedInstalls.isNotEmpty()) {
+                            _appInstallations.value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                mergeAppInstallations(_appInstallations.value, fetchedInstalls, preferIncoming = true)
+                            }
+                        }
+                        if (fetchedDownloads.isNotEmpty()) {
+                            _updateDownloads.value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                mergeUpdateDownloads(_updateDownloads.value, fetchedDownloads, preferIncoming = true)
+                            }
+                        }
+                    }
                 }
-                runCatching {
-                    val fetchedInstalls = mutableListOf<CloudAppInstallation>()
-                    val fetchedDownloads = mutableListOf<CloudUpdateDownload>()
-                    for (un in knownUsernames) {
-                        val inst = runCatching { repo.getUserAppInstallation(un).getOrNull() }.getOrNull()
-                        if (inst != null) fetchedInstalls.add(inst)
-                        val dl = runCatching { repo.getUserCompletedUpdateDownload(un, targetCode).getOrNull() }.getOrNull()
-                        if (dl != null) fetchedDownloads.add(dl)
-                    }
-                    if (fetchedInstalls.isNotEmpty()) {
-                        _appInstallations.value = mergeAppInstallations(_appInstallations.value, fetchedInstalls, preferIncoming = true)
-                    }
-                    if (fetchedDownloads.isNotEmpty()) {
-                        _updateDownloads.value = mergeUpdateDownloads(_updateDownloads.value, fetchedDownloads, preferIncoming = true)
-                    }
-                }
+            } finally {
+                adminBulkFetchInFlight.set(false)
             }
         }
+    }
+
+    fun loadAppInstallationsForAdmin() {
+        refreshAdminDirectory(force = false)
     }
 
     fun loadCloudUserAccountsForAdmin() {
-        val appCtx = getApplication<Application>()
-        viewModelScope.launch {
-            val repo = AdminCloudDatabaseRepository(appCtx)
-            if (!resolveActiveIdentity().isAdmin && !repo.hasVerifiedCloudAdminAuth()) {
-                clearAdminOnlyData()
-                return@launch
-            }
-            val targetCode = maxOf(
-                BuildConfig.VERSION_CODE.toLong(),
-                _appUpdateConfig.value?.latestVersionCode ?: BuildConfig.VERSION_CODE.toLong()
-            )
-            runCatching {
-                repo.fetchKnownAdminsUpdateStatus(targetCode).onSuccess { (adminDls, adminInsts) ->
-                    if (adminInsts.isNotEmpty()) {
-                        _appInstallations.value = mergeAppInstallations(_appInstallations.value, adminInsts, preferIncoming = true)
-                    }
-                    if (adminDls.isNotEmpty()) {
-                        _updateDownloads.value = mergeUpdateDownloads(_updateDownloads.value, adminDls, preferIncoming = true)
-                    }
-                }
-            }
-            if (repo.hasVerifiedCloudAdminAuth()) {
-                refreshDeletedHandlesCacheFromCloud(repo)
-                startAdminCloudRealtimeSync()
-                runCatching {
-                    repo.listAllUserAccountsForAdmin().onSuccess { list ->
-                        _cloudUserAccounts.value = mergeCloudUserAccounts(emptyList(), list)
-                    }
-                }
-                runCatching {
-                    repo.listAppInstallationsForAdmin().onSuccess { list ->
-                        _appInstallations.value = mergeAppInstallations(emptyList(), list, preferIncoming = true)
-                    }
-                }
-                runCatching {
-                    repo.listUpdateDownloadsForAdmin().onSuccess { list ->
-                        _updateDownloads.value = mergeUpdateDownloads(emptyList(), list, preferIncoming = true)
-                    }
-                }
-                runCatching {
-                    repo.listLoginEventsForAdmin().onSuccess { list ->
-                        _loginEvents.value = mergeLoginEvents(emptyList(), list)
-                    }
-                }
-            } else {
-                val knownUsernames = collectKnownUsernamesForFallback()
-                runCatching {
-                    repo.fetchKnownAccountsViaGet(knownUsernames).onSuccess { list ->
-                        if (list.isNotEmpty()) {
-                            _cloudUserAccounts.value = mergeCloudUserAccounts(_cloudUserAccounts.value, list)
-                        }
-                    }
-                }
-                runCatching {
-                    val fetchedInstalls = mutableListOf<CloudAppInstallation>()
-                    val fetchedDownloads = mutableListOf<CloudUpdateDownload>()
-                    for (un in knownUsernames) {
-                        val inst = runCatching { repo.getUserAppInstallation(un).getOrNull() }.getOrNull()
-                        if (inst != null) fetchedInstalls.add(inst)
-                        val dl = runCatching { repo.getUserCompletedUpdateDownload(un, targetCode).getOrNull() }.getOrNull()
-                        if (dl != null) fetchedDownloads.add(dl)
-                    }
-                    if (fetchedInstalls.isNotEmpty()) {
-                        _appInstallations.value = mergeAppInstallations(_appInstallations.value, fetchedInstalls, preferIncoming = true)
-                    }
-                    if (fetchedDownloads.isNotEmpty()) {
-                        _updateDownloads.value = mergeUpdateDownloads(_updateDownloads.value, fetchedDownloads, preferIncoming = true)
-                    }
-                }
-            }
-        }
+        refreshAdminDirectory(force = false)
     }
 
     fun loadLoginEventsForAdmin() {
-        val appCtx = getApplication<Application>()
-        viewModelScope.launch {
-            val repo = AdminCloudDatabaseRepository(appCtx)
-            if (!resolveActiveIdentity().isAdmin && !repo.hasVerifiedCloudAdminAuth()) {
-                clearAdminOnlyData()
-                return@launch
-            }
-            if (repo.hasVerifiedCloudAdminAuth()) {
-                startAdminCloudRealtimeSync()
-                runCatching {
-                    repo.listLoginEventsForAdmin().onSuccess { list ->
-                        _loginEvents.value = mergeLoginEvents(emptyList(), list)
-                    }
-                }
-            }
-        }
+        refreshAdminDirectory(force = false)
     }
 
     fun recordAppOpen() {
@@ -2262,6 +2276,37 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
         }
         com.example.util.UserAccountManager.recordAppOpen(appCtx)
         reportUserAppVersion(appCtx, force = false)
+    }
+
+    fun setOfficialOpeningPricesAsAdmin(
+        gold999Open: Double?,
+        silver1kgOpen: Double?,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        val validGold = gold999Open?.takeIf { it > 10000.0 && it.isFinite() }
+        val validSilver = silver1kgOpen?.takeIf { it > 10000.0 && it.isFinite() }
+        if (validGold == null && validSilver == null) {
+            onResult(false, "Enter a valid Gold 999 or Silver 1kg opening price (above ₹10,000).")
+            return
+        }
+        val appCtx = getApplication<Application>()
+        val repo = AdminCloudDatabaseRepository(appCtx)
+        if (!repo.hasVerifiedCloudAdminAuth()) {
+            onResult(false, "Verify your Admin Google account first to sync official opening prices to all users.")
+            return
+        }
+        viewModelScope.launch {
+            val result = repository.applyAdminOpeningPricesOverride(
+                gold999Open = validGold,
+                silver1kgOpen = validSilver
+            )
+            if (result.isSuccess) {
+                onResult(true, "Official opening prices saved and synced to all devices & widgets.")
+            } else {
+                val errMsg = result.exceptionOrNull()?.message ?: "Cloud sync failed."
+                onResult(false, "Updated locally, but cloud sync failed: $errMsg")
+            }
+        }
     }
 
     fun deleteUserAccountAsAdmin(
@@ -2386,67 +2431,20 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
                         matchesHandle(it.username, it.userId)
                 }
 
-                // 3. Refresh admin lists to confirm permanent removal
-                loadCloudUserAccountsForAdmin()
-                loadAppInstallationsForAdmin()
-                loadUpdateDownloadsForAdmin()
-                loadLoginEventsForAdmin()
+                // 3. Coalesced refresh to confirm permanent removal
+                refreshAdminDirectory(force = true)
                 onResult(true, "Account '@$username' permanently deleted from app and database.")
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                loadCloudUserAccountsForAdmin()
+                refreshAdminDirectory(force = false)
                 onResult(false, "Delete failed: ${BrandSanitizer.sanitizeForUserDisplay(e.localizedMessage ?: "Error")}")
             }
         }
     }
 
     fun loadUpdateDownloadsForAdmin() {
-        val appCtx = getApplication<Application>()
-        viewModelScope.launch {
-            val repo = AdminCloudDatabaseRepository(appCtx)
-            if (!resolveActiveIdentity().isAdmin && !repo.hasVerifiedCloudAdminAuth()) {
-                clearAdminOnlyData()
-                return@launch
-            }
-            val targetCode = maxOf(
-                BuildConfig.VERSION_CODE.toLong(),
-                _appUpdateConfig.value?.latestVersionCode ?: BuildConfig.VERSION_CODE.toLong()
-            )
-            // Always fetch the 3 authorized Admins via per-doc get (works even before Google re-verify)
-            runCatching {
-                repo.fetchKnownAdminsUpdateStatus(targetCode).onSuccess { (adminDls, adminInsts) ->
-                    if (adminDls.isNotEmpty()) {
-                        _updateDownloads.value = mergeUpdateDownloads(_updateDownloads.value, adminDls, preferIncoming = true)
-                    }
-                    if (adminInsts.isNotEmpty()) {
-                        _appInstallations.value = mergeAppInstallations(_appInstallations.value, adminInsts, preferIncoming = true)
-                    }
-                }
-            }
-            // Also fetch the complete collection of all users + admins ONLY when Google Admin session is active
-            if (repo.hasVerifiedCloudAdminAuth()) {
-                startAdminCloudRealtimeSync()
-                runCatching {
-                    repo.listUpdateDownloadsForAdmin()
-                        .onSuccess { list ->
-                            _updateDownloads.value = mergeUpdateDownloads(emptyList(), list, preferIncoming = true)
-                        }
-                }
-            } else {
-                val knownUsernames = collectKnownUsernamesForFallback()
-                runCatching {
-                    val fetchedDls = mutableListOf<CloudUpdateDownload>()
-                    for (un in knownUsernames) {
-                        val dl = runCatching { repo.getUserCompletedUpdateDownload(un, targetCode).getOrNull() }.getOrNull()
-                        if (dl != null) fetchedDls.add(dl)
-                    }
-                    if (fetchedDls.isNotEmpty()) {
-                        _updateDownloads.value = mergeUpdateDownloads(_updateDownloads.value, fetchedDls, preferIncoming = true)
-                    }
-                }
-            }
-        }
+        refreshAdminDirectory(force = false)
     }
 
     fun publishAppUpdateAsAdmin(
@@ -2724,7 +2722,9 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
 
     fun selectContract(contractId: String) {
         _selectedContractId.value = contractId
-        refreshPrediction(withAiInsight = true)
+        if (isAiTabActive) {
+            refreshPrediction(withAiInsight = true)
+        }
     }
 
     fun refreshPrediction(withAiInsight: Boolean = true) {
@@ -2764,53 +2764,45 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
     private var lastLiveRatesMirrorMs: Long = 0L
 
     @Volatile
-    private var lastMirroredRateSignature: String = ""
+    private var isAiTabActive: Boolean = false
 
-    private fun startLiveRatesCloudMirror(application: Application?) {
-        if (application == null) return
-        if (android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) return
-        val appCtx = application.applicationContext
-        viewModelScope.launch(Dispatchers.IO) {
-            val repo = AdminCloudDatabaseRepository(appCtx)
-            combine(activeVijayFeed, marketStatusMode) { feed, mode ->
-                feed to mode
-            }.collect { (feed, mode) ->
-                val user = runCatching { Firebase.auth.currentUser }.getOrNull() ?: return@collect
-                if (user.uid.isBlank() || !feed.isRealApiConnected) return@collect
-                val now = System.currentTimeMillis()
-                val sig = "${feed.goldBarRate10g}|${feed.silverBarRate1kg}|${feed.mcxGoldBid}|${feed.mcxSilverBid}|${feed.spotGoldBid}|${feed.spotSilverBid}|${mode.name}"
-                val elapsed = now - lastLiveRatesMirrorMs
-                if (elapsed < 2500L) return@collect
-                if (sig == lastMirroredRateSignature && elapsed < 15_000L) return@collect
-                lastLiveRatesMirrorMs = now
-                lastMirroredRateSignature = sig
-                runCatching {
-                    repo.publishLiveRatesMirror(feed, mode.name)
-                }
-            }
+    fun setAiTabActive(active: Boolean) {
+        isAiTabActive = active
+        if (active) {
+            val (istTime, _) = JashxKnowledgeDatabase.getIstTimeAndDate()
+            JashxKnowledgeDatabase.updateOneSecondLiveFeedTick(
+                feed = activeVijayFeed.value,
+                isMarketOpen = isMarketOpen.value,
+                istTime = istTime,
+                marketStatusMode = marketStatusMode.value,
+                indicativeRates = indicativeRates.value
+            )
+            JashxKnowledgeDatabase.refreshLiveFeedsAsync(force = false)
         }
     }
 
     private fun startOneSecondLiveFeedAndGeminiSync() {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.Default) {
             while (isActive) {
-                val tickStart = System.currentTimeMillis()
-                val (istTime, _) = JashxKnowledgeDatabase.getIstTimeAndDate()
-                JashxKnowledgeDatabase.updateOneSecondLiveFeedTick(
-                    feed = activeVijayFeed.value,
-                    isMarketOpen = isMarketOpen.value,
-                    istTime = istTime,
-                    marketStatusMode = marketStatusMode.value,
-                    indicativeRates = indicativeRates.value
-                )
-                // Refresh free, unlimited internet RSS/HackerNews/Wikimedia feeds every 25s with zero AI quota cost
-                if (tickStart - lastWebFeedsSyncMs >= 25_000L) {
-                    lastWebFeedsSyncMs = tickStart
-                    JashxKnowledgeDatabase.refreshLiveFeedsAsync(force = false)
-                }
-                // Refresh grounded AI trending synthesis conservatively (5m) unless manually triggered
-                if (tickStart - lastGeminiFeedsSyncMs >= 300_000L && activeGeminiFeedsJob?.isActive != true) {
-                    refreshGeminiLiveFeedsNow(force = false)
+                if (isAiTabActive) {
+                    val tickStart = System.currentTimeMillis()
+                    val (istTime, _) = JashxKnowledgeDatabase.getIstTimeAndDate()
+                    JashxKnowledgeDatabase.updateOneSecondLiveFeedTick(
+                        feed = activeVijayFeed.value,
+                        isMarketOpen = isMarketOpen.value,
+                        istTime = istTime,
+                        marketStatusMode = marketStatusMode.value,
+                        indicativeRates = indicativeRates.value
+                    )
+                    // Refresh free, unlimited internet RSS/HackerNews/Wikimedia feeds every 25s only while viewing AI tab
+                    if (tickStart - lastWebFeedsSyncMs >= 25_000L) {
+                        lastWebFeedsSyncMs = tickStart
+                        JashxKnowledgeDatabase.refreshLiveFeedsAsync(force = false)
+                    }
+                    // Refresh grounded AI trending synthesis conservatively (5m) unless manually triggered
+                    if (tickStart - lastGeminiFeedsSyncMs >= 300_000L && activeGeminiFeedsJob?.isActive != true) {
+                        refreshGeminiLiveFeedsNow(force = false)
+                    }
                 }
                 kotlinx.coroutines.delay(1000L)
             }

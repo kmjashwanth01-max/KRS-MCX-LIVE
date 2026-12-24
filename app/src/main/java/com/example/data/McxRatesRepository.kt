@@ -1,6 +1,8 @@
 package com.example.data
 
 import android.content.Context
+import android.os.Build
+import com.example.data.repository.AdminCloudDatabaseRepository
 import com.example.model.*
 import com.example.util.NotificationHelper
 import com.example.widget.BullionAppWidgetProvider
@@ -295,6 +297,9 @@ class McxRatesRepository(private val context: Context? = null) {
     private var consecutiveFetchFailures: Int = 0
 
     @Volatile
+    private var lastObservedScheduledMarketOpen: Boolean? = null
+
+    @Volatile
     private var isLastFetchFailed: Boolean = false
 
     @Volatile
@@ -306,7 +311,74 @@ class McxRatesRepository(private val context: Context? = null) {
     private var lastChartSnapshotMs: Long = 0L
 
     @Volatile
-    private var lastWidgetPushMs: Long = 0L
+    private var lastChartPriceSignature: String = ""
+
+    @Volatile
+    private var lastContractsFeed: VijayBullionFeed? = null
+
+    @Volatile
+    private var lastContractsSessionKey: String = ""
+
+    @Volatile
+    private var lastContractsFetchFailed: Boolean? = null
+
+    private fun hasSameQuoteValues(a: VijayBullionFeed?, b: VijayBullionFeed): Boolean {
+        if (a == null) return false
+        return a.goldBarRate10g == b.goldBarRate10g &&
+            a.goldBarBuy10g == b.goldBarBuy10g &&
+            a.goldBarHigh10g == b.goldBarHigh10g &&
+            a.goldBarLow10g == b.goldBarLow10g &&
+            a.silverBarRate1kg == b.silverBarRate1kg &&
+            a.silverBarBuy1kg == b.silverBarBuy1kg &&
+            a.silverBarHigh1kg == b.silverBarHigh1kg &&
+            a.silverBarLow1kg == b.silverBarLow1kg &&
+            a.mcxGoldBid == b.mcxGoldBid &&
+            a.mcxGoldAsk == b.mcxGoldAsk &&
+            a.mcxGoldLtp == b.mcxGoldLtp &&
+            a.mcxGoldHigh == b.mcxGoldHigh &&
+            a.mcxGoldLow == b.mcxGoldLow &&
+            a.mcxSilverBid == b.mcxSilverBid &&
+            a.mcxSilverAsk == b.mcxSilverAsk &&
+            a.mcxSilverLtp == b.mcxSilverLtp &&
+            a.mcxSilverHigh == b.mcxSilverHigh &&
+            a.mcxSilverLow == b.mcxSilverLow &&
+            a.spotGoldBid == b.spotGoldBid &&
+            a.spotGoldAsk == b.spotGoldAsk &&
+            a.spotGoldHigh == b.spotGoldHigh &&
+            a.spotGoldLow == b.spotGoldLow &&
+            a.spotSilverBid == b.spotSilverBid &&
+            a.spotSilverAsk == b.spotSilverAsk &&
+            a.spotSilverHigh == b.spotSilverHigh &&
+            a.spotSilverLow == b.spotSilverLow &&
+            a.spotInrBid == b.spotInrBid &&
+            a.spotInrAsk == b.spotInrAsk &&
+            a.spotInrHigh == b.spotInrHigh &&
+            a.spotInrLow == b.spotInrLow &&
+            a.isBroadcastOpen == b.isBroadcastOpen &&
+            a.hasPhysicalBullionQuotes == b.hasPhysicalBullionQuotes &&
+            a.isServerExplicitlyClosed == b.isServerExplicitlyClosed &&
+            a.isOfflineFeedActive == b.isOfflineFeedActive &&
+            a.priceSource == b.priceSource
+    }
+
+    private fun hasSameIndicativeValues(a: IndicativeInrRates?, b: IndicativeInrRates): Boolean {
+        if (a == null) return false
+        return a.xauUsd == b.xauUsd &&
+            a.xagUsd == b.xagUsd &&
+            a.usdInr == b.usdInr &&
+            a.xauAsk == b.xauAsk &&
+            a.xagAsk == b.xagAsk &&
+            a.usdInrAsk == b.usdInrAsk &&
+            a.xauHigh == b.xauHigh &&
+            a.xauLow == b.xauLow &&
+            a.xagHigh == b.xagHigh &&
+            a.xagLow == b.xagLow &&
+            a.indicativeGold10gInr == b.indicativeGold10gInr &&
+            a.indicativeSilver1kgInr == b.indicativeSilver1kgInr &&
+            a.mcxGoldLast == b.mcxGoldLast &&
+            a.mcxSilverLast == b.mcxSilverLast &&
+            a.sourceLabel == b.sourceLabel
+    }
 
     @Volatile
     private var lastPrimarySpotSignature: String = ""
@@ -331,6 +403,132 @@ class McxRatesRepository(private val context: Context? = null) {
 
     @Volatile
     private var lastOrderBookAsk: Double = Double.NaN
+
+    @Volatile
+    private var cachedExpirySessionKey: String = ""
+
+    @Volatile
+    private var cachedGoldExpiry: String = ""
+
+    @Volatile
+    private var cachedSilverExpiry: String = ""
+
+    private val cloudSessionRepo: AdminCloudDatabaseRepository? by lazy {
+        val ctx = context
+        if (ctx == null || isRunningUnderRobolectric()) null
+        else runCatching { AdminCloudDatabaseRepository(ctx) }.getOrNull()
+    }
+
+    private var dailySessionObserverJob: Job? = null
+
+    @Volatile
+    private var observedSessionDateKey: String = ""
+
+    @Volatile
+    private var lastDailySessionSyncWriteMs: Long = 0L
+
+    @Volatile
+    private var lastSyncedSessionSnapshot: com.example.widget.SharedDailySession? = null
+
+    private fun isRunningUnderRobolectric(): Boolean {
+        return Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
+    }
+
+    private fun ensureDailySessionObserver(sessionDateKey: String) {
+        val appCtx = context ?: return
+        if (sessionDateKey.isBlank() || isRunningUnderRobolectric()) return
+        if (observedSessionDateKey == sessionDateKey && dailySessionObserverJob?.isActive == true) return
+        val repo = cloudSessionRepo ?: return
+        observedSessionDateKey = sessionDateKey
+        dailySessionObserverJob?.cancel()
+        dailySessionObserverJob = repositoryScope.launch {
+            try {
+                repo.observeDailySession(sessionDateKey).collect { shared ->
+                    if (shared == null) return@collect
+                    val changed = WidgetPriceTracker.applySharedDailySession(
+                        context = appCtx,
+                        shared = shared,
+                        currentFeed = _activeVijayFeed.value
+                    )
+                    if (changed) {
+                        activeDailyHighLow = WidgetPriceTracker.loadDailyCommodityHighLow(appCtx, sessionDateKey)
+                        val feedNow = _activeVijayFeed.value
+                        updateContractsFromFeed(feedNow, isInitial = false)
+                        if (WidgetPriceTracker.hasActiveWidgetsCached(appCtx)) {
+                            val dirs = WidgetPriceTracker.getCachedDirections(appCtx)
+                            val synced = hasReceivedRealApiResponse && !isLastFetchFailed
+                            runCatching { BullionAppWidgetProvider.updateAllWidgetsWithDirections(appCtx, feedNow, dirs, synced) }
+                            runCatching { SilverAppWidgetProvider.updateAllWidgetsWithDirections(appCtx, feedNow, dirs, synced) }
+                            runCatching { GoldGraphAppWidgetProvider.updateAllWidgetsWithDirections(appCtx, feedNow, dirs, synced) }
+                            runCatching { SilverGraphAppWidgetProvider.updateAllWidgetsWithDirections(appCtx, feedNow, dirs, synced) }
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Keep live feed uninterrupted if rules are not yet deployed or offline
+            }
+        }
+    }
+
+    private fun maybeSyncDailySessionToCloud(sessionDateKey: String) {
+        val appCtx = context ?: return
+        if (!hasReceivedRealApiResponse || isRunningUnderRobolectric()) return
+        val repo = cloudSessionRepo ?: return
+        val snapshot = WidgetPriceTracker.buildSharedDailySession(appCtx, sessionDateKey) ?: return
+        val nowMs = System.currentTimeMillis()
+        val prev = lastSyncedSessionSnapshot
+        val unchanged = prev != null &&
+            prev.sessionDateKey == snapshot.sessionDateKey &&
+            prev.opens == snapshot.opens &&
+            prev.prevCloses == snapshot.prevCloses &&
+            prev.highLow == snapshot.highLow
+        val minIntervalMs = if (unchanged) 300_000L else 30_000L
+        if (lastDailySessionSyncWriteMs > 0L && (nowMs - lastDailySessionSyncWriteMs) < minIntervalMs) {
+            return
+        }
+        lastDailySessionSyncWriteMs = nowMs
+        lastSyncedSessionSnapshot = snapshot
+        repositoryScope.launch {
+            runCatching {
+                repo.syncDailySession(snapshot)
+            }
+        }
+    }
+
+    suspend fun applyAdminOpeningPricesOverride(
+        gold999Open: Double? = null,
+        silver1kgOpen: Double? = null,
+        mcxGoldOpen: Double? = null,
+        mcxSilverOpen: Double? = null
+    ): Result<Unit> {
+        val appCtx = context ?: return Result.failure(IllegalStateException("App context unavailable"))
+        val sessionDateKey = WidgetPriceTracker.getTradingSessionDateKey()
+        val session = WidgetPriceTracker.overrideSessionOpenPrices(
+            context = appCtx,
+            gold999Open = gold999Open,
+            silver1kgOpen = silver1kgOpen,
+            mcxGoldOpen = mcxGoldOpen,
+            mcxSilverOpen = mcxSilverOpen,
+            sessionDateKey = sessionDateKey
+        )
+        activeDailyHighLow = WidgetPriceTracker.loadDailyCommodityHighLow(appCtx, session.sessionDateKey)
+        val feedNow = _activeVijayFeed.value
+        updateContractsFromFeed(feedNow, isInitial = false)
+        lastSyncedSessionSnapshot = session
+        lastDailySessionSyncWriteMs = System.currentTimeMillis()
+        if (WidgetPriceTracker.hasActiveWidgetsCached(appCtx)) {
+            val dirs = WidgetPriceTracker.getCachedDirections(appCtx)
+            val synced = hasReceivedRealApiResponse && !isLastFetchFailed
+            runCatching { BullionAppWidgetProvider.updateAllWidgetsWithDirections(appCtx, feedNow, dirs, synced) }
+            runCatching { SilverAppWidgetProvider.updateAllWidgetsWithDirections(appCtx, feedNow, dirs, synced) }
+            runCatching { GoldGraphAppWidgetProvider.updateAllWidgetsWithDirections(appCtx, feedNow, dirs, synced) }
+            runCatching { SilverGraphAppWidgetProvider.updateAllWidgetsWithDirections(appCtx, feedNow, dirs, synced) }
+        }
+        val repo = cloudSessionRepo ?: return Result.success(Unit)
+        return repo.syncDailySession(session, forceAdminOverride = true)
+    }
 
     init {
         // Hydrate exact lastly-updated prices quickly while offloading heavier JSON/history/alerts disk I/O to IO thread
@@ -384,24 +582,20 @@ class McxRatesRepository(private val context: Context? = null) {
                     val currentFeed = _activeVijayFeed.value
                     updateMarketStatus(currentFeed)
                     val snapshotContracts = _contracts.value
-                    if (tickStartMs - lastChartSnapshotMs >= 950L && snapshotContracts.isNotEmpty()) {
-                        appendChartPoints(tickStartMs, snapshotContracts)
-                    }
-                    if (context != null &&
-                        WidgetPriceTracker.hasActiveWidgetsCached(context) &&
-                        (tickStartMs - lastWidgetPushMs) >= 1800L
-                    ) {
-                        lastWidgetPushMs = tickStartMs
-                        WidgetPriceTracker.recordRepoPush()
-                        val dirs = WidgetPriceTracker.updateWithFeed(
-                            context = context,
-                            newFeed = currentFeed,
-                            markRealApi = hasReceivedRealApiResponse
-                        )
-                        runCatching { BullionAppWidgetProvider.updateAllWidgetsWithDirections(context, currentFeed, dirs, hasReceivedRealApiResponse) }
-                        runCatching { SilverAppWidgetProvider.updateAllWidgetsWithDirections(context, currentFeed, dirs, hasReceivedRealApiResponse) }
-                        runCatching { GoldGraphAppWidgetProvider.updateAllWidgetsWithDirections(context, currentFeed, dirs, hasReceivedRealApiResponse) }
-                        runCatching { SilverGraphAppWidgetProvider.updateAllWidgetsWithDirections(context, currentFeed, dirs, hasReceivedRealApiResponse) }
+                    val isForeground = com.example.KrsApplication.isAppInForeground
+                    if (isForeground && snapshotContracts.isNotEmpty()) {
+                        val priceSig = buildString(96) {
+                            for (c in snapshotContracts) {
+                                append(c.ltp)
+                                append('|')
+                            }
+                        }
+                        val priceMoved = priceSig != lastChartPriceSignature
+                        val requiredCadenceMs = if (priceMoved) 1_000L else 4_000L
+                        if (tickStartMs - lastChartSnapshotMs >= requiredCadenceMs) {
+                            lastChartPriceSignature = priceSig
+                            appendChartPoints(tickStartMs, snapshotContracts, persistGraph = false)
+                        }
                     }
                 } catch (_: Exception) {}
                 val elapsed = System.currentTimeMillis() - tickStartMs
@@ -411,17 +605,23 @@ class McxRatesRepository(private val context: Context? = null) {
         }
     }
 
-    private fun appendChartPoints(now: Long, contractsList: List<CommodityContract>) {
+    private fun appendChartPoints(
+        now: Long,
+        contractsList: List<CommodityContract>,
+        persistGraph: Boolean = true
+    ) {
         if (contractsList.isEmpty()) return
         var goldLtp = 0.0
         var silverLtp = 0.0
         synchronized(historyLock) {
             lastChartSnapshotMs = now
-            val currentHistory = _historyMap.value.toMutableMap()
+            val prevMap = _historyMap.value
+            val currentHistory = HashMap<String, List<PricePoint>>(prevMap.size.coerceAtLeast(contractsList.size))
             for (c in contractsList) {
                 if (c.id == "gold_999") goldLtp = c.ltp
                 if (c.id == "silver_1kg") silverLtp = c.ltp
-                val list = currentHistory[c.id]?.toMutableList() ?: mutableListOf()
+                val existing = prevMap[c.id]
+                val list = if (existing != null) ArrayList<PricePoint>(existing.size + 1).apply { addAll(existing) } else ArrayList(4)
                 list.add(PricePoint(timestamp = now, price = c.ltp))
                 if (list.size > 120) {
                     list.removeAt(0)
@@ -430,7 +630,7 @@ class McxRatesRepository(private val context: Context? = null) {
             }
             _historyMap.value = currentHistory
         }
-        if (context != null && hasReceivedRealApiResponse && (goldLtp > 10000.0 || silverLtp > 10000.0)) {
+        if (persistGraph && context != null && hasReceivedRealApiResponse && (goldLtp > 10000.0 || silverLtp > 10000.0)) {
             WidgetPriceTracker.recordGraphPoints(context, goldLtp, silverLtp, now)
         }
     }
@@ -454,14 +654,18 @@ class McxRatesRepository(private val context: Context? = null) {
                         }
                     }
 
-                    // Seamless 24-hour 1-second polling across primary live bullion feed + backup
+                    // Seamless 24-hour 1-second polling: primary feed when open, extended feed when closed
                     val rawFeed = withTimeoutOrNull(1850L) {
-                        VijayBullionApiClient.fetchLatestBroadcast()
+                        VijayBullionApiClient.fetchLatestBroadcast(isMarketOpen = isScheduledOpen)
                     }
                     val syncNow = System.currentTimeMillis()
 
                     val liveFeed = if (rawFeed != null) {
-                        val effectiveRaw = rawFeed.copy(isOfflineFeedActive = false)
+                        val effectiveRaw = if (!isScheduledOpen && rawFeed.priceSource.contains("Extended", ignoreCase = true)) {
+                            rawFeed.copy(isOfflineFeedActive = true)
+                        } else {
+                            rawFeed
+                        }
                         if (effectiveRaw.goldBarRate10g > 10000.0 && effectiveRaw.silverBarRate1kg > 10000.0) {
                             latestPrimaryIndianFeed = effectiveRaw
                         }
@@ -474,7 +678,9 @@ class McxRatesRepository(private val context: Context? = null) {
                         val validated = VijayBullionApiClient.autoCorrectAndValidateFeed(effectiveRaw, lastValidFeed)
                         val derivedInd = VijayBullionApiClient.buildIndicativeRatesFromFeed(validated)
                         if (derivedInd != null) {
-                            _indicativeRates.value = derivedInd
+                            if (!hasSameIndicativeValues(_indicativeRates.value, derivedInd)) {
+                                _indicativeRates.value = derivedInd
+                            }
                             if (context != null) WidgetPriceTracker.saveIndicativeRates(context, derivedInd)
                         }
 
@@ -514,21 +720,50 @@ class McxRatesRepository(private val context: Context? = null) {
                     }
 
                     lastValidFeed = liveFeed
-                    _activeVijayFeed.value = liveFeed
+                    if (_activeVijayFeed.value != liveFeed) {
+                        _activeVijayFeed.value = liveFeed
+                    }
+                    val hasPinnedWidgets = context != null && WidgetPriceTracker.hasActiveWidgetsCached(context)
+                    val feedChanged = !hasSameQuoteValues(lastContractsFeed, liveFeed)
                     if (rawFeed != null) {
                         com.example.util.AppDiagnosticsManager.logSyncSuccess(liveFeed.serverTime)
-                        if (context != null) {
+                        if (context != null && (feedChanged || hasPinnedWidgets)) {
                             WidgetPriceTracker.updateWithFeed(context, liveFeed, markRealApi = true)
                         }
+                    } else if (hasPinnedWidgets && hasReceivedRealApiResponse && isScheduledOpen) {
+                        WidgetPriceTracker.recordGraphPoints(
+                            context = context,
+                            gold999Price = liveFeed.goldBarRate10g,
+                            silver1kgPrice = liveFeed.silverBarRate1kg
+                        )
                     }
                     updateMarketStatus(liveFeed)
-                    updateContractsFromFeed(liveFeed, isInitial = false)
-                    generateCityRates(liveFeed)
-                    generateOrderBook(liveFeed)
-                    checkPriceAlerts()
-                    if (context != null && WidgetPriceTracker.hasActiveWidgetsCached(context)) {
-                        lastWidgetPushMs = System.currentTimeMillis()
-                        WidgetPriceTracker.recordRepoPush()
+                    val currentSessionKey = WidgetPriceTracker.getTradingSessionDateKey(cal)
+                    if (context != null) {
+                        ensureDailySessionObserver(currentSessionKey)
+                        if (rawFeed != null) {
+                            maybeSyncDailySessionToCloud(currentSessionKey)
+                        }
+                    }
+                    val shouldRecomputeContracts = feedChanged ||
+                        currentSessionKey != lastContractsSessionKey ||
+                        isLastFetchFailed != lastContractsFetchFailed ||
+                        _contracts.value.isEmpty()
+                    if (shouldRecomputeContracts) {
+                        lastContractsFeed = liveFeed
+                        lastContractsSessionKey = currentSessionKey
+                        lastContractsFetchFailed = isLastFetchFailed
+                        updateContractsFromFeed(liveFeed, isInitial = false)
+                        generateCityRates(liveFeed)
+                        generateOrderBook(liveFeed)
+                        checkPriceAlerts()
+                    }
+                    val nowWidgetMs = System.currentTimeMillis()
+                    val widgetMinIntervalMs = if (com.example.KrsApplication.isAppInForeground) 10_000L else 950L
+                    if (context != null &&
+                        hasPinnedWidgets &&
+                        WidgetPriceTracker.tryClaimWidgetPush(nowWidgetMs, minIntervalMs = widgetMinIntervalMs)
+                    ) {
                         val widgetSynced = rawFeed != null || (hasReceivedRealApiResponse && !isLastFetchFailed)
                         val dirs = WidgetPriceTracker.getCachedDirections(context)
                         runCatching { BullionAppWidgetProvider.updateAllWidgetsWithDirections(context, liveFeed, dirs, widgetSynced) }
@@ -546,7 +781,9 @@ class McxRatesRepository(private val context: Context? = null) {
                     }
                     val recoveryFeed = VijayBullionApiClient.holdVerifiedLastTick(lastValidFeed)
                     lastValidFeed = recoveryFeed
-                    _activeVijayFeed.value = recoveryFeed
+                    if (_activeVijayFeed.value != recoveryFeed) {
+                        _activeVijayFeed.value = recoveryFeed
+                    }
                     updateMarketStatus(recoveryFeed)
                     updateContractsFromFeed(recoveryFeed, isInitial = false)
                     checkPriceAlerts()
@@ -625,6 +862,8 @@ class McxRatesRepository(private val context: Context? = null) {
 
         val sessionOpens = if (context != null) {
             WidgetPriceTracker.loadSessionOpenPrices(context)
+                .takeIf { it.sessionDateKey == currentSessionKey }
+                ?: com.example.widget.SessionOpenPrices()
         } else {
             com.example.widget.SessionOpenPrices()
         }
@@ -643,24 +882,32 @@ class McxRatesRepository(private val context: Context? = null) {
         val goldAskTick = if (isInitial) goldInitAskDir else resolveTick(goldAsk, prevGold?.askPrice ?: goldPrev, prevGold?.askTickDirection?.takeIf { it != PriceTickDirection.UNCHANGED } ?: goldInitAskDir)
         val prevGoldHigh = prevGold?.high ?: 0.0
         val prevGoldLow = prevGold?.low ?: 0.0
-        val baseGoldHigh = if (dailyHl.gold999High in (goldLtp * 0.95)..(goldLtp * 1.05)) {
+        val apiGoldHigh = if (goldLtp > 0.0 && feed.goldBarHigh10g in (goldLtp * 0.92)..(goldLtp * 1.08)) feed.goldBarHigh10g else goldLtp
+        val apiGoldLow = if (goldLtp > 0.0 && feed.goldBarLow10g in (goldLtp * 0.92)..(goldLtp * 1.08)) feed.goldBarLow10g else goldLtp
+        val safeOpenGoldPhysHl = goldOpen.takeIf { goldLtp > 0.0 && it in (goldLtp * 0.92)..(goldLtp * 1.08) } ?: goldLtp
+        val baseGoldHigh = if (dailyHl.gold999High in (goldLtp * 0.92)..(goldLtp * 1.08)) {
             dailyHl.gold999High
-        } else if (prevGoldHigh in (goldLtp * 0.95)..(goldLtp * 1.05)) {
+        } else if (prevGoldHigh in (goldLtp * 0.92)..(goldLtp * 1.08)) {
             prevGoldHigh
         } else {
-            goldLtp
+            apiGoldHigh
         }
-        val baseGoldLow = if (dailyHl.gold999Low in (goldLtp * 0.95)..(goldLtp * 1.05)) {
+        val baseGoldLow = if (dailyHl.gold999Low in (goldLtp * 0.92)..(goldLtp * 1.08)) {
             dailyHl.gold999Low
-        } else if (prevGoldLow in (goldLtp * 0.95)..(goldLtp * 1.05)) {
+        } else if (prevGoldLow in (goldLtp * 0.92)..(goldLtp * 1.08)) {
             prevGoldLow
         } else {
-            goldLtp
+            apiGoldLow
         }
-        val goldHigh = maxOf(baseGoldHigh, goldLtp, goldBid, goldAsk)
-        val goldLow = minOf(baseGoldLow, goldLtp, goldBid, goldAsk)
-        val goldExpiry = resolveDynamicMcxExpiryLabel(isSilver = false)
-        val silverExpiry = resolveDynamicMcxExpiryLabel(isSilver = true)
+        val goldHigh = maxOf(baseGoldHigh, goldLtp, goldBid, goldAsk, apiGoldHigh, safeOpenGoldPhysHl)
+        val goldLow = minOf(baseGoldLow, goldLtp, goldBid, goldAsk, apiGoldLow, safeOpenGoldPhysHl)
+        if (cachedExpirySessionKey != currentSessionKey || cachedGoldExpiry.isBlank() || cachedSilverExpiry.isBlank()) {
+            cachedGoldExpiry = resolveDynamicMcxExpiryLabel(isSilver = false)
+            cachedSilverExpiry = resolveDynamicMcxExpiryLabel(isSilver = true)
+            cachedExpirySessionKey = currentSessionKey
+        }
+        val goldExpiry = cachedGoldExpiry
+        val silverExpiry = cachedSilverExpiry
         val goldContract = CommodityContract(
             id = "gold_999",
             symbol = "GOLD 999",
@@ -698,22 +945,25 @@ class McxRatesRepository(private val context: Context? = null) {
         val silverAskTick = if (isInitial) silverInitAskDir else resolveTick(silverAsk, prevSilver?.askPrice ?: silverPrev, prevSilver?.askTickDirection?.takeIf { it != PriceTickDirection.UNCHANGED } ?: silverInitAskDir)
         val prevSilverHigh = prevSilver?.high ?: 0.0
         val prevSilverLow = prevSilver?.low ?: 0.0
-        val baseSilverHigh = if (dailyHl.silver1kgHigh in (silverLtp * 0.95)..(silverLtp * 1.05)) {
+        val apiSilverHigh = if (silverLtp > 0.0 && feed.silverBarHigh1kg in (silverLtp * 0.92)..(silverLtp * 1.08)) feed.silverBarHigh1kg else silverLtp
+        val apiSilverLow = if (silverLtp > 0.0 && feed.silverBarLow1kg in (silverLtp * 0.92)..(silverLtp * 1.08)) feed.silverBarLow1kg else silverLtp
+        val safeOpenSilverPhysHl = silverOpen.takeIf { silverLtp > 0.0 && it in (silverLtp * 0.92)..(silverLtp * 1.08) } ?: silverLtp
+        val baseSilverHigh = if (dailyHl.silver1kgHigh in (silverLtp * 0.92)..(silverLtp * 1.08)) {
             dailyHl.silver1kgHigh
-        } else if (prevSilverHigh in (silverLtp * 0.95)..(silverLtp * 1.05)) {
+        } else if (prevSilverHigh in (silverLtp * 0.92)..(silverLtp * 1.08)) {
             prevSilverHigh
         } else {
-            silverLtp
+            apiSilverHigh
         }
-        val baseSilverLow = if (dailyHl.silver1kgLow in (silverLtp * 0.95)..(silverLtp * 1.05)) {
+        val baseSilverLow = if (dailyHl.silver1kgLow in (silverLtp * 0.92)..(silverLtp * 1.08)) {
             dailyHl.silver1kgLow
-        } else if (prevSilverLow in (silverLtp * 0.95)..(silverLtp * 1.05)) {
+        } else if (prevSilverLow in (silverLtp * 0.92)..(silverLtp * 1.08)) {
             prevSilverLow
         } else {
-            silverLtp
+            apiSilverLow
         }
-        val silverHigh = maxOf(baseSilverHigh, silverLtp, silverBid, silverAsk)
-        val silverLow = minOf(baseSilverLow, silverLtp, silverBid, silverAsk)
+        val silverHigh = maxOf(baseSilverHigh, silverLtp, silverBid, silverAsk, apiSilverHigh, safeOpenSilverPhysHl)
+        val silverLow = minOf(baseSilverLow, silverLtp, silverBid, silverAsk, apiSilverLow, safeOpenSilverPhysHl)
         val silverContract = CommodityContract(
             id = "silver_1kg",
             symbol = "SILVER 1KG",
@@ -750,24 +1000,25 @@ class McxRatesRepository(private val context: Context? = null) {
         val mcxGoldAskTick = if (isInitial) mcxGoldInitAskDir else resolveTick(mcxGoldAsk, prevMcxGold?.askPrice ?: mcxGoldAsk, prevMcxGold?.askTickDirection?.takeIf { it != PriceTickDirection.UNCHANGED } ?: mcxGoldInitAskDir)
         val prevMcxGoldHigh = prevMcxGold?.high ?: 0.0
         val prevMcxGoldLow = prevMcxGold?.low ?: 0.0
-        val apiMcxGoldHigh = if (feed.mcxGoldHigh in mcxGoldLtp..(mcxGoldLtp * 1.04)) feed.mcxGoldHigh else mcxGoldLtp
-        val apiMcxGoldLow = if (feed.mcxGoldLow in (mcxGoldLtp * 0.96)..mcxGoldLtp) feed.mcxGoldLow else mcxGoldLtp
-        val baseMcxGoldHigh = if (dailyHl.mcxGoldHigh in (mcxGoldLtp * 0.95)..(mcxGoldLtp * 1.05)) {
+        val apiMcxGoldHigh = if (feed.mcxGoldHigh in (mcxGoldLtp * 0.92)..(mcxGoldLtp * 1.08)) maxOf(feed.mcxGoldHigh, mcxGoldLtp) else mcxGoldLtp
+        val apiMcxGoldLow = if (feed.mcxGoldLow in (mcxGoldLtp * 0.92)..(mcxGoldLtp * 1.08)) minOf(feed.mcxGoldLow, mcxGoldLtp) else mcxGoldLtp
+        val safeOpenMcxGoldHl = mcxGoldOpen.takeIf { it in (mcxGoldLtp * 0.92)..(mcxGoldLtp * 1.08) } ?: mcxGoldLtp
+        val baseMcxGoldHigh = if (dailyHl.mcxGoldHigh in (mcxGoldLtp * 0.92)..(mcxGoldLtp * 1.08)) {
             dailyHl.mcxGoldHigh
-        } else if (prevMcxGoldHigh in (mcxGoldLtp * 0.95)..(mcxGoldLtp * 1.05)) {
+        } else if (prevMcxGoldHigh in (mcxGoldLtp * 0.92)..(mcxGoldLtp * 1.08)) {
             prevMcxGoldHigh
         } else {
             apiMcxGoldHigh
         }
-        val baseMcxGoldLow = if (dailyHl.mcxGoldLow in (mcxGoldLtp * 0.95)..(mcxGoldLtp * 1.05)) {
+        val baseMcxGoldLow = if (dailyHl.mcxGoldLow in (mcxGoldLtp * 0.92)..(mcxGoldLtp * 1.08)) {
             dailyHl.mcxGoldLow
-        } else if (prevMcxGoldLow in (mcxGoldLtp * 0.95)..(mcxGoldLtp * 1.05)) {
+        } else if (prevMcxGoldLow in (mcxGoldLtp * 0.92)..(mcxGoldLtp * 1.08)) {
             prevMcxGoldLow
         } else {
             apiMcxGoldLow
         }
-        val mcxGoldHigh = maxOf(baseMcxGoldHigh, mcxGoldLtp, mcxGoldBid, mcxGoldAsk, apiMcxGoldHigh)
-        val mcxGoldLow = minOf(baseMcxGoldLow, mcxGoldLtp, mcxGoldBid, mcxGoldAsk, apiMcxGoldLow)
+        val mcxGoldHigh = maxOf(baseMcxGoldHigh, mcxGoldLtp, mcxGoldBid, mcxGoldAsk, apiMcxGoldHigh, safeOpenMcxGoldHl)
+        val mcxGoldLow = minOf(baseMcxGoldLow, mcxGoldLtp, mcxGoldBid, mcxGoldAsk, apiMcxGoldLow, safeOpenMcxGoldHl)
         val mcxGoldContract = CommodityContract(
             id = "mcx_gold",
             symbol = "GOLDMCX",
@@ -804,24 +1055,25 @@ class McxRatesRepository(private val context: Context? = null) {
         val mcxSilverAskTick = if (isInitial) mcxSilverInitAskDir else resolveTick(mcxSilverAsk, prevMcxSilver?.askPrice ?: mcxSilverAsk, prevMcxSilver?.askTickDirection?.takeIf { it != PriceTickDirection.UNCHANGED } ?: mcxSilverInitAskDir)
         val prevMcxSilverHigh = prevMcxSilver?.high ?: 0.0
         val prevMcxSilverLow = prevMcxSilver?.low ?: 0.0
-        val apiMcxSilverHigh = if (feed.mcxSilverHigh in mcxSilverLtp..(mcxSilverLtp * 1.04)) feed.mcxSilverHigh else mcxSilverLtp
-        val apiMcxSilverLow = if (feed.mcxSilverLow in (mcxSilverLtp * 0.96)..mcxSilverLtp) feed.mcxSilverLow else mcxSilverLtp
-        val baseMcxSilverHigh = if (dailyHl.mcxSilverHigh in (mcxSilverLtp * 0.95)..(mcxSilverLtp * 1.05)) {
+        val apiMcxSilverHigh = if (feed.mcxSilverHigh in (mcxSilverLtp * 0.92)..(mcxSilverLtp * 1.08)) maxOf(feed.mcxSilverHigh, mcxSilverLtp) else mcxSilverLtp
+        val apiMcxSilverLow = if (feed.mcxSilverLow in (mcxSilverLtp * 0.92)..(mcxSilverLtp * 1.08)) minOf(feed.mcxSilverLow, mcxSilverLtp) else mcxSilverLtp
+        val safeOpenMcxSilverHl = mcxSilverOpen.takeIf { it in (mcxSilverLtp * 0.92)..(mcxSilverLtp * 1.08) } ?: mcxSilverLtp
+        val baseMcxSilverHigh = if (dailyHl.mcxSilverHigh in (mcxSilverLtp * 0.92)..(mcxSilverLtp * 1.08)) {
             dailyHl.mcxSilverHigh
-        } else if (prevMcxSilverHigh in (mcxSilverLtp * 0.95)..(mcxSilverLtp * 1.05)) {
+        } else if (prevMcxSilverHigh in (mcxSilverLtp * 0.92)..(mcxSilverLtp * 1.08)) {
             prevMcxSilverHigh
         } else {
             apiMcxSilverHigh
         }
-        val baseMcxSilverLow = if (dailyHl.mcxSilverLow in (mcxSilverLtp * 0.95)..(mcxSilverLtp * 1.05)) {
+        val baseMcxSilverLow = if (dailyHl.mcxSilverLow in (mcxSilverLtp * 0.92)..(mcxSilverLtp * 1.08)) {
             dailyHl.mcxSilverLow
-        } else if (prevMcxSilverLow in (mcxSilverLtp * 0.95)..(mcxSilverLtp * 1.05)) {
+        } else if (prevMcxSilverLow in (mcxSilverLtp * 0.92)..(mcxSilverLtp * 1.08)) {
             prevMcxSilverLow
         } else {
             apiMcxSilverLow
         }
-        val mcxSilverHigh = maxOf(baseMcxSilverHigh, mcxSilverLtp, mcxSilverBid, mcxSilverAsk, apiMcxSilverHigh)
-        val mcxSilverLow = minOf(baseMcxSilverLow, mcxSilverLtp, mcxSilverBid, mcxSilverAsk, apiMcxSilverLow)
+        val mcxSilverHigh = maxOf(baseMcxSilverHigh, mcxSilverLtp, mcxSilverBid, mcxSilverAsk, apiMcxSilverHigh, safeOpenMcxSilverHl)
+        val mcxSilverLow = minOf(baseMcxSilverLow, mcxSilverLtp, mcxSilverBid, mcxSilverAsk, apiMcxSilverLow, safeOpenMcxSilverHl)
         val mcxSilverContract = CommodityContract(
             id = "mcx_silver",
             symbol = "SILVERMCX",
@@ -859,23 +1111,23 @@ class McxRatesRepository(private val context: Context? = null) {
         val spotGoldAskTick = if (isInitial) spotGoldInitAskDir else resolveTick(spotGoldAsk, prevSpotGold?.askPrice ?: spotGoldAsk, prevSpotGold?.askTickDirection?.takeIf { it != PriceTickDirection.UNCHANGED } ?: spotGoldInitAskDir)
         val prevSpotGoldHigh = prevSpotGold?.high ?: 0.0
         val prevSpotGoldLow = prevSpotGold?.low ?: 0.0
-        val apiSpotGoldHigh = if (feed.spotGoldHigh in spotGoldBid..(spotGoldBid * 1.04)) feed.spotGoldHigh else spotGoldBid
-        val apiSpotGoldLow = if (feed.spotGoldLow in (spotGoldBid * 0.96)..spotGoldBid) feed.spotGoldLow else spotGoldBid
-        val baseSpotGoldHigh = if (dailyHl.spotGoldHigh in (spotGoldBid * 0.95)..(spotGoldBid * 1.05)) {
+        val apiSpotGoldHigh = if (feed.spotGoldHigh in (spotGoldBid * 0.92)..(spotGoldBid * 1.08)) maxOf(feed.spotGoldHigh, spotGoldBid) else spotGoldBid
+        val apiSpotGoldLow = if (feed.spotGoldLow in (spotGoldBid * 0.92)..(spotGoldBid * 1.08)) minOf(feed.spotGoldLow, spotGoldBid) else spotGoldBid
+        val baseSpotGoldHigh = if (dailyHl.spotGoldHigh in (spotGoldBid * 0.92)..(spotGoldBid * 1.08)) {
             dailyHl.spotGoldHigh
-        } else if (prevSpotGoldHigh in (spotGoldBid * 0.95)..(spotGoldBid * 1.05)) {
+        } else if (prevSpotGoldHigh in (spotGoldBid * 0.92)..(spotGoldBid * 1.08)) {
             prevSpotGoldHigh
         } else {
             apiSpotGoldHigh
         }
-        val baseSpotGoldLow = if (dailyHl.spotGoldLow in (spotGoldBid * 0.95)..(spotGoldBid * 1.05)) {
+        val baseSpotGoldLow = if (dailyHl.spotGoldLow in (spotGoldBid * 0.92)..(spotGoldBid * 1.08)) {
             dailyHl.spotGoldLow
-        } else if (prevSpotGoldLow in (spotGoldBid * 0.95)..(spotGoldBid * 1.05)) {
+        } else if (prevSpotGoldLow in (spotGoldBid * 0.92)..(spotGoldBid * 1.08)) {
             prevSpotGoldLow
         } else {
             apiSpotGoldLow
         }
-        val safeOpenGoldHl = spotGoldOpen.takeIf { it in (spotGoldBid * 0.95)..(spotGoldBid * 1.05) } ?: spotGoldBid
+        val safeOpenGoldHl = spotGoldOpen.takeIf { it in (spotGoldBid * 0.92)..(spotGoldBid * 1.08) } ?: spotGoldBid
         val spotGoldHigh = maxOf(baseSpotGoldHigh, spotGoldBid, spotGoldAsk, apiSpotGoldHigh, safeOpenGoldHl)
         val spotGoldLow = minOf(baseSpotGoldLow, spotGoldBid, spotGoldAsk, apiSpotGoldLow, safeOpenGoldHl)
         val spotGoldContract = CommodityContract(
@@ -915,23 +1167,23 @@ class McxRatesRepository(private val context: Context? = null) {
         val spotSilverAskTick = if (isInitial) spotSilverInitAskDir else resolveTick(spotSilverAsk, prevSpotSilver?.askPrice ?: spotSilverAsk, prevSpotSilver?.askTickDirection?.takeIf { it != PriceTickDirection.UNCHANGED } ?: spotSilverInitAskDir)
         val prevSpotSilverHigh = prevSpotSilver?.high ?: 0.0
         val prevSpotSilverLow = prevSpotSilver?.low ?: 0.0
-        val apiSpotSilverHigh = if (feed.spotSilverHigh in spotSilverBid..(spotSilverBid * 1.04)) feed.spotSilverHigh else spotSilverBid
-        val apiSpotSilverLow = if (feed.spotSilverLow in (spotSilverBid * 0.96)..spotSilverBid) feed.spotSilverLow else spotSilverBid
-        val baseSpotSilverHigh = if (dailyHl.spotSilverHigh in (spotSilverBid * 0.95)..(spotSilverBid * 1.05)) {
+        val apiSpotSilverHigh = if (feed.spotSilverHigh in (spotSilverBid * 0.92)..(spotSilverBid * 1.08)) maxOf(feed.spotSilverHigh, spotSilverBid) else spotSilverBid
+        val apiSpotSilverLow = if (feed.spotSilverLow in (spotSilverBid * 0.92)..(spotSilverBid * 1.08)) minOf(feed.spotSilverLow, spotSilverBid) else spotSilverBid
+        val baseSpotSilverHigh = if (dailyHl.spotSilverHigh in (spotSilverBid * 0.92)..(spotSilverBid * 1.08)) {
             dailyHl.spotSilverHigh
-        } else if (prevSpotSilverHigh in (spotSilverBid * 0.95)..(spotSilverBid * 1.05)) {
+        } else if (prevSpotSilverHigh in (spotSilverBid * 0.92)..(spotSilverBid * 1.08)) {
             prevSpotSilverHigh
         } else {
             apiSpotSilverHigh
         }
-        val baseSpotSilverLow = if (dailyHl.spotSilverLow in (spotSilverBid * 0.95)..(spotSilverBid * 1.05)) {
+        val baseSpotSilverLow = if (dailyHl.spotSilverLow in (spotSilverBid * 0.92)..(spotSilverBid * 1.08)) {
             dailyHl.spotSilverLow
-        } else if (prevSpotSilverLow in (spotSilverBid * 0.95)..(spotSilverBid * 1.05)) {
+        } else if (prevSpotSilverLow in (spotSilverBid * 0.92)..(spotSilverBid * 1.08)) {
             prevSpotSilverLow
         } else {
             apiSpotSilverLow
         }
-        val safeOpenSilverHl = spotSilverOpen.takeIf { it in (spotSilverBid * 0.95)..(spotSilverBid * 1.05) } ?: spotSilverBid
+        val safeOpenSilverHl = spotSilverOpen.takeIf { it in (spotSilverBid * 0.92)..(spotSilverBid * 1.08) } ?: spotSilverBid
         val spotSilverHigh = maxOf(baseSpotSilverHigh, spotSilverBid, spotSilverAsk, apiSpotSilverHigh, safeOpenSilverHl)
         val spotSilverLow = minOf(baseSpotSilverLow, spotSilverBid, spotSilverAsk, apiSpotSilverLow, safeOpenSilverHl)
         val spotSilverContract = CommodityContract(
@@ -971,23 +1223,23 @@ class McxRatesRepository(private val context: Context? = null) {
         val spotInrAskTick = if (isInitial) spotInrInitAskDir else resolveTick(spotInrAsk, prevSpotInr?.askPrice ?: spotInrAsk, prevSpotInr?.askTickDirection?.takeIf { it != PriceTickDirection.UNCHANGED } ?: spotInrInitAskDir)
         val prevSpotInrHigh = prevSpotInr?.high ?: 0.0
         val prevSpotInrLow = prevSpotInr?.low ?: 0.0
-        val apiSpotInrHigh = if (feed.spotInrHigh in spotInrBid..(spotInrBid * 1.04)) feed.spotInrHigh else spotInrBid
-        val apiSpotInrLow = if (feed.spotInrLow in (spotInrBid * 0.96)..spotInrBid) feed.spotInrLow else spotInrBid
-        val baseSpotInrHigh = if (dailyHl.spotInrHigh in (spotInrBid * 0.95)..(spotInrBid * 1.05)) {
+        val apiSpotInrHigh = if (feed.spotInrHigh in (spotInrBid * 0.92)..(spotInrBid * 1.08)) maxOf(feed.spotInrHigh, spotInrBid) else spotInrBid
+        val apiSpotInrLow = if (feed.spotInrLow in (spotInrBid * 0.92)..(spotInrBid * 1.08)) minOf(feed.spotInrLow, spotInrBid) else spotInrBid
+        val baseSpotInrHigh = if (dailyHl.spotInrHigh in (spotInrBid * 0.92)..(spotInrBid * 1.08)) {
             dailyHl.spotInrHigh
-        } else if (prevSpotInrHigh in (spotInrBid * 0.95)..(spotInrBid * 1.05)) {
+        } else if (prevSpotInrHigh in (spotInrBid * 0.92)..(spotInrBid * 1.08)) {
             prevSpotInrHigh
         } else {
             apiSpotInrHigh
         }
-        val baseSpotInrLow = if (dailyHl.spotInrLow in (spotInrBid * 0.95)..(spotInrBid * 1.05)) {
+        val baseSpotInrLow = if (dailyHl.spotInrLow in (spotInrBid * 0.92)..(spotInrBid * 1.08)) {
             dailyHl.spotInrLow
-        } else if (prevSpotInrLow in (spotInrBid * 0.95)..(spotInrBid * 1.05)) {
+        } else if (prevSpotInrLow in (spotInrBid * 0.92)..(spotInrBid * 1.08)) {
             prevSpotInrLow
         } else {
             apiSpotInrLow
         }
-        val safeOpenInrHl = spotInrOpen.takeIf { it in (spotInrBid * 0.95)..(spotInrBid * 1.05) } ?: spotInrBid
+        val safeOpenInrHl = spotInrOpen.takeIf { it in (spotInrBid * 0.92)..(spotInrBid * 1.08) } ?: spotInrBid
         val spotInrHigh = maxOf(baseSpotInrHigh, spotInrBid, spotInrAsk, apiSpotInrHigh, safeOpenInrHl)
         val spotInrLow = minOf(baseSpotInrLow, spotInrBid, spotInrAsk, apiSpotInrLow, safeOpenInrHl)
         val spotInrContract = CommodityContract(
@@ -1031,9 +1283,13 @@ class McxRatesRepository(private val context: Context? = null) {
             spotInrHigh = spotInrHigh,
             spotInrLow = spotInrLow
         )
-        activeDailyHighLow = updatedDailyHl
-        if (context != null) {
-            WidgetPriceTracker.saveDailyCommodityHighLow(context, updatedDailyHl)
+        val isFakeColdDefault = isInitial && !hasReceivedRealApiResponse && VijayBullionApiClient.isColdDefaultFeed(feed)
+        val hlChanged = activeDailyHighLow != updatedDailyHl
+        if (hlChanged && !isFakeColdDefault) {
+            activeDailyHighLow = updatedDailyHl
+            if (context != null) {
+                WidgetPriceTracker.saveDailyCommodityHighLow(context, updatedDailyHl)
+            }
         }
 
         val updatedList = listOf(
@@ -1045,10 +1301,17 @@ class McxRatesRepository(private val context: Context? = null) {
             spotSilverContract,
             spotInrContract
         )
-        _contracts.value = updatedList
-
-        // Append to history points for live 1-second chart (retain last 120 seconds)
-        appendChartPoints(System.currentTimeMillis(), updatedList)
+        val contractsChanged = updatedList != _contracts.value
+        if (contractsChanged) {
+            _contracts.value = updatedList
+            val priceMoved = updatedList.any { next ->
+                val prev = currentList[next.id]
+                prev == null || prev.ltp != next.ltp || prev.bidPrice != next.bidPrice || prev.askPrice != next.askPrice
+            }
+            if (priceMoved) {
+                appendChartPoints(System.currentTimeMillis(), updatedList)
+            }
+        }
     }
 
     private fun generateCityRates(feed: VijayBullionFeed) {
@@ -1143,6 +1406,33 @@ class McxRatesRepository(private val context: Context? = null) {
             delayThresholdMs = 60_000L
         )
 
+        val scheduledOpenNow = isMcxMarketOpenForCalendar(cal)
+        val previousScheduledOpen = lastObservedScheduledMarketOpen
+        lastObservedScheduledMarketOpen = scheduledOpenNow
+        val appCtx = context
+        if (appCtx != null) {
+            runCatching {
+                val transitioned = if (previousScheduledOpen != null && previousScheduledOpen != scheduledOpenNow) {
+                    com.example.util.MarketSessionAlertScheduler.onLiveMarketTransition(
+                        context = appCtx,
+                        previouslyScheduledOpen = previousScheduledOpen,
+                        currentlyScheduledOpen = scheduledOpenNow,
+                        nowIst = cal,
+                        goldRate10g = currentFeed.goldBarRate10g,
+                        silverRate1kg = currentFeed.silverBarRate1kg
+                    )
+                } else false
+                if (!transitioned) {
+                    com.example.util.MarketSessionAlertScheduler.checkAndDispatchDueSessionAlert(
+                        context = appCtx,
+                        nowIst = cal,
+                        goldRate10g = currentFeed.goldBarRate10g,
+                        silverRate1kg = currentFeed.silverBarRate1kg
+                    )
+                }
+            }
+        }
+
         val isOpenNow = widgetInfo.mode == MarketStatusMode.LIVE_MARKET
         val physicalOpenNow = isOpenNow && (!hasReceivedRealApiResponse || currentFeed.hasPhysicalBullionQuotes)
 
@@ -1160,19 +1450,34 @@ class McxRatesRepository(private val context: Context? = null) {
                 } else {
                     "MCX Open • Physical Desk Closed • Closes at 12:00 AM IST (in ${h}h ${m}m)"
                 }
-                _marketSessionDetail.value = detail
-                _marketStatusText.value = "🟢 LIVE MARKET ($detail) • Live: $timeString"
+                if (_marketSessionDetail.value != detail) {
+                    _marketSessionDetail.value = detail
+                }
+                val nextStatus = "🟢 LIVE MARKET ($detail)"
+                if (_marketStatusText.value != nextStatus) {
+                    _marketStatusText.value = nextStatus
+                }
             }
             MarketStatusMode.DATA_DELAYED -> {
                 val lastTs = WidgetPriceTracker.formatIstTimestamp(_lastValidSyncMs.value).ifBlank { timeString }
                 val detail = "Provider Unavailable • Last Valid Quote: $lastTs"
-                _marketSessionDetail.value = detail
-                _marketStatusText.value = "🟠 DATA DELAYED ($detail)"
+                if (_marketSessionDetail.value != detail) {
+                    _marketSessionDetail.value = detail
+                }
+                val nextStatus = "🟠 DATA DELAYED ($detail)"
+                if (_marketStatusText.value != nextStatus) {
+                    _marketStatusText.value = nextStatus
+                }
             }
             MarketStatusMode.MARKET_CLOSED -> {
                 val detail = getMarketReopenNote(cal, serverClosedFlag)
-                _marketSessionDetail.value = detail
-                _marketStatusText.value = "🔴 MARKET CLOSED ($detail) • $timeString"
+                if (_marketSessionDetail.value != detail) {
+                    _marketSessionDetail.value = detail
+                }
+                val nextStatus = "🔴 MARKET CLOSED ($detail)"
+                if (_marketStatusText.value != nextStatus) {
+                    _marketStatusText.value = nextStatus
+                }
             }
         }
     }

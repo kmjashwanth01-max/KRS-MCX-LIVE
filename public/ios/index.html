@@ -104,25 +104,15 @@
       border-radius: 22px;
       padding: 13px 15px;
     }
-    .tn-sticky {
+    .rights-sticky {
       display: flex;
       align-items: center;
       justify-content: center;
-      gap: 9px;
-      padding: 9px 14px;
+      padding: 7px 14px;
       border-color: rgba(245, 196, 81, 0.45);
       box-shadow: inset 0 1px 0 var(--glass-specular), 0 10px 26px var(--shadow-col);
     }
-    .tn-seal {
-      width: 24px;
-      height: 24px;
-      border-radius: 50%;
-      object-fit: cover;
-      border: 1px solid rgba(245, 196, 81, 0.55);
-      background: #fff;
-      flex-shrink: 0;
-    }
-    .tn-text { font-size: 11.5px; font-weight: 700; letter-spacing: 0.1px; line-height: 1.25; }
+    .rights-text { font-size: 11px; font-weight: 800; letter-spacing: 0.45px; color: var(--gold); line-height: 1.25; }
     .quicklook-banner {
       display: none;
       background: linear-gradient(135deg, rgba(245, 196, 81, 0.22), rgba(20, 184, 166, 0.14));
@@ -186,14 +176,16 @@
       border-radius: 16px;
       padding: 11px 11px 10px;
       cursor: pointer;
-      transition: transform 0.14s ease, border-color 0.2s ease, background 0.25s ease;
+      transition: transform 0.14s ease;
     }
     .rate-box.selected {
       border-color: var(--gold);
       box-shadow: 0 0 0 1px rgba(245, 196, 81, 0.35);
     }
-    .rate-box.flash-up { background: rgba(34, 197, 94, 0.20) !important; border-color: rgba(34, 197, 94, 0.65) !important; }
-    .rate-box.flash-down { background: rgba(239, 68, 68, 0.20) !important; border-color: rgba(239, 68, 68, 0.65) !important; }
+    .rate-box.dir-up { background: rgba(34, 197, 94, 0.11); border-color: rgba(34, 197, 94, 0.42); }
+    .rate-box.dir-down { background: rgba(239, 68, 68, 0.11); border-color: rgba(239, 68, 68, 0.42); }
+    .rate-box.flash-up { background: rgba(34, 197, 94, 0.24) !important; border-color: rgba(34, 197, 94, 0.72) !important; }
+    .rate-box.flash-down { background: rgba(239, 68, 68, 0.24) !important; border-color: rgba(239, 68, 68, 0.72) !important; }
     .rate-name { font-size: 10.5px; font-weight: 800; color: var(--text-secondary); letter-spacing: 0.3px; }
     .rate-price { font-size: 19.5px; font-weight: 800; margin-top: 3px; font-variant-numeric: tabular-nums; }
     .gold-text { color: var(--gold); }
@@ -248,10 +240,8 @@
 <body>
   <main class="container">
     <div class="top-pinned-chrome">
-      <header class="liquid-glass tn-sticky">
-        <img class="tn-seal" alt="Government of Tamil Nadu Seal"
-             src="data:image/png;base64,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" />
-        <span class="tn-text">Officially recognised by the Government of Tamil Nadu</span>
+      <header class="liquid-glass rights-sticky">
+        <span class="rights-text">All Rights Reserved By JASHX AI</span>
       </header>
 
       <section class="liquid-glass status-header-card">
@@ -386,6 +376,7 @@
     </div>
   </main>
 
+  <!-- __KRS_SEED_FEED_SCRIPT__ -->
   <script>
     (function attachHttpManifestIfHosted() {
       try {
@@ -406,6 +397,7 @@
     const SESSION_KEY = 'krs_bullion_sessions_v4';
     const DIR_KEY = 'krs_bullion_dirs_v1';
     const HISTORY_KEY = 'krs_bullion_hist_v1';
+    const LAST_FEED_KEY = 'krs_bullion_last_feed_v1';
     const THEME_KEY = 'krs_ios_theme_v4';
     const TROY_OZ_G = 31.1034768;
 
@@ -489,11 +481,11 @@
 
     function getIstParts(now = new Date()) {
       const parts = new Intl.DateTimeFormat('en-US', {
-        timeZone: 'Asia/Kolkata', weekday: 'short', year: 'numeric', month: '2-digit', day: '2-digit', hour: 'numeric', hour12: false
+        timeZone: 'Asia/Kolkata', weekday: 'short', year: 'numeric', month: '2-digit', day: '2-digit', hour: 'numeric', hourCycle: 'h23'
       }).formatToParts(now);
       const get = (t) => parts.find(p => p.type === t)?.value || '';
       const wd = get('weekday');
-      const hr = parseInt(get('hour') || '0', 10);
+      const hr = (parseInt(get('hour') || '0', 10) || 0) % 24;
       return { wd, hr };
     }
 
@@ -554,30 +546,31 @@
     }
 
     function isExcludedPhysicalRow(name) {
-      return /\b(OFFLINE|22K|22\s*K|916|COIN|GUINEA|ORNAMENT|JEWEL)\b/i.test(name);
+      return /\b(OFFLINE|22K|22\s*K|18K|18\s*K|14K|14\s*K|916|COIN|GINNI|MUDRA|KACHA|ORNAMENT|JEWEL)\b/i.test(name);
     }
 
     function isPartialWeightSilverRow(name) {
-      if (/\b(1\s*KG|1000\s*G|1000\s*GM|BAR|RTGS|999)\b/i.test(name)) return false;
-      return /\b(10\s*G|50\s*G|100\s*G|250\s*G|500\s*G)\b/i.test(name);
+      if (/\b(1\s*KG|1000\s*G|1000\s*GM|KILO|BAR|RTGS|999)\b/i.test(name)) return false;
+      return /\b(10|50|100|250|500)\s*(G|GM|GRM|GRAMS?)\b/i.test(name);
     }
 
     function isExcludedMcxGold(sym) {
-      if (/\bGOLDMCX\b/i.test(sym) && !/\b(MINI|MICRO|GUINEA|PETAL|TEN)\b/i.test(sym)) return false;
-      return /(^|\b)(GOLDM|MINI|MICRO|GUINEA|PETAL|TEN)(\b|$)/i.test(sym);
+      if (/\b(MINI|MICRO|GUINEA|PETAL|OFFLINE|GOLDTEN|GOLDPETAL)\b/i.test(sym)) return true;
+      return !/\bGOLDMCX\b/i.test(sym) && /\b(GOLDM[A-Z0-9]*|GOLDTEN|GOLDPETAL|TEN)\b/i.test(sym);
     }
 
     function isExcludedMcxSilver(sym) {
-      if (/\bSILVERMCX\b/i.test(sym) && !/\b(MINI|MICRO|MIC|30)\b/i.test(sym)) return false;
-      return /(^|\b)(SILVERM|SILVERMIC|SILVER30|MINI|MICRO|MIC)(\b|$)/i.test(sym);
+      if (/\b(MINI|MICRO|OFFLINE|30KG)\b/i.test(sym)) return true;
+      return !/\bSILVERMCX\b/i.test(sym) && (/\bMIC\b/i.test(sym) || /\b(SILVERM[A-Z0-9]*|SILVERMIC[A-Z0-9]*|SILVER30)\b/i.test(sym));
     }
 
-    function resolveGold10gScale(rawVal, mcxGoldRef) {
+    function resolveGold10gScale(name, rawVal, mcxGoldRef) {
       if (!(rawVal > 0)) return 1;
-      if (mcxGoldRef > 20000) {
-        return rawVal < mcxGoldRef * 0.4 ? 10 : 1;
-      }
-      return rawVal < 40000 ? 10 : 1;
+      const u = String(name || '').toUpperCase();
+      if (/(10\s*GM|10\s*GRM|10\s*G\b|10GM|10GRM|10G)/.test(u)) return 1;
+      if (/(1\s*GM|1\s*GRM|1\s*GRAM|\(1G\)|1GM|1GRM)/.test(u)) return 10;
+      if (mcxGoldRef > 50000 && rawVal < mcxGoldRef * 0.28) return 10;
+      return rawVal < 45000 ? 10 : 1;
     }
 
     function parsePrimaryBroadcast(raw) {
@@ -592,30 +585,40 @@
         source: 'KRS Live 1s Feed'
       };
       const lines = String(raw || '').split(/[\r\n]+/).map(l => l.trim()).filter(Boolean);
+      let mcxGoldPrimary = false;
+      let mcxSilverPrimary = false;
+
       // Pass 1: Spot (kind=1) & MCX Futures (kind=2) so mcxGold anchors 1g vs 10g scaling
       for (const t of lines) {
         const tok = t.split('\t');
         const kind = (tok[0] || '').trim();
         if (kind === '2') {
-          const sym = `${tok[1] || ''} ${tok[2] || ''}`.toUpperCase();
+          const col1 = (tok[1] || '').trim();
+          const col2 = (tok[2] || '').trim();
+          const sym = `${col1} ${col2}`.toUpperCase();
           const bid = cleanNum(tok[3]);
           const ask = cleanNum(tok[4]) || bid;
           const high = cleanNum(tok[5]);
           const low = cleanNum(tok[6]);
           const ltp = cleanNum(tok[7]) || ask || bid;
           if (ltp > 0 && sym.includes('GOLD') && !isExcludedMcxGold(sym)) {
-            if (!out.mcxGold || /\bGOLDMCX\b/i.test(sym)) {
+            const isPrimary = col2.toUpperCase() === 'GOLDMCX' || sym.includes('GOLDMCX');
+            if (isPrimary || !mcxGoldPrimary) {
+              if (isPrimary) mcxGoldPrimary = true;
               out.mcxGold = ltp; out.mcxGoldBid = bid || ltp; out.mcxGoldAsk = ask || ltp;
               out.mcxGoldHigh = high; out.mcxGoldLow = low;
             }
           } else if (ltp > 0 && sym.includes('SILVER') && !isExcludedMcxSilver(sym)) {
-            if (!out.mcxSilver || /\bSILVERMCX\b/i.test(sym)) {
+            const isPrimary = col2.toUpperCase() === 'SILVERMCX' || sym.includes('SILVERMCX');
+            if (isPrimary || !mcxSilverPrimary) {
+              if (isPrimary) mcxSilverPrimary = true;
               out.mcxSilver = ltp; out.mcxSilverBid = bid || ltp; out.mcxSilverAsk = ask || ltp;
               out.mcxSilverHigh = high; out.mcxSilverLow = low;
             }
           }
         } else if (kind === '1') {
           const id = `${tok[1] || ''} ${tok[2] || ''}`.toUpperCase();
+          if (id.includes('OFFLINE') || id.includes('MCX')) continue;
           const bid = cleanNum(tok[3]);
           const ask = cleanNum(tok[4]) || bid;
           if (bid > 0 && id.includes('GOLD')) { out.spotGold = bid; out.spotGoldBid = bid; out.spotGoldAsk = ask; }
@@ -626,10 +629,11 @@
 
       // Pass 2: Physical Bullion (kind=3) with boundary-safe exclusions and adaptive 1g->10g scaling
       let gPri = -1, sPri = -1;
+      const mcxGoldRef = out.mcxGoldBid > 0 ? out.mcxGoldBid : out.mcxGold;
       for (const t of lines) {
         const tok = t.split('\t');
         if ((tok[0] || '').trim() !== '3') continue;
-        const name = (tok[2] || '').replace(/"/g, '').toUpperCase();
+        const name = (tok[2] || '').replace(/"/g, '').trim().toUpperCase();
         if (isExcludedPhysicalRow(name)) continue;
         const buy = cleanNum(tok[3]);
         const sell = cleanNum(tok[4]) || buy;
@@ -638,13 +642,15 @@
           const p = (name.includes('9999') || name.includes('999')) ? 3 : (name.includes('BAR') && !name.includes('995') ? 2 : 1);
           if (p > gPri) {
             gPri = p;
-            const mult = resolveGold10gScale(r, out.mcxGold);
+            const mult = resolveGold10gScale(name, r, mcxGoldRef);
             out.gold999 = r * mult;
             out.gold999Bid = (buy || r) * mult;
             out.gold999Ask = out.gold999;
           }
         } else if (r > 0 && name.includes('SILVER') && !isPartialWeightSilverRow(name)) {
-          const p = (name.includes('BAR') || name.includes('999') || name.includes('1 KG') || name.includes('1KG')) ? 3 : 1;
+          const p = (name.includes('BAR') || name.includes('999') || name.includes('1 KG') || name.includes('1KG'))
+            ? 3
+            : (!name.includes('COIN') && !name.includes('MINI') ? 2 : 1);
           if (p > sPri) {
             sPri = p;
             out.silver1kg = r;
@@ -665,59 +671,75 @@
         spotGold: 0, spotGoldBid: 0, spotGoldAsk: 0,
         spotSilver: 0, spotSilverBid: 0, spotSilverAsk: 0,
         spotInr: 0, spotInrBid: 0, spotInrAsk: 0,
-        source: 'KRS Backup 1s Feed'
+        source: 'KRS Live 1s HTTPS'
       };
       const rows = String(raw || '').split(/[\r\n]+/).map(l => l.trim().split('\t').map(x => x.trim())).filter(t => t.length >= 4);
+      let mcxGoldPrimary = false;
+      let mcxSilverPrimary = false;
+
       // Pass 1: Spot & MCX Futures
       for (const tok of rows) {
         const code = tok[0], name = (tok[1] || '').toUpperCase();
         const bid = cleanNum(tok[2]), ask = cleanNum(tok[3]);
         const high = cleanNum(tok[4]), low = cleanNum(tok[5]);
-        if (isExcludedPhysicalRow(name) || code === '5821' || code === '5874') continue;
+        if (name.includes('OFFLINE') || code === '5821' || code === '5874') continue;
         if (code === '5816' || (name.includes('GOLD') && (name.includes('$') || name.includes('CENT') || name.includes('XAU')))) {
           if (bid > 0) { out.spotGold = bid; out.spotGoldBid = bid; out.spotGoldAsk = ask || bid; }
         } else if (code === '5817' || (name.includes('SILVER') && (name.includes('CENT') || name.includes('$') || name.includes('XAG')))) {
           if (bid > 0) { out.spotSilver = bid; out.spotSilverBid = bid; out.spotSilverAsk = ask || bid; }
         } else if (code === '5818' || name.includes('INR')) {
           if (bid > 0) { out.spotInr = bid; out.spotInrBid = bid; out.spotInrAsk = ask || bid; }
-        } else if (code === '5819' || (name.includes('GOLD') && (name.includes('FUTURE') || name.includes('MCX')) && !isExcludedMcxGold(name))) {
-          const v = ask || bid;
-          if (v > 0) {
-            out.mcxGold = v; out.mcxGoldBid = bid || v; out.mcxGoldAsk = ask || v;
-            out.mcxGoldHigh = high; out.mcxGoldLow = low;
+        } else if ((code === '5819' || (name.includes('GOLD') && (name.includes('FUTURE') || name.includes('MCX')))) && !isExcludedMcxGold(name)) {
+          const isPrimary = code === '5819' || name.includes('GOLDMCX');
+          if (isPrimary || !mcxGoldPrimary) {
+            if (isPrimary) mcxGoldPrimary = true;
+            const v = ask || bid;
+            if (v > 0) {
+              out.mcxGold = v; out.mcxGoldBid = bid || v; out.mcxGoldAsk = ask || v;
+              out.mcxGoldHigh = high; out.mcxGoldLow = low;
+            }
           }
-        } else if (code === '6183' || (name.includes('SILVER') && (name.includes('FUTURE') || name.includes('MCX')) && !isExcludedMcxSilver(name))) {
-          const v = ask || bid;
-          if (v > 0) {
-            out.mcxSilver = v; out.mcxSilverBid = bid || v; out.mcxSilverAsk = ask || v;
-            out.mcxSilverHigh = high; out.mcxSilverLow = low;
+        } else if ((code === '6183' || (name.includes('SILVER') && (name.includes('FUTURE') || name.includes('MCX')))) && !isExcludedMcxSilver(name)) {
+          const isPrimary = code === '6183' || name.includes('SILVERMCX');
+          if (isPrimary || !mcxSilverPrimary) {
+            if (isPrimary) mcxSilverPrimary = true;
+            const v = ask || bid;
+            if (v > 0) {
+              out.mcxSilver = v; out.mcxSilverBid = bid || v; out.mcxSilverAsk = ask || v;
+              out.mcxSilverHigh = high; out.mcxSilverLow = low;
+            }
           }
         }
       }
       // Pass 2: Physical Gold & Silver
       let gPri = -1, sPri = -1;
+      const mcxGoldRef = out.mcxGoldBid > 0 ? out.mcxGoldBid : out.mcxGold;
       for (const tok of rows) {
         const code = tok[0], name = (tok[1] || '').toUpperCase();
         const bid = cleanNum(tok[2]), ask = cleanNum(tok[3]);
         if (isExcludedPhysicalRow(name) || code === '5821' || code === '5874') continue;
         if (code === '5816' || code === '5817' || code === '5818' || code === '5819' || code === '6183') continue;
         if (name.includes('FUTURE') || name.includes('MCX') || name.includes('$') || name.includes('CENT')) continue;
-        if (name.includes('GOLD')) {
+        if (name.includes('GOLD') && !isExcludedMcxGold(name)) {
           const v = ask || bid;
           if (v > 0) {
-            const p = (code === '5824' || (name.includes('RTGS') && (name.includes('99.9') || name.includes('999')))) ? 3 : 2;
+            const p = (code === '5824' || (name.includes('RTGS') && (name.includes('99.9') || name.includes('999'))))
+              ? 3
+              : ((name.includes('999') || name.includes('99.9')) ? 2 : 1);
             if (p > gPri) {
               gPri = p;
-              const mult = resolveGold10gScale(v, out.mcxGold);
+              const mult = resolveGold10gScale(name, v, mcxGoldRef);
               out.gold999 = v * mult;
               out.gold999Bid = (bid || v) * mult;
               out.gold999Ask = out.gold999;
             }
           }
-        } else if (name.includes('SILVER') && !isPartialWeightSilverRow(name)) {
+        } else if (name.includes('SILVER') && !isPartialWeightSilverRow(name) && !isExcludedMcxSilver(name)) {
           const v = ask || bid;
           if (v > 0) {
-            const p = (code === '6093' || name.includes('RTGS')) ? 3 : 2;
+            const p = (code === '6093' || name.includes('RTGS'))
+              ? 3
+              : ((name === 'SILVER' || code === '5823') ? 2 : 1);
             if (p > sPri) {
               sPri = p;
               out.silver1kg = v;
@@ -738,18 +760,21 @@
         if (!o) return 0;
         return cleanNum(o.doubleValue ?? o.integerValue ?? 0);
       };
-      const str = (k, def) => (f[k] && f[k].stringValue) ? f[k].stringValue : def;
+      const tsIso = (f.updatedAt && f.updatedAt.timestampValue) || docJson.updateTime || '';
+      const updatedAtMs = tsIso ? Date.parse(tsIso) : 0;
+      const ageMs = (updatedAtMs > 0 && Number.isFinite(updatedAtMs)) ? Math.max(0, Date.now() - updatedAtMs) : Infinity;
       const gold999 = num('goldBarRate10g');
+      const silver1kg = num('silverBarRate1kg');
       const mcxGold = num('mcxGoldLtp') || num('mcxGoldAsk') || num('mcxGoldBid');
       const spotGold = num('spotGoldBid');
       if (gold999 <= 0 && mcxGold <= 0 && spotGold <= 0) return null;
       return {
         gold999,
-        gold999Bid: gold999,
+        gold999Bid: num('goldBarBuy10g') || gold999,
         gold999Ask: gold999,
-        silver1kg: num('silverBarRate1kg'),
-        silver1kgBid: num('silverBarRate1kg'),
-        silver1kgAsk: num('silverBarRate1kg'),
+        silver1kg,
+        silver1kgBid: num('silverBarBuy1kg') || silver1kg,
+        silver1kgAsk: silver1kg,
         mcxGold,
         mcxGoldBid: num('mcxGoldBid') || mcxGold,
         mcxGoldAsk: num('mcxGoldAsk') || mcxGold,
@@ -769,6 +794,8 @@
         spotInr: num('spotInrBid'),
         spotInrBid: num('spotInrBid'),
         spotInrAsk: num('spotInrAsk') || num('spotInrBid'),
+        updatedAtMs,
+        ageMs,
         source: 'KRS Live 1s Feed • HTTPS'
       };
     }
@@ -899,6 +926,12 @@
       priceEl.classList.remove('gold-text', 'silver-text', 'price-up', 'price-down');
       priceEl.classList.add(mainDir === 'down' ? 'price-down' : 'price-up');
 
+      const boxEl = document.getElementById('box_' + key);
+      if (boxEl) {
+        boxEl.classList.remove('dir-up', 'dir-down');
+        boxEl.classList.add(mainDir === 'down' ? 'dir-down' : 'dir-up');
+      }
+
       const diff = base > 0 ? current - base : 0;
       const pct = base > 0 ? (diff / base) * 100 : 0;
       const chgEl = document.getElementById(key + 'Chg');
@@ -983,114 +1016,246 @@
     }
 
     async function fetchTextTimeout(url, opts = {}, ms = 1800) {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), ms);
+      const hasAbort = typeof AbortController !== 'undefined';
+      const ctrl = hasAbort ? new AbortController() : null;
+      const timer = setTimeout(() => { if (ctrl) try { ctrl.abort(); } catch (_) {} }, ms);
       try {
         const sep = url.includes('?') ? '&' : '?';
         const bustedUrl = url.includes('firestore.googleapis.com') ? url : `${url}${sep}_=${Date.now()}`;
-        const res = await fetch(bustedUrl, { ...opts, cache: 'no-store', signal: ctrl.signal });
-        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const fetchOpts = { ...opts, cache: 'no-store' };
+        if (ctrl) fetchOpts.signal = ctrl.signal;
+        const res = await Promise.race([
+          fetch(bustedUrl, fetchOpts),
+          new Promise((_, rej) => setTimeout(() => rej(new Error('Timeout')), ms))
+        ]);
+        if (!res || !res.ok) throw new Error('HTTP ' + (res ? res.status : 0));
         return await res.text();
       } finally {
         clearTimeout(timer);
       }
     }
 
-    async function fetchViaCorsRelays(targetUrl) {
-      const relays = [
-        `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`,
-        `https://corsproxy.io/?url=${encodeURIComponent(targetUrl)}`
-      ];
-      for (const rUrl of relays) {
-        try {
-          const text = await fetchTextTimeout(rUrl, {}, 2400);
-          if (text && text.length > 20) return text;
-        } catch (_) {}
-      }
-      return null;
+    function raceFirstResolved(promises) {
+      return new Promise((resolve, reject) => {
+        if (!promises || promises.length === 0) {
+          reject(new Error('Empty'));
+          return;
+        }
+        let pending = promises.length;
+        let settled = false;
+        promises.forEach((p) => {
+          Promise.resolve(p).then((val) => {
+            if (!settled && val) {
+              settled = true;
+              resolve(val);
+            } else {
+              pending--;
+              if (!settled && pending === 0) reject(new Error('All failed'));
+            }
+          }).catch(() => {
+            pending--;
+            if (!settled && pending === 0) reject(new Error('All failed'));
+          });
+        });
+      });
     }
 
+    function hasFeedRates(f) {
+      return Boolean(f && (f.gold999 > 0 || f.mcxGold > 0 || f.spotGold > 0 || f.silver1kg > 0));
+    }
+
+    function mergeFeeds(baseFeed, nextFeed) {
+      if (!nextFeed) return baseFeed;
+      if (!baseFeed) return nextFeed;
+      const out = { ...baseFeed };
+      for (const k of Object.keys(nextFeed)) {
+        const v = nextFeed[k];
+        if (typeof v === 'number' && v > 0) {
+          out[k] = v;
+        } else if (typeof v === 'string' && v) {
+          out[k] = v;
+        }
+      }
+      return out;
+    }
+
+    function normalizeBroadcastText(rawText) {
+      const t = String(rawText || '').trim();
+      if (!t) return '';
+      if (t.startsWith('{') && t.includes('"contents"')) {
+        try {
+          const parsed = JSON.parse(t);
+          if (parsed && typeof parsed.contents === 'string') return parsed.contents;
+        } catch (_) {}
+      }
+      return t;
+    }
+
+    async function fetchFromRelayList(targetUrl, parserFn, sourceLabel, timeoutMs = 2400) {
+      if (!targetUrl) return null;
+      const relayUrls = [
+        `https://api.allorigins.win/get?url=${encodeURIComponent(targetUrl)}`,
+        `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(targetUrl)}`,
+        `https://corsproxy.io/?url=${encodeURIComponent(targetUrl)}`,
+        `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`
+      ];
+      return await raceFirstResolved(
+        relayUrls.map(async (rUrl) => {
+          const raw = await fetchTextTimeout(rUrl, {}, timeoutMs);
+          const text = normalizeBroadcastText(raw);
+          if (!text || text.length < 20) throw new Error('Short relay body');
+          const parsed = parserFn(text);
+          if (!hasFeedRates(parsed)) throw new Error('No parsed rates');
+          parsed.source = sourceLabel;
+          return parsed;
+        })
+      ).catch(() => null);
+    }
+
+    async function fetchFirestoreMirrorFeed(ms = 1600, allowStale = false) {
+      const fsText = await fetchTextTimeout(FIRESTORE_MIRROR_URL, {}, ms);
+      const fsFeed = parseFirestoreMirror(JSON.parse(fsText));
+      if (!hasFeedRates(fsFeed)) throw new Error('Empty Firestore mirror');
+      if (!allowStale && !(fsFeed.ageMs <= 20000)) {
+        throw new Error('Stale Firestore mirror');
+      }
+      return { feed: fsFeed, tier: 'firestore' };
+    }
+
+    async function fetchDirectBackupHttpsFeed(ms = 1500) {
+      if (!BACKUP_HTTPS_URL) throw new Error('No backup HTTPS');
+      const bRaw = await fetchTextTimeout(BACKUP_HTTPS_URL, {}, ms);
+      const bParsed = parseBackupBroadcast(bRaw);
+      if (!hasFeedRates(bParsed)) throw new Error('Empty backup HTTPS');
+      return { feed: bParsed, tier: 'backup_https_direct' };
+    }
+
+    async function fetchPrimaryDirectHttpFeed(ms = 1200) {
+      if (location.protocol === 'https:' || !PRIMARY_FEED_URL) throw new Error('HTTP unavailable');
+      const pRaw = await fetchTextTimeout(PRIMARY_FEED_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+      }, ms);
+      const parsed = parsePrimaryBroadcast(pRaw);
+      if (!hasFeedRates(parsed)) throw new Error('Empty primary HTTP');
+      return { feed: parsed, tier: 'primary_http' };
+    }
+
+    async function fetchBackupRelayHttpsFeed(ms = 2400) {
+      const f = await fetchFromRelayList(BACKUP_HTTPS_URL, parseBackupBroadcast, 'KRS Live 1s HTTPS', ms);
+      if (!hasFeedRates(f)) throw new Error('Empty backup HTTPS relay');
+      return { feed: f, tier: 'backup_https_relay' };
+    }
+
+    async function fetchBackupRelayHttpFeed(ms = 2400) {
+      const f = await fetchFromRelayList(BACKUP_HTTP_URL, parseBackupBroadcast, 'KRS Live 1s Relay', ms);
+      if (!hasFeedRates(f)) throw new Error('Empty backup HTTP relay');
+      return { feed: f, tier: 'backup_http_relay' };
+    }
+
+    const TIER_FETCHERS = {
+      backup_https_direct: fetchDirectBackupHttpsFeed,
+      primary_http: fetchPrimaryDirectHttpFeed,
+      backup_https_relay: fetchBackupRelayHttpsFeed,
+      backup_http_relay: fetchBackupRelayHttpFeed
+    };
+
     let inFlight = false;
+    let inFlightStartedAt = 0;
     let lastValidFeed = null;
+    let lastValidFeedIsCached = true;
+    let preferredTier = '';
+    let tickCounter = 0;
+
+    function applyFeedToUi(feed, isCached = false) {
+      if (!hasFeedRates(feed)) return;
+      if (isCached && lastValidFeed && !lastValidFeedIsCached) return;
+      const merged = mergeFeeds(lastValidFeed, feed);
+      lastValidFeed = merged;
+      lastValidFeedIsCached = Boolean(isCached);
+      if (!isCached) {
+        try { safeStorage.set(LAST_FEED_KEY, JSON.stringify(merged)); } catch (_) {}
+      }
+      updateClockAndSession(merged);
+      const st = reconcileSession(merged);
+      for (const k of Object.keys(CONTRACT_META)) {
+        renderMetric(k, merged, st);
+      }
+      flushDirtyStorage();
+      renderSparkline();
+      if (lastActiveFeedText !== merged.source) {
+        lastActiveFeedText = merged.source;
+        document.getElementById('activeFeedLabel').textContent = merged.source;
+      }
+      const badgeStr = isCached
+        ? `Cached (${merged.source}) • Syncing 1s...`
+        : `${merged.source} • ${new Date().toLocaleTimeString()}`;
+      if (lastSourceBadgeText !== badgeStr) {
+        lastSourceBadgeText = badgeStr;
+        document.getElementById('sourceBadge').textContent = badgeStr;
+      }
+    }
+
+    function hydrateInitialSnapshot() {
+      let seeded = null;
+      try {
+        if (window.__KRS_SEED_FEED__ && hasFeedRates(window.__KRS_SEED_FEED__)) {
+          seeded = window.__KRS_SEED_FEED__;
+        }
+      } catch (_) {}
+      let cached = null;
+      try {
+        const raw = safeStorage.get(LAST_FEED_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (hasFeedRates(parsed)) cached = parsed;
+        }
+      } catch (_) {}
+      const initial = mergeFeeds(seeded, cached);
+      if (hasFeedRates(initial)) {
+        applyFeedToUi(initial, true);
+      }
+    }
 
     async function refreshRates(manual = false) {
-      if (inFlight && !manual) return;
+      const nowMs = Date.now();
+      if (inFlight && !manual && (nowMs - inFlightStartedAt) < 2800) return;
       inFlight = true;
+      inFlightStartedAt = nowMs;
+      tickCounter++;
       try {
-        let feed = null;
-        const isHttpsPage = location.protocol === 'https:';
-
-        // Tier 1: Primary 1s feed (HTTP) when allowed by browser context
-        if (!isHttpsPage && PRIMARY_FEED_URL) {
-          try {
-            const pRaw = await fetchTextTimeout(PRIMARY_FEED_URL, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: '{}'
-            }, 1100);
-            const parsed = parsePrimaryBroadcast(pRaw);
-            if (parsed.gold999 > 0 || parsed.mcxGold > 0 || parsed.spotGold > 0) feed = parsed;
-          } catch (_) {}
+        let winner = null;
+        if (preferredTier && TIER_FETCHERS[preferredTier] && (manual || tickCounter % 8 !== 0)) {
+          const tierTimeout = preferredTier.includes('relay') ? 2600 : 1800;
+          winner = await TIER_FETCHERS[preferredTier](tierTimeout).catch(() => null);
+          if (!winner) preferredTier = '';
         }
-
-        // Tier 2: Direct HTTPS backup broadcast (:7768)
-        if ((!feed || (feed.gold999 <= 0 && feed.spotGold <= 0)) && BACKUP_HTTPS_URL) {
-          try {
-            const bRaw = await fetchTextTimeout(BACKUP_HTTPS_URL, {}, 1400);
-            const bParsed = parseBackupBroadcast(bRaw);
-            if (bParsed.gold999 > 0 || bParsed.mcxGold > 0 || bParsed.spotGold > 0) feed = bParsed;
-          } catch (_) {}
-        }
-
-        // Tier 3: HTTPS Cloud Firestore Live Mirror (/live_rates/current) — guaranteed HTTPS CORS!
-        if (!feed || (feed.gold999 <= 0 && feed.spotGold <= 0)) {
-          try {
-            const fsText = await fetchTextTimeout(FIRESTORE_MIRROR_URL, {}, 1600);
-            const fsFeed = parseFirestoreMirror(JSON.parse(fsText));
-            if (fsFeed) feed = fsFeed;
-          } catch (_) {}
-        }
-
-        // Tier 4: HTTPS CORS Relays to Primary & Backup 1s feeds
-        if ((!feed || (feed.gold999 <= 0 && feed.spotGold <= 0)) && PRIMARY_FEED_URL) {
-          const pRelayRaw = await fetchViaCorsRelays(PRIMARY_FEED_URL);
-          if (pRelayRaw) {
-            const p = parsePrimaryBroadcast(pRelayRaw);
-            if (p.gold999 > 0 || p.mcxGold > 0 || p.spotGold > 0) {
-              p.source = 'KRS Live 1s Relay';
-              feed = p;
-            }
+        if (!winner) {
+          if (location.protocol !== 'https:') {
+            winner = await fetchPrimaryDirectHttpFeed(1200).catch(() => null);
+          }
+          if (!winner) {
+            const candidates = [
+              fetchFirestoreMirrorFeed(1500, false),
+              fetchDirectBackupHttpsFeed(1600),
+              fetchBackupRelayHttpsFeed(2600),
+              fetchBackupRelayHttpFeed(2600)
+            ];
+            winner = await raceFirstResolved(candidates).catch(() => null);
           }
         }
-        if ((!feed || (feed.gold999 <= 0 && feed.spotGold <= 0)) && BACKUP_HTTP_URL) {
-          const bHttpOrRelay = (!isHttpsPage
-            ? await fetchTextTimeout(BACKUP_HTTP_URL, {}, 1200).catch(() => null)
-            : null) || await fetchViaCorsRelays(BACKUP_HTTP_URL);
-          if (bHttpOrRelay) {
-            const p = parseBackupBroadcast(bHttpOrRelay);
-            if (p.gold999 > 0 || p.mcxGold > 0 || p.spotGold > 0) feed = p;
+        if (!winner && !lastValidFeed) {
+          const coldFallback = await fetchFirestoreMirrorFeed(1600, true).catch(() => null);
+          if (coldFallback && hasFeedRates(coldFallback.feed)) {
+            applyFeedToUi(coldFallback.feed, true);
+            return;
           }
         }
 
-        if (!feed) throw new Error('No live source reachable yet');
-        lastValidFeed = feed;
-        updateClockAndSession(feed);
-
-        const st = reconcileSession(feed);
-        for (const k of Object.keys(CONTRACT_META)) {
-          renderMetric(k, feed, st);
-        }
-        flushDirtyStorage();
-        renderSparkline();
-        if (lastActiveFeedText !== feed.source) {
-          lastActiveFeedText = feed.source;
-          document.getElementById('activeFeedLabel').textContent = feed.source;
-        }
-        const badgeStr = `${feed.source} • ${new Date().toLocaleTimeString()}`;
-        if (lastSourceBadgeText !== badgeStr) {
-          lastSourceBadgeText = badgeStr;
-          document.getElementById('sourceBadge').textContent = badgeStr;
-        }
+        if (!winner || !hasFeedRates(winner.feed)) throw new Error('No live source reachable yet');
+        preferredTier = (winner.tier && winner.tier !== 'firestore') ? winner.tier : '';
+        applyFeedToUi(winner.feed, false);
       } catch (_) {
         updateClockAndSession(lastValidFeed);
         const fallbackBadge = lastValidFeed
@@ -1108,11 +1273,24 @@
     async function shareWebApp() {
       const shareData = {
         title: 'KRS Gold & Silver • Live 1s Bullion',
-        text: 'Open in iPhone/iPad Safari and tap Share -> Add to Home Screen for 1-second Liquid Glass Bullion rates.',
-        url: location.protocol.startsWith('http') ? location.href : undefined
+        text: 'Open in iPhone/iPad Safari and tap Share -> Add to Home Screen for 1-second Liquid Glass Bullion rates.'
       };
+      if (location.protocol.startsWith('http')) {
+        shareData.url = location.href;
+      }
       if (navigator.share) {
-        try { await navigator.share(shareData); return; } catch (_) {}
+        try {
+          if (!location.protocol.startsWith('http') && typeof File !== 'undefined' && navigator.canShare) {
+            const htmlContent = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+            const htmlFile = new File([htmlContent], 'KRS_Bullion_iPhone_Safari_App.html', { type: 'text/html' });
+            if (navigator.canShare({ files: [htmlFile] })) {
+              await navigator.share({ title: shareData.title, text: shareData.text, files: [htmlFile] });
+              return;
+            }
+          }
+          await navigator.share(shareData);
+          return;
+        } catch (_) {}
       }
       try {
         const htmlContent = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
@@ -1120,8 +1298,13 @@
         const a = document.createElement('a');
         a.href = URL.createObjectURL(blob);
         a.download = 'KRS_Bullion_iPhone_Safari_App.html';
+        a.style.display = 'none';
+        document.body.appendChild(a);
         a.click();
-        setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+        setTimeout(() => {
+          URL.revokeObjectURL(a.href);
+          if (a.parentNode) a.parentNode.removeChild(a);
+        }, 1500);
       } catch (_) {
         alert('Tap the Safari Share button at the bottom of your screen, then choose Add to Home Screen.');
       }
@@ -1130,6 +1313,7 @@
     applySavedTheme();
     detectRestrictedViewer();
     updateClockAndSession(null);
+    hydrateInitialSnapshot();
     refreshRates();
     setInterval(() => updateClockAndSession(lastValidFeed), 1000);
     setInterval(() => refreshRates(false), 1000);
