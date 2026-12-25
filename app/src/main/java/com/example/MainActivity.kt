@@ -1484,19 +1484,19 @@ private data class BannerRateSnapshot(
 private fun FloatingAdvertisementBannerHost(
     viewModel: McxViewModel
 ) {
+    fun buildSnapshot(list: List<CommodityContract>): BannerRateSnapshot = BannerRateSnapshot(
+        gold999Ltp = list.firstOrNull { it.id == "gold_999" }?.ltp ?: 0.0,
+        silver1kgLtp = list.firstOrNull { it.id == "silver_1kg" }?.ltp ?: 0.0,
+        mcxGoldLtp = list.firstOrNull { it.id == "mcx_gold" }?.ltp ?: 0.0,
+        mcxSilverLtp = list.firstOrNull { it.id == "mcx_silver" }?.ltp ?: 0.0,
+        spotGoldUsd = list.firstOrNull { it.id == "spot_gold" }?.ltp ?: 0.0,
+        spotSilverUsd = list.firstOrNull { it.id == "spot_silver" }?.ltp ?: 0.0,
+        spotInr = list.firstOrNull { it.id == "spot_inr" }?.ltp ?: 0.0
+    )
+    val initialSnapshot = remember(viewModel) { buildSnapshot(viewModel.contracts.value) }
     val bannerRates by remember(viewModel) {
-        viewModel.contracts.map { list ->
-            BannerRateSnapshot(
-                gold999Ltp = list.firstOrNull { it.id == "gold_999" }?.ltp ?: 0.0,
-                silver1kgLtp = list.firstOrNull { it.id == "silver_1kg" }?.ltp ?: 0.0,
-                mcxGoldLtp = list.firstOrNull { it.id == "mcx_gold" }?.ltp ?: 0.0,
-                mcxSilverLtp = list.firstOrNull { it.id == "mcx_silver" }?.ltp ?: 0.0,
-                spotGoldUsd = list.firstOrNull { it.id == "spot_gold" }?.ltp ?: 0.0,
-                spotSilverUsd = list.firstOrNull { it.id == "spot_silver" }?.ltp ?: 0.0,
-                spotInr = list.firstOrNull { it.id == "spot_inr" }?.ltp ?: 0.0
-            )
-        }.distinctUntilChanged()
-    }.collectAsState(initial = BannerRateSnapshot())
+        viewModel.contracts.map { list -> buildSnapshot(list) }.distinctUntilChanged()
+    }.collectAsState(initial = initialSnapshot)
     val isMarketOpen by viewModel.isMarketOpen.collectAsState()
     val isPhysicalBullionOpen by viewModel.isPhysicalBullionOpen.collectAsState()
     val marketStatusMode by viewModel.marketStatusMode.collectAsState()

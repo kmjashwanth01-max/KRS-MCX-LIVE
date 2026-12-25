@@ -166,8 +166,11 @@ class GoldGraphAppWidgetProvider : AppWidgetProvider() {
                 isLastFetchFailed = isLastSyncFailed
             )
             val mode = marketStatus.mode
+            val currentSessionKey = WidgetPriceTracker.getTradingSessionDateKey()
             val baselines = WidgetPriceTracker.loadSessionBaselines(context)
             val sessionOpens = WidgetPriceTracker.loadSessionOpenPrices(context)
+                .takeIf { it.sessionDateKey == currentSessionKey }
+                ?: SessionOpenPrices()
             val dailyHighLow = WidgetPriceTracker.loadDailyCommodityHighLow(context)
             val history = WidgetPriceTracker.loadGraphHistory(context, "gold_999")
             val tickDeltas = WidgetPriceTracker.getCachedTickDeltas(context)

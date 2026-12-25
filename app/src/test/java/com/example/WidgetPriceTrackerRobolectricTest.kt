@@ -41,7 +41,11 @@ import com.example.widget.WidgetGraphBitmapRenderer
 import com.example.widget.WidgetPriceTracker
 import com.example.widget.WidgetTickDirections
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -1769,6 +1773,283 @@ class WidgetPriceTrackerRobolectricTest {
         composeRule.onNodeWithText("Open: ₹149,500 • Close: ₹149,000").assertIsDisplayed()
         composeRule.onNodeWithText("H: ₹151,200 • L: ₹148,800").assertIsDisplayed()
     }
+
+    @Test
+    fun offlineExtendedFeed_staysClosedAndDoesNotLatchSessionOpen() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val dayPrev = "2026-12-24"
+        val dayNext = "2026-12-28"
+
+        // Offline extended feed containing MCX bid + offline physical rows
+        val rawOfflineWithMcx = """
+            5819	GOLDMCX	128500	128550	128900	128100
+            5821	GOLD OFFLINE	12860	12861	12900	12800
+            5874	SILVER OFFLINE	149480	149490	150100	149000
+        """.trimIndent()
+        val offlineParsed = VijayBullionApiClient.parseVotsBroadcast(
+            raw = rawOfflineWithMcx,
+            sourceLabel = VijayBullionApiClient.EXTENDED_FEED_LABEL,
+            useRavindranCodes = true,
+            includeOfflineRates = true
+        )
+        assertTrue(offlineParsed.isOfflineFeedActive)
+        assertFalse("Offline-only physical rows must NOT report live broadcast open", offlineParsed.isBroadcastOpen)
+
+        val closedPrimary = VijayBullionFeed(
+            goldBarRate10g = 0.0,
+            silverBarRate1kg = 0.0,
+            hasPhysicalBullionQuotes = false,
+            isBroadcastOpen = false,
+            isServerExplicitlyClosed = true,
+            priceSource = VijayBullionApiClient.PRIMARY_FEED_LABEL
+        )
+        val merged = VijayBullionApiClient.mergeWithRavindranBackup(closedPrimary, offlineParsed)
+        assertTrue("Closed primary + offline backup must remain explicitly closed", merged.isServerExplicitlyClosed)
+        assertTrue(merged.isOfflineFeedActive)
+        assertFalse(merged.isBroadcastOpen)
+
+        // Ensure yesterday's opens remain untouched when an offline feed arrives on a new day
+        WidgetPriceTracker.saveSessionOpenPrices(
+            ctx,
+            SessionOpenPrices(
+                sessionDateKey = dayPrev,
+                gold999 = 128000.0,
+                silver1kg = 149000.0
+            )
+        )
+        WidgetPriceTracker.updateWithFeed(
+            context = ctx,
+            newFeed = merged,
+            markRealApi = true,
+            sessionDateKey = dayNext
+        )
+        assertEquals(dayPrev, WidgetPriceTracker.loadSessionOpenPrices(ctx).sessionDateKey)
+
+        // Once a live open-market feed arrives, it cleanly latches the real opening price for dayNext
+        val liveDayNext = merged.copy(
+            goldBarRate10g = 129500.0,
+            silverBarRate1kg = 151200.0,
+            hasPhysicalBullionQuotes = true,
+            isBroadcastOpen = true,
+            isServerExplicitlyClosed = false,
+            isOfflineFeedActive = false,
+            hasPrimaryLiveGold = true,
+            hasPrimaryLiveSilver = true
+        )
+        WidgetPriceTracker.updateWithFeed(
+            context = ctx,
+            newFeed = liveDayNext,
+            markRealApi = true,
+            sessionDateKey = dayNext
+        )
+        val opens = WidgetPriceTracker.loadSessionOpenPrices(ctx)
+        assertEquals(dayNext, opens.sessionDateKey)
+        assertEquals(129500.0, opens.gold999, 0.01)
+        assertEquals(151200.0, opens.silver1kg, 0.01)
+    }
+
+    @Test
+    fun repository_syncFromTrackerNow_reflectsSessionOpenAndDailyHighLowImmediately() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val sessionKey = WidgetPriceTracker.getTradingSessionDateKey()
+
+        val initialFeed = VijayBullionFeed(
+            goldBarRate10g = 128000.0,
+            goldBarBuy10g = 127950.0,
+            goldBarHigh10g = 128200.0,
+            goldBarLow10g = 127800.0,
+            silverBarRate1kg = 149500.0,
+            silverBarBuy1kg = 149400.0,
+            silverBarHigh1kg = 149800.0,
+            silverBarLow1kg = 149200.0,
+            mcxGoldBid = 127900.0,
+            mcxGoldAsk = 127950.0,
+            mcxGoldLtp = 127920.0,
+            mcxSilverBid = 149400.0,
+            mcxSilverAsk = 149450.0,
+            mcxSilverLtp = 149420.0,
+            spotGoldBid = 3520.0,
+            spotSilverBid = 41.10,
+            spotInrBid = 85.40,
+            hasPhysicalBullionQuotes = true,
+            isBroadcastOpen = true,
+            isServerExplicitlyClosed = false,
+            hasPrimaryLiveGold = true,
+            hasPrimaryLiveSilver = true,
+            priceSource = VijayBullionApiClient.PRIMARY_FEED_LABEL
+        )
+        WidgetPriceTracker.saveSessionOpenPrices(
+            ctx,
+            SessionOpenPrices(
+                sessionDateKey = sessionKey,
+                gold999 = 128000.0,
+                silver1kg = 149500.0,
+                mcxGold = 127920.0,
+                mcxSilver = 149420.0,
+                spotGoldCent = 3520.0,
+                spotSilverCent = 41.10,
+                spotInr = 85.40
+            )
+        )
+        WidgetPriceTracker.updateWithFeed(
+            context = ctx,
+            newFeed = initialFeed,
+            markRealApi = true,
+            sessionDateKey = sessionKey
+        )
+
+        val repo = com.example.data.McxRatesRepository(ctx)
+        try {
+            val updatedFeed = initialFeed.copy(
+                silverBarRate1kg = 150300.0,
+                silverBarHigh1kg = 150500.0,
+                silverBarLow1kg = 149100.0
+            )
+            WidgetPriceTracker.updateWithFeed(
+                context = ctx,
+                newFeed = updatedFeed,
+                markRealApi = true,
+                sessionDateKey = sessionKey
+            )
+            repo.syncFromTrackerNow()
+
+            val silverContract = repo.contracts.value.firstOrNull { it.id == "silver_1kg" }
+            assertTrue(silverContract != null)
+            assertEquals(150300.0, silverContract!!.ltp, 0.01)
+            assertEquals(149500.0, silverContract.open, 0.01)
+            assertTrue("Expected widened silver high >= 150500.0, got ${silverContract.high}", silverContract.high >= 150500.0)
+            assertTrue("Expected widened silver low <= 149100.0, got ${silverContract.low}", silverContract.low <= 149100.0)
+        } finally {
+            repo.shutdown()
+        }
+    }
+
+    @Test
+    fun liveChartsDashboard_rendersLiveContractLtpAndHighLowImmediately() {
+        val silverContract = CommodityContract(
+            id = "silver_1kg",
+            symbol = "SILVER 1KG",
+            name = "Silver 1kg Bar",
+            expiry = "SPOT",
+            type = CommodityType.SILVER,
+            unit = ContractUnit.KILOGRAM,
+            ltp = 150250.0,
+            previousClose = 149000.0,
+            high = 151000.0,
+            low = 148800.0,
+            open = 149500.0,
+            volume = 1200,
+            openInterest = 600,
+            bidPrice = 150200.0,
+            bidQty = 10,
+            askPrice = 150250.0,
+            askQty = 10,
+            lastTickDirection = PriceTickDirection.UP
+        )
+        val staleHistory = mapOf(
+            "silver_1kg" to listOf(
+                PricePoint(1000L, 149500.0),
+                PricePoint(2000L, 149900.0)
+            )
+        )
+        composeRule.setContent {
+            KrsBullionTheme(darkTheme = true) {
+                LiveChartsDashboardView(
+                    contracts = listOf(silverContract),
+                    historyMap = staleHistory,
+                    isMarketOpen = true,
+                    isPhysicalBullionOpen = true
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onAllNodesWithText("₹150,250").onFirst().performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Open: ₹149,500").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Close: ₹149,000").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("H: ₹151,000 • L: ₹148,800").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun homeScreenWidgetPromoCard_updatesOpenPriceImmediatelyFromContractsAndTracker() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val sessionKey = WidgetPriceTracker.getTradingSessionDateKey()
+        WidgetPriceTracker.saveSessionOpenPrices(
+            ctx,
+            SessionOpenPrices(
+                sessionDateKey = sessionKey,
+                gold999 = 128400.0,
+                silver1kg = 149500.0
+            )
+        )
+
+        val goldContract = CommodityContract(
+            id = "gold_999",
+            symbol = "GOLD 999",
+            name = "Gold 999 (10g)",
+            expiry = "SPOT",
+            type = CommodityType.GOLD,
+            unit = ContractUnit.TEN_GRAMS,
+            ltp = 128900.0,
+            previousClose = 128100.0,
+            high = 129100.0,
+            low = 128200.0,
+            open = 128400.0,
+            volume = 100,
+            openInterest = 100,
+            bidPrice = 128850.0,
+            bidQty = 1,
+            askPrice = 128900.0,
+            askQty = 1,
+            lastTickDirection = PriceTickDirection.UP
+        )
+        val silverContract = CommodityContract(
+            id = "silver_1kg",
+            symbol = "SILVER 1KG",
+            name = "Silver 1kg Bar",
+            expiry = "SPOT",
+            type = CommodityType.SILVER,
+            unit = ContractUnit.KILOGRAM,
+            ltp = 150100.0,
+            previousClose = 149100.0,
+            high = 150400.0,
+            low = 149300.0,
+            open = 149500.0,
+            volume = 100,
+            openInterest = 100,
+            bidPrice = 150050.0,
+            bidQty = 1,
+            askPrice = 150100.0,
+            askQty = 1,
+            lastTickDirection = PriceTickDirection.UP
+        )
+
+        composeRule.setContent {
+            KrsBullionTheme(darkTheme = true) {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    HomeScreenWidgetPromoCard(
+                        goldContract = goldContract,
+                        silverContract = silverContract,
+                        isMarketOpen = true,
+                        isPhysicalBullionOpen = true
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("promo_gold_open")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertTextEquals("Open: ₹128,400")
+        composeRule.onNodeWithTag("promo_silver_open")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertTextEquals("Open: ₹149,500")
+        composeRule.onNodeWithTag("promo_phys_silver_open")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertTextEquals("Open: ₹149,500")
+    }
 }
+
 
 

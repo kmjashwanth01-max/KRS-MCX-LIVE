@@ -1653,6 +1653,7 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
     }
 
     fun onAppForegrounded() {
+        repository.syncFromTrackerNow()
         val now = System.currentTimeMillis()
         if (now - lastForegroundHandledMs < 8_000L) return
         lastForegroundHandledMs = now

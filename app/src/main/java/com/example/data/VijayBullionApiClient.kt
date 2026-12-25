@@ -69,14 +69,14 @@ data class VijayBullionFeed(
 
 object VijayBullionApiClient {
 
-    // Resilient OkHttpClient tuned strictly for 1-second uncached Vijay Bullion & Ravindran polling
+    // Resilient OkHttpClient tuned strictly for 1-second uncached primary & extended polling
     private val httpClient by lazy {
         OkHttpClient.Builder()
             .cache(null)
-            .connectTimeout(1100, TimeUnit.MILLISECONDS)
-            .readTimeout(1400, TimeUnit.MILLISECONDS)
-            .writeTimeout(1000, TimeUnit.MILLISECONDS)
-            .callTimeout(1800, TimeUnit.MILLISECONDS)
+            .connectTimeout(700, TimeUnit.MILLISECONDS)
+            .readTimeout(800, TimeUnit.MILLISECONDS)
+            .writeTimeout(700, TimeUnit.MILLISECONDS)
+            .callTimeout(900, TimeUnit.MILLISECONDS)
             .retryOnConnectionFailure(false)
             .connectionPool(ConnectionPool(6, 5, TimeUnit.MINUTES))
             .build()
@@ -382,11 +382,13 @@ object VijayBullionApiClient {
                 return@coroutineScope fallbackDeferred.await()
             }
 
-            // Open market: run primary feed every 1s
+            // Open market: run primary feed every 1s with clean failover inside the poll budget
             if (vijayConsecutiveFailures == 0) {
+                val primaryStartMs = System.currentTimeMillis()
                 val vijay = fetchVijayRawBroadcast()
+                val primaryElapsedMs = System.currentTimeMillis() - primaryStartMs
                 if (vijay != null) {
-                    vijayConsecutiveFailures = 0
+                    vijayConsecutiveFailures = if (primaryElapsedMs > 700L) 1 else 0
                     if (!needsSupplement(vijay)) {
                         return@coroutineScope vijay
                     }
@@ -397,25 +399,31 @@ object VijayBullionApiClient {
                     return@coroutineScope if (extended != null) mergeWithRavindranBackup(vijay, extended) else vijay
                 }
                 vijayConsecutiveFailures = 1
-                return@coroutineScope fetchRavindranBackupBroadcast(allowShortCache = false)
+                return@coroutineScope fetchRavindranBackupBroadcast(allowShortCache = false, includeOfflineRates = false)
             }
 
-            // Recovery / parallel failover path: query both concurrently so UI never stalls
+            // Recovery / parallel failover path: query both concurrently so a slow primary never stalls 1s updates
             val vijayDeferred = async { fetchVijayRawBroadcast() }
-            val extendedDeferred = async { fetchRavindranBackupBroadcast(allowShortCache = false) }
+            val extendedDeferred = async { fetchRavindranBackupBroadcast(allowShortCache = false, includeOfflineRates = false) }
 
+            val vijayStartMs = System.currentTimeMillis()
             val vijay = vijayDeferred.await()
+            val vijayElapsedMs = System.currentTimeMillis() - vijayStartMs
             if (vijay != null) {
-                vijayConsecutiveFailures = 0
+                if (vijayElapsedMs <= 550L) {
+                    vijayConsecutiveFailures = 0
+                }
                 if (!needsSupplement(vijay)) {
                     extendedDeferred.cancel()
                     return@coroutineScope vijay
                 }
-                val extended = if (vijay.isServerExplicitlyClosed) {
-                    extendedDeferred.cancel()
-                    fetchRavindranBackupBroadcast(allowShortCache = false, includeOfflineRates = true)
+                val liveExtended = extendedDeferred.await()
+                val extended = if (vijay.isServerExplicitlyClosed &&
+                    (liveExtended == null || (liveExtended.goldBarRate10g <= 0.0 && liveExtended.silverBarRate1kg <= 0.0))
+                ) {
+                    fetchRavindranBackupBroadcast(allowShortCache = false, includeOfflineRates = true) ?: liveExtended
                 } else {
-                    extendedDeferred.await()
+                    liveExtended
                 }
                 return@coroutineScope if (extended != null) mergeWithRavindranBackup(vijay, extended) else vijay
             }
@@ -472,7 +480,7 @@ object VijayBullionApiClient {
             primaryLabel.contains(backupLabel, ignoreCase = true) -> primaryLabel
             else -> "$primaryLabel + $backupLabel"
         }
-        val backupSuppliedLiveDesk = usedBackup && backup.isBroadcastOpen
+        val backupSuppliedLiveDesk = usedBackup && backup.isBroadcastOpen && !backup.isOfflineFeedActive
         val effectiveClosedFlag = primary.isServerExplicitlyClosed && !backupSuppliedLiveDesk
         val offlineActive = primary.isOfflineFeedActive || (usedBackup && backup.isOfflineFeedActive)
 
@@ -761,8 +769,10 @@ object VijayBullionApiClient {
         val markedSilverHigh1kg = if (effectiveSilverHigh1kg > 0.0) effectiveSilverHigh1kg + BULLION_PRICE_MARKUP_INR else 0.0
         val markedSilverLow1kg = if (effectiveSilverLow1kg > 0.0) effectiveSilverLow1kg + BULLION_PRICE_MARKUP_INR else 0.0
 
+        val hasLivePhysical = rawGoldSell > 0.0 || silverBar1kg > 0.0
         val hasPhysical = goldBar10g > 0.0 || markedSilver1kg > 0.0
-        val hasLive = hasPhysical && mcxGoldBid > 0.0
+        val hasLive = hasLivePhysical && mcxGoldBid > 0.0
+        val usedOfflineRates = useOfflineGold || useOfflineSilver
 
         return VijayBullionFeed(
             goldBarRate10g = goldBar10g,
@@ -798,7 +808,7 @@ object VijayBullionApiClient {
             goldBarBuy10g = goldBarBuy10g,
             silverBarBuy1kg = markedSilverBuy1kg,
             priceSource = sanitizeSourceLabel(sourceLabel),
-            isOfflineFeedActive = includeOfflineRates,
+            isOfflineFeedActive = usedOfflineRates,
             goldBarHigh10g = goldBarHigh10g,
             goldBarLow10g = goldBarLow10g,
             silverBarHigh1kg = markedSilverHigh1kg,

@@ -151,8 +151,11 @@ class SilverGraphAppWidgetProvider : AppWidgetProvider() {
                 isLastFetchFailed = isLastSyncFailed
             )
             val mode = marketStatus.mode
+            val currentSessionKey = WidgetPriceTracker.getTradingSessionDateKey()
             val baselines = WidgetPriceTracker.loadSessionBaselines(context)
             val sessionOpens = WidgetPriceTracker.loadSessionOpenPrices(context)
+                .takeIf { it.sessionDateKey == currentSessionKey }
+                ?: SessionOpenPrices()
             val dailyHighLow = WidgetPriceTracker.loadDailyCommodityHighLow(context)
             val history = WidgetPriceTracker.loadGraphHistory(context, "silver_1kg")
             val tickDeltas = WidgetPriceTracker.getCachedTickDeltas(context)

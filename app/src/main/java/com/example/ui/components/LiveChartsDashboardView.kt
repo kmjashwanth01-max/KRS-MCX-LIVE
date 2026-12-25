@@ -442,18 +442,29 @@ private fun LiveOneSecondGraphCard(
     var inspectedIndex by remember(contract.id) { mutableStateOf<Int?>(null) }
 
     val effectivePoints = remember(points, contract.ltp, contract.lastUpdatedMillis) {
-        if (points.isEmpty()) {
-            listOf(PricePoint(contract.lastUpdatedMillis, contract.ltp))
-        } else {
-            points
+        val liveLtp = contract.ltp
+        when {
+            points.isEmpty() -> listOf(PricePoint(contract.lastUpdatedMillis, liveLtp))
+            liveLtp > 0.0 && kotlin.math.abs(points.last().price - liveLtp) > 0.0001 ->
+                points + PricePoint(
+                    timestamp = maxOf(contract.lastUpdatedMillis, points.last().timestamp + 1L),
+                    price = liveLtp
+                )
+            else -> points
         }
     }
 
     val startPrice = effectivePoints.firstOrNull()?.price ?: contract.ltp
-    val latestPrice = effectivePoints.lastOrNull()?.price ?: contract.ltp
+    val latestPrice = contract.ltp.takeIf { it > 0.0 } ?: effectivePoints.lastOrNull()?.price ?: 0.0
     val windowDelta = latestPrice - startPrice
     val openVal = contract.open.takeIf { it > 0.0 } ?: contract.previousClose.takeIf { it > 0.0 } ?: latestPrice
     val closeVal = contract.previousClose.takeIf { it > 0.0 } ?: openVal
+    val dayHighVal = maxOf(contract.high.takeIf { it > 0.0 } ?: latestPrice, latestPrice, openVal)
+    val dayLowVal = minOf(
+        contract.low.takeIf { it > 0.0 } ?: latestPrice,
+        latestPrice.takeIf { it > 0.0 } ?: Double.MAX_VALUE,
+        openVal.takeIf { it > 0.0 } ?: Double.MAX_VALUE
+    ).takeIf { it < Double.MAX_VALUE } ?: latestPrice
 
     val trendDirection = when {
         contract.bidTickDirection != PriceTickDirection.UNCHANGED -> contract.bidTickDirection
@@ -580,6 +591,13 @@ private fun LiveOneSecondGraphCard(
                     )
                     Text(
                         text = "Close: ${formatChartPrice(closeVal, contract.unit)}",
+                        color = if (isDark) TextDimTertiary else TitaniumLightTextSecondary,
+                        style = TabularNumeralStyle,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "H: ${formatChartPrice(dayHighVal, contract.unit)} • L: ${formatChartPrice(dayLowVal, contract.unit)}",
                         color = if (isDark) TextDimTertiary else TitaniumLightTextSecondary,
                         style = TabularNumeralStyle,
                         fontSize = 9.5.sp,

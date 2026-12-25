@@ -322,6 +322,19 @@ class McxRatesRepository(private val context: Context? = null) {
     @Volatile
     private var lastContractsFetchFailed: Boolean? = null
 
+    @Volatile
+    private var lastContractsMetaSignature: String = ""
+
+    private fun buildTrackerMetaSignature(ctx: Context?, sessionKey: String): String {
+        if (ctx == null) return ""
+        val opens = WidgetPriceTracker.loadSessionOpenPrices(ctx)
+        val baselines = WidgetPriceTracker.loadSessionBaselines(ctx)
+        val hl = WidgetPriceTracker.loadDailyCommodityHighLow(ctx, sessionKey)
+        return "${opens.sessionDateKey}|${opens.openRecordedAtMs}|${opens.gold999}|${opens.silver1kg}|${opens.mcxGold}|${opens.mcxSilver}|${opens.spotGoldCent}|${opens.spotSilverCent}|${opens.spotInr}|" +
+            "${baselines.sessionDateKey}|${baselines.gold999}|${baselines.silver1kg}|${baselines.mcxGold}|${baselines.mcxSilver}|${baselines.spotGoldCent}|${baselines.spotSilverCent}|${baselines.spotInr}|" +
+            "${hl.sessionDateKey}|${hl.gold999High}|${hl.gold999Low}|${hl.silver1kgHigh}|${hl.silver1kgLow}|${hl.mcxGoldHigh}|${hl.mcxGoldLow}|${hl.mcxSilverHigh}|${hl.mcxSilverLow}|${hl.spotGoldHigh}|${hl.spotGoldLow}|${hl.spotSilverHigh}|${hl.spotSilverLow}|${hl.spotInrHigh}|${hl.spotInrLow}"
+    }
+
     private fun hasSameQuoteValues(a: VijayBullionFeed?, b: VijayBullionFeed): Boolean {
         if (a == null) return false
         return a.goldBarRate10g == b.goldBarRate10g &&
@@ -358,6 +371,8 @@ class McxRatesRepository(private val context: Context? = null) {
             a.hasPhysicalBullionQuotes == b.hasPhysicalBullionQuotes &&
             a.isServerExplicitlyClosed == b.isServerExplicitlyClosed &&
             a.isOfflineFeedActive == b.isOfflineFeedActive &&
+            a.hasPrimaryLiveGold == b.hasPrimaryLiveGold &&
+            a.hasPrimaryLiveSilver == b.hasPrimaryLiveSilver &&
             a.priceSource == b.priceSource
     }
 
@@ -543,35 +558,81 @@ class McxRatesRepository(private val context: Context? = null) {
         generateCityRates(initialFeed)
         generateOrderBook(initialFeed)
 
-        repositoryScope.launch {
-            if (context != null) {
-                hasReceivedRealApiResponse = WidgetPriceTracker.hasReceivedRealResponse(context)
-                _lastValidSyncMs.value = WidgetPriceTracker.getLastValidSyncMs(context)
-                _indicativeRates.value = WidgetPriceTracker.loadIndicativeRates(context)
-                val savedGoldHist = WidgetPriceTracker.loadGraphHistory(context, "gold_999")
-                val savedSilverHist = WidgetPriceTracker.loadGraphHistory(context, "silver_1kg")
-                if (savedGoldHist.isNotEmpty() || savedSilverHist.isNotEmpty()) {
-                    synchronized(historyLock) {
-                        val merged = _historyMap.value.toMutableMap()
-                        if (savedGoldHist.isNotEmpty()) {
-                            val liveGold = merged["gold_999"].orEmpty()
-                            merged["gold_999"] = (savedGoldHist + liveGold).takeLast(120)
-                        }
-                        if (savedSilverHist.isNotEmpty()) {
-                            val liveSilver = merged["silver_1kg"].orEmpty()
-                            merged["silver_1kg"] = (savedSilverHist + liveSilver).takeLast(120)
-                        }
-                        _historyMap.value = merged
-                    }
-                }
-            }
-            loadSavedAlerts()
-        }
-
         // Start dedicated 1-second clock & market status heartbeat (never stalls on network latency)
         startOneSecondClockAndStatusLoop()
-        // Start continuous 24-hour 1-second live stream polling strictly across Vijay Bullion + Ravindran
-        startOneSecondFeedLoop()
+        // Hydrate disk state sequentially before tick #1 so saved history/opens never race live polling
+        repositoryScope.launch {
+            hydrateInitialDiskState()
+            startOneSecondFeedLoop()
+        }
+    }
+
+    private fun hydrateInitialDiskState() {
+        val appCtx = context ?: return
+        hasReceivedRealApiResponse = WidgetPriceTracker.hasReceivedRealResponse(appCtx)
+        _lastValidSyncMs.value = WidgetPriceTracker.getLastValidSyncMs(appCtx)
+        _indicativeRates.value = WidgetPriceTracker.loadIndicativeRates(appCtx)
+        val savedGoldHist = WidgetPriceTracker.loadGraphHistory(appCtx, "gold_999")
+        val savedSilverHist = WidgetPriceTracker.loadGraphHistory(appCtx, "silver_1kg")
+        if (savedGoldHist.isNotEmpty() || savedSilverHist.isNotEmpty()) {
+            synchronized(historyLock) {
+                val merged = _historyMap.value.toMutableMap()
+                if (savedGoldHist.isNotEmpty()) {
+                    val lastSavedTs = savedGoldHist.last().timestamp
+                    val liveGold = merged["gold_999"].orEmpty().filter { it.timestamp > lastSavedTs }
+                    merged["gold_999"] = (savedGoldHist + liveGold).takeLast(120)
+                }
+                if (savedSilverHist.isNotEmpty()) {
+                    val lastSavedTs = savedSilverHist.last().timestamp
+                    val liveSilver = merged["silver_1kg"].orEmpty().filter { it.timestamp > lastSavedTs }
+                    merged["silver_1kg"] = (savedSilverHist + liveSilver).takeLast(120)
+                }
+                _historyMap.value = merged
+            }
+        }
+        loadSavedAlerts()
+        syncFromTrackerNow()
+    }
+
+    /**
+     * Synchronizes repository StateFlows immediately with any newer rates/opens/High-Low recorded
+     * by the background widget ticker or cloud daily-session sync when the app returns to foreground.
+     */
+    fun syncFromTrackerNow() {
+        val appCtx = context ?: return
+        runCatching {
+            val sessionKey = WidgetPriceTracker.getTradingSessionDateKey()
+            if (WidgetPriceTracker.hasReceivedRealResponse(appCtx)) {
+                hasReceivedRealApiResponse = true
+            }
+            val trackerSyncMs = WidgetPriceTracker.getLastValidSyncMs(appCtx)
+            if (trackerSyncMs > _lastValidSyncMs.value) {
+                _lastValidSyncMs.value = trackerSyncMs
+            }
+            val latestTrackerFeed = WidgetPriceTracker.loadLastFeed(appCtx)
+            val currentFeed = _activeVijayFeed.value
+            val trackerMetaSig = buildTrackerMetaSignature(appCtx, sessionKey)
+            val feedChanged = !hasSameQuoteValues(currentFeed, latestTrackerFeed)
+            val metaChanged = trackerMetaSig != lastContractsMetaSignature || sessionKey != lastContractsSessionKey
+            if (feedChanged || metaChanged || _contracts.value.isEmpty()) {
+                val effectiveFeed = if (feedChanged && (!VijayBullionApiClient.isColdDefaultFeed(latestTrackerFeed) || VijayBullionApiClient.isColdDefaultFeed(currentFeed))) {
+                    latestTrackerFeed
+                } else {
+                    currentFeed
+                }
+                if (_activeVijayFeed.value != effectiveFeed) {
+                    _activeVijayFeed.value = effectiveFeed
+                }
+                lastContractsFeed = effectiveFeed
+                lastContractsSessionKey = sessionKey
+                lastContractsMetaSignature = trackerMetaSig
+                updateMarketStatus(effectiveFeed)
+                updateContractsFromFeed(effectiveFeed, isInitial = false)
+                generateCityRates(effectiveFeed)
+                generateOrderBook(effectiveFeed)
+                checkPriceAlerts()
+            }
+        }
     }
 
     private fun startOneSecondClockAndStatusLoop() {
@@ -591,7 +652,7 @@ class McxRatesRepository(private val context: Context? = null) {
                             }
                         }
                         val priceMoved = priceSig != lastChartPriceSignature
-                        val requiredCadenceMs = if (priceMoved) 1_000L else 4_000L
+                        val requiredCadenceMs = if (priceMoved || _isMarketOpen.value) 1_000L else 4_000L
                         if (tickStartMs - lastChartSnapshotMs >= requiredCadenceMs) {
                             lastChartPriceSignature = priceSig
                             appendChartPoints(tickStartMs, snapshotContracts, persistGraph = false)
@@ -635,164 +696,173 @@ class McxRatesRepository(private val context: Context? = null) {
         }
     }
 
-    private fun startOneSecondFeedLoop() {
-        repositoryScope.launch {
-            var lastValidFeed: VijayBullionFeed = _activeVijayFeed.value
-            var lastNetworkFeed: VijayBullionFeed? = null
-            while (isActive) {
-                val cycleStartMs = System.currentTimeMillis()
-                try {
-                    val cal = getIstCalendar()
-                    val isScheduledOpen = isMcxMarketOpenForCalendar(cal)
+    private suspend fun startOneSecondFeedLoop() {
+        var lastValidFeed: VijayBullionFeed = _activeVijayFeed.value
+        var lastNetworkFeed: VijayBullionFeed? = null
+        while (currentCoroutineContext().isActive) {
+            val cycleStartMs = System.currentTimeMillis()
+            try {
+                val cal = getIstCalendar()
+                val isScheduledOpen = isMcxMarketOpenForCalendar(cal)
+                val currentSessionKey = WidgetPriceTracker.getTradingSessionDateKey(cal)
+                val preMetaSig = buildTrackerMetaSignature(context, currentSessionKey)
 
-                    // If background widget service synced a fresher verified tick, adopt it before validation
-                    if (context != null && WidgetPriceTracker.hasReceivedRealResponse(context)) {
-                        val trackerSyncMs = WidgetPriceTracker.getLastValidSyncMs(context)
-                        if (trackerSyncMs > _lastValidSyncMs.value) {
-                            lastValidFeed = WidgetPriceTracker.loadLastFeed(context)
-                            _lastValidSyncMs.value = trackerSyncMs
-                        }
+                // If background widget service synced a fresher verified tick, adopt it before validation
+                if (context != null && WidgetPriceTracker.hasReceivedRealResponse(context)) {
+                    val trackerSyncMs = WidgetPriceTracker.getLastValidSyncMs(context)
+                    if (trackerSyncMs > _lastValidSyncMs.value) {
+                        lastValidFeed = WidgetPriceTracker.loadLastFeed(context)
+                        _lastValidSyncMs.value = trackerSyncMs
                     }
+                }
 
-                    // Seamless 24-hour 1-second polling: primary feed when open, extended feed when closed
-                    val rawFeed = withTimeoutOrNull(1850L) {
-                        VijayBullionApiClient.fetchLatestBroadcast(isMarketOpen = isScheduledOpen)
-                    }
-                    val syncNow = System.currentTimeMillis()
+                // Seamless 24-hour 1-second polling: primary feed when open, extended feed when closed
+                val rawFeed = withTimeoutOrNull(2600L) {
+                    VijayBullionApiClient.fetchLatestBroadcast(isMarketOpen = isScheduledOpen)
+                }
+                val syncNow = System.currentTimeMillis()
 
-                    val liveFeed = if (rawFeed != null) {
-                        val effectiveRaw = if (!isScheduledOpen && rawFeed.priceSource.contains("Extended", ignoreCase = true)) {
-                            rawFeed.copy(isOfflineFeedActive = true)
-                        } else {
-                            rawFeed
-                        }
-                        if (effectiveRaw.goldBarRate10g > 10000.0 && effectiveRaw.silverBarRate1kg > 10000.0) {
-                            latestPrimaryIndianFeed = effectiveRaw
-                        }
-                        hasReceivedRealApiResponse = true
-                        consecutiveFetchFailures = 0
-                        isLastFetchFailed = false
-                        _lastValidSyncMs.value = syncNow
-                        if (context != null) WidgetPriceTracker.recordValidSync(context, syncNow)
-
-                        val validated = VijayBullionApiClient.autoCorrectAndValidateFeed(effectiveRaw, lastValidFeed)
-                        val derivedInd = VijayBullionApiClient.buildIndicativeRatesFromFeed(validated)
-                        if (derivedInd != null) {
-                            if (!hasSameIndicativeValues(_indicativeRates.value, derivedInd)) {
-                                _indicativeRates.value = derivedInd
-                            }
-                            if (context != null) WidgetPriceTracker.saveIndicativeRates(context, derivedInd)
-                        }
-
-                        val primarySpotSig = "${validated.spotGoldBid}|${validated.spotGoldAsk}|${validated.spotSilverBid}|${validated.spotSilverAsk}|${validated.spotInrBid}|${validated.spotInrAsk}"
-                        if (primarySpotSig != lastPrimarySpotSignature) {
-                            lastPrimarySpotSignature = primarySpotSig
-                            lastPrimarySpotChangedAtMs = syncNow
-                        }
-                        val prevNet = lastNetworkFeed
-                        if (prevNet != null) {
-                            val priceChanged = validated.goldBarRate10g != prevNet.goldBarRate10g ||
-                                validated.silverBarRate1kg != prevNet.silverBarRate1kg ||
-                                validated.mcxGoldBid != prevNet.mcxGoldBid ||
-                                validated.mcxGoldAsk != prevNet.mcxGoldAsk ||
-                                validated.mcxSilverBid != prevNet.mcxSilverBid ||
-                                validated.mcxSilverAsk != prevNet.mcxSilverAsk ||
-                                validated.spotGoldBid != prevNet.spotGoldBid ||
-                                validated.spotSilverBid != prevNet.spotSilverBid ||
-                                validated.spotInrBid != prevNet.spotInrBid
-                            if (priceChanged) {
-                                lastPriceMovementTimestampMs = syncNow
-                                consecutivePriceChanges++
-                            }
-                        }
-                        lastNetworkFeed = validated
-                        validated
+                val liveFeed = if (rawFeed != null) {
+                    val effectiveRaw = if (!isScheduledOpen && rawFeed.priceSource.contains("Extended", ignoreCase = true)) {
+                        rawFeed.copy(isOfflineFeedActive = true)
                     } else {
-                        if (isScheduledOpen) {
-                            consecutiveFetchFailures++
-                            if (consecutiveFetchFailures >= 5) {
-                                isLastFetchFailed = true
-                                if (context != null) WidgetPriceTracker.recordSyncFailure(context)
-                            }
+                        rawFeed
+                    }
+                    if (effectiveRaw.goldBarRate10g > 10000.0 && effectiveRaw.silverBarRate1kg > 10000.0) {
+                        latestPrimaryIndianFeed = effectiveRaw
+                    }
+                    hasReceivedRealApiResponse = true
+                    consecutiveFetchFailures = 0
+                    isLastFetchFailed = false
+                    _lastValidSyncMs.value = syncNow
+                    if (context != null) WidgetPriceTracker.recordValidSync(context, syncNow)
+
+                    val validated = VijayBullionApiClient.autoCorrectAndValidateFeed(effectiveRaw, lastValidFeed)
+                    val derivedInd = VijayBullionApiClient.buildIndicativeRatesFromFeed(validated)
+                    if (derivedInd != null) {
+                        if (!hasSameIndicativeValues(_indicativeRates.value, derivedInd)) {
+                            _indicativeRates.value = derivedInd
                         }
-                        // Hold exact verified rates so prices never artificially drift
-                        VijayBullionApiClient.holdVerifiedLastTick(lastValidFeed)
+                        if (context != null) WidgetPriceTracker.saveIndicativeRates(context, derivedInd)
                     }
 
-                    lastValidFeed = liveFeed
-                    if (_activeVijayFeed.value != liveFeed) {
-                        _activeVijayFeed.value = liveFeed
+                    val primarySpotSig = "${validated.spotGoldBid}|${validated.spotGoldAsk}|${validated.spotSilverBid}|${validated.spotSilverAsk}|${validated.spotInrBid}|${validated.spotInrAsk}"
+                    if (primarySpotSig != lastPrimarySpotSignature) {
+                        lastPrimarySpotSignature = primarySpotSig
+                        lastPrimarySpotChangedAtMs = syncNow
                     }
-                    val hasPinnedWidgets = context != null && WidgetPriceTracker.hasActiveWidgetsCached(context)
-                    val feedChanged = !hasSameQuoteValues(lastContractsFeed, liveFeed)
-                    if (rawFeed != null) {
-                        com.example.util.AppDiagnosticsManager.logSyncSuccess(liveFeed.serverTime)
-                        if (context != null && (feedChanged || hasPinnedWidgets)) {
-                            WidgetPriceTracker.updateWithFeed(context, liveFeed, markRealApi = true)
+                    val prevNet = lastNetworkFeed
+                    if (prevNet != null) {
+                        val priceChanged = validated.goldBarRate10g != prevNet.goldBarRate10g ||
+                            validated.silverBarRate1kg != prevNet.silverBarRate1kg ||
+                            validated.mcxGoldBid != prevNet.mcxGoldBid ||
+                            validated.mcxGoldAsk != prevNet.mcxGoldAsk ||
+                            validated.mcxSilverBid != prevNet.mcxSilverBid ||
+                            validated.mcxSilverAsk != prevNet.mcxSilverAsk ||
+                            validated.spotGoldBid != prevNet.spotGoldBid ||
+                            validated.spotSilverBid != prevNet.spotSilverBid ||
+                            validated.spotInrBid != prevNet.spotInrBid
+                        if (priceChanged) {
+                            lastPriceMovementTimestampMs = syncNow
+                            consecutivePriceChanges++
                         }
-                    } else if (hasPinnedWidgets && hasReceivedRealApiResponse && isScheduledOpen) {
-                        WidgetPriceTracker.recordGraphPoints(
+                    }
+                    lastNetworkFeed = validated
+                    validated
+                } else {
+                    if (isScheduledOpen) {
+                        consecutiveFetchFailures++
+                        if (consecutiveFetchFailures >= 5) {
+                            isLastFetchFailed = true
+                            if (context != null) WidgetPriceTracker.recordSyncFailure(context)
+                        }
+                    }
+                    // Hold exact verified rates so prices never artificially drift
+                    VijayBullionApiClient.holdVerifiedLastTick(lastValidFeed)
+                }
+
+                lastValidFeed = liveFeed
+                if (_activeVijayFeed.value != liveFeed) {
+                    _activeVijayFeed.value = liveFeed
+                }
+                val hasPinnedWidgets = context != null && WidgetPriceTracker.hasActiveWidgetsCached(context)
+                val feedChanged = !hasSameQuoteValues(lastContractsFeed, liveFeed)
+                if (rawFeed != null) {
+                    com.example.util.AppDiagnosticsManager.logSyncSuccess(liveFeed.serverTime)
+                    if (context != null) {
+                        WidgetPriceTracker.updateWithFeed(
                             context = context,
-                            gold999Price = liveFeed.goldBarRate10g,
-                            silver1kgPrice = liveFeed.silverBarRate1kg
+                            newFeed = liveFeed,
+                            markRealApi = true,
+                            sessionDateKey = currentSessionKey
                         )
                     }
-                    updateMarketStatus(liveFeed)
-                    val currentSessionKey = WidgetPriceTracker.getTradingSessionDateKey(cal)
-                    if (context != null) {
-                        ensureDailySessionObserver(currentSessionKey)
-                        if (rawFeed != null) {
-                            maybeSyncDailySessionToCloud(currentSessionKey)
-                        }
-                    }
-                    val shouldRecomputeContracts = feedChanged ||
-                        currentSessionKey != lastContractsSessionKey ||
-                        isLastFetchFailed != lastContractsFetchFailed ||
-                        _contracts.value.isEmpty()
-                    if (shouldRecomputeContracts) {
-                        lastContractsFeed = liveFeed
-                        lastContractsSessionKey = currentSessionKey
-                        lastContractsFetchFailed = isLastFetchFailed
-                        updateContractsFromFeed(liveFeed, isInitial = false)
-                        generateCityRates(liveFeed)
-                        generateOrderBook(liveFeed)
-                        checkPriceAlerts()
-                    }
-                    val nowWidgetMs = System.currentTimeMillis()
-                    val widgetMinIntervalMs = if (com.example.KrsApplication.isAppInForeground) 10_000L else 950L
-                    if (context != null &&
-                        hasPinnedWidgets &&
-                        WidgetPriceTracker.tryClaimWidgetPush(nowWidgetMs, minIntervalMs = widgetMinIntervalMs)
-                    ) {
-                        val widgetSynced = rawFeed != null || (hasReceivedRealApiResponse && !isLastFetchFailed)
-                        val dirs = WidgetPriceTracker.getCachedDirections(context)
-                        runCatching { BullionAppWidgetProvider.updateAllWidgetsWithDirections(context, liveFeed, dirs, widgetSynced) }
-                        runCatching { SilverAppWidgetProvider.updateAllWidgetsWithDirections(context, liveFeed, dirs, widgetSynced) }
-                        runCatching { GoldGraphAppWidgetProvider.updateAllWidgetsWithDirections(context, liveFeed, dirs, widgetSynced) }
-                        runCatching { SilverGraphAppWidgetProvider.updateAllWidgetsWithDirections(context, liveFeed, dirs, widgetSynced) }
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    consecutiveFetchFailures++
-                    if (consecutiveFetchFailures >= 5) {
-                        isLastFetchFailed = true
-                        if (context != null) WidgetPriceTracker.recordSyncFailure(context)
-                    }
-                    val recoveryFeed = VijayBullionApiClient.holdVerifiedLastTick(lastValidFeed)
-                    lastValidFeed = recoveryFeed
-                    if (_activeVijayFeed.value != recoveryFeed) {
-                        _activeVijayFeed.value = recoveryFeed
-                    }
-                    updateMarketStatus(recoveryFeed)
-                    updateContractsFromFeed(recoveryFeed, isInitial = false)
-                    checkPriceAlerts()
-                    com.example.util.AppDiagnosticsManager.logSyncError("Sync hold: ${e.message}")
+                } else if (hasPinnedWidgets && hasReceivedRealApiResponse && isScheduledOpen) {
+                    WidgetPriceTracker.recordGraphPoints(
+                        context = context,
+                        gold999Price = liveFeed.goldBarRate10g,
+                        silver1kgPrice = liveFeed.silverBarRate1kg
+                    )
                 }
-                val elapsed = System.currentTimeMillis() - cycleStartMs
-                val sleepMs = (1000L - elapsed).coerceIn(50L, 1000L)
-                delay(sleepMs) // Strict 1-second cadence 24h without network-latency drift
+                updateMarketStatus(liveFeed)
+                if (context != null) {
+                    ensureDailySessionObserver(currentSessionKey)
+                    if (rawFeed != null) {
+                        maybeSyncDailySessionToCloud(currentSessionKey)
+                    }
+                }
+                val postMetaSig = buildTrackerMetaSignature(context, currentSessionKey)
+                val metaChanged = postMetaSig != lastContractsMetaSignature || postMetaSig != preMetaSig
+                val shouldRecomputeContracts = feedChanged ||
+                    metaChanged ||
+                    currentSessionKey != lastContractsSessionKey ||
+                    isLastFetchFailed != lastContractsFetchFailed ||
+                    _contracts.value.isEmpty()
+                if (shouldRecomputeContracts) {
+                    lastContractsFeed = liveFeed
+                    lastContractsSessionKey = currentSessionKey
+                    lastContractsFetchFailed = isLastFetchFailed
+                    updateContractsFromFeed(liveFeed, isInitial = false)
+                    lastContractsMetaSignature = buildTrackerMetaSignature(context, currentSessionKey)
+                    generateCityRates(liveFeed)
+                    generateOrderBook(liveFeed)
+                    checkPriceAlerts()
+                }
+                val nowWidgetMs = System.currentTimeMillis()
+                val widgetMinIntervalMs = if (com.example.KrsApplication.isAppInForeground && !feedChanged && !metaChanged) 10_000L else 950L
+                val ctx = context
+                if (ctx != null &&
+                    hasPinnedWidgets &&
+                    WidgetPriceTracker.tryClaimWidgetPush(nowWidgetMs, minIntervalMs = widgetMinIntervalMs)
+                ) {
+                    val widgetSynced = rawFeed != null || (hasReceivedRealApiResponse && !isLastFetchFailed)
+                    val dirs = WidgetPriceTracker.getCachedDirections(ctx)
+                    runCatching { BullionAppWidgetProvider.updateAllWidgetsWithDirections(ctx, liveFeed, dirs, widgetSynced) }
+                    runCatching { SilverAppWidgetProvider.updateAllWidgetsWithDirections(ctx, liveFeed, dirs, widgetSynced) }
+                    runCatching { GoldGraphAppWidgetProvider.updateAllWidgetsWithDirections(ctx, liveFeed, dirs, widgetSynced) }
+                    runCatching { SilverGraphAppWidgetProvider.updateAllWidgetsWithDirections(ctx, liveFeed, dirs, widgetSynced) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                consecutiveFetchFailures++
+                if (consecutiveFetchFailures >= 5) {
+                    isLastFetchFailed = true
+                    if (context != null) WidgetPriceTracker.recordSyncFailure(context)
+                }
+                val recoveryFeed = VijayBullionApiClient.holdVerifiedLastTick(lastValidFeed)
+                lastValidFeed = recoveryFeed
+                if (_activeVijayFeed.value != recoveryFeed) {
+                    _activeVijayFeed.value = recoveryFeed
+                }
+                updateMarketStatus(recoveryFeed)
+                updateContractsFromFeed(recoveryFeed, isInitial = false)
+                checkPriceAlerts()
+                com.example.util.AppDiagnosticsManager.logSyncError("Sync hold: ${e.message}")
             }
+            val elapsed = System.currentTimeMillis() - cycleStartMs
+            val sleepMs = (1000L - elapsed).coerceIn(50L, 1000L)
+            delay(sleepMs) // Strict 1-second cadence 24h without network-latency drift
         }
     }
 
@@ -834,11 +904,8 @@ class McxRatesRepository(private val context: Context? = null) {
 
         val currentSessionKey = WidgetPriceTracker.getTradingSessionDateKey()
         val dailyHl = if (context != null) {
-            val cached = activeDailyHighLow ?: WidgetPriceTracker.loadDailyCommodityHighLow(context, currentSessionKey)
-            if (cached.sessionDateKey != currentSessionKey) {
-                WidgetPriceTracker.loadDailyCommodityHighLow(context, currentSessionKey)
-            } else {
-                cached
+            WidgetPriceTracker.loadDailyCommodityHighLow(context, currentSessionKey).also {
+                activeDailyHighLow = it
             }
         } else {
             activeDailyHighLow ?: com.example.widget.DailyCommodityHighLow(sessionDateKey = currentSessionKey)
@@ -1309,6 +1376,12 @@ class McxRatesRepository(private val context: Context? = null) {
                 prev == null || prev.ltp != next.ltp || prev.bidPrice != next.bidPrice || prev.askPrice != next.askPrice
             }
             if (priceMoved) {
+                lastChartPriceSignature = buildString(96) {
+                    for (c in updatedList) {
+                        append(c.ltp)
+                        append('|')
+                    }
+                }
                 appendChartPoints(System.currentTimeMillis(), updatedList)
             }
         }

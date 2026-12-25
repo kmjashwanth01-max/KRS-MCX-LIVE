@@ -191,10 +191,17 @@ private fun rememberPromoDiskSnapshot(
 ): PromoDiskSnapshot {
     val context = LocalContext.current
     val currentSessionKey = WidgetPriceTracker.getTradingSessionDateKey()
+    val liveOpens = WidgetPriceTracker.loadSessionOpenPrices(context)
+    val liveBaselines = WidgetPriceTracker.loadSessionBaselines(context)
+    val liveSyncMs = WidgetPriceTracker.getLastValidSyncMs(context)
     val initial = cachedPromoDiskSnapshot
-    val sessionStale = initial != null &&
-        initial.sessionOpens.sessionDateKey != currentSessionKey &&
-        initial.baselines.sessionDateKey != currentSessionKey
+    val sessionStale = initial != null && (
+        initial.sessionOpens != liveOpens ||
+            initial.baselines != liveBaselines ||
+            initial.sessionOpens.sessionDateKey != currentSessionKey ||
+            initial.baselines.sessionDateKey != currentSessionKey ||
+            liveSyncMs > initial.syncMs
+        )
     val shouldLoad = initial == null ||
         sessionStale ||
         (needGoldHistory && initial.goldHistory.isEmpty()) ||
@@ -206,9 +213,14 @@ private fun rememberPromoDiskSnapshot(
     }
 
     val snapshot by produceState(
-        initialValue = initial ?: PromoDiskSnapshot(),
+        initialValue = (initial ?: PromoDiskSnapshot()).copy(
+            baselines = liveBaselines,
+            sessionOpens = liveOpens,
+            syncMs = maxOf(initial?.syncMs ?: 0L, liveSyncMs)
+        ),
         key1 = shouldLoad,
-        key2 = currentSessionKey
+        key2 = currentSessionKey,
+        key3 = liveOpens
     ) {
         if (!shouldLoad) return@produceState
         val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -327,7 +339,10 @@ fun BullionRatesWidgetPromoCard(
         silverContract?.ltp,
         mcxSilverContract?.ltp,
         spotGoldContract?.ltp,
-        spotSilverContract?.ltp
+        spotSilverContract?.ltp,
+        baselines,
+        sessionOpens,
+        effectiveSyncMs
     ) {
         WidgetPriceTracker.getCachedTickDeltas(context)
     }
@@ -1065,7 +1080,7 @@ fun GoldGraphWidgetPromoCard(
         marketStatusMode = marketStatusMode,
         effectiveSyncMs = effectiveSyncMs
     )
-    val tickDelta = remember(goldContract?.ltp) {
+    val tickDelta = remember(goldContract?.ltp, diskSnapshot.baselines, diskSnapshot.sessionOpens, effectiveSyncMs) {
         WidgetPriceTracker.getCachedTickDeltas(context).gold999
     }
     val effectiveGoldGraph = goldHistory.ifEmpty { diskSnapshot.goldHistory }
@@ -1139,7 +1154,7 @@ fun SilverGraphWidgetPromoCard(
         marketStatusMode = marketStatusMode,
         effectiveSyncMs = effectiveSyncMs
     )
-    val tickDelta = remember(silverContract?.ltp) {
+    val tickDelta = remember(silverContract?.ltp, diskSnapshot.baselines, diskSnapshot.sessionOpens, effectiveSyncMs) {
         WidgetPriceTracker.getCachedTickDeltas(context).silver1kg
     }
     val effectiveSilverGraph = silverHistory.ifEmpty { diskSnapshot.silverHistory }

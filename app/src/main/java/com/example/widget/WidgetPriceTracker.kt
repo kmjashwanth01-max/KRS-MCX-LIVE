@@ -737,6 +737,7 @@ object WidgetPriceTracker {
         val canRolloverOrLatchOpen = markRealApi &&
             !isColdDefault &&
             !feed.isServerExplicitlyClosed &&
+            !feed.isOfflineFeedActive &&
             feed.goldBarRate10g > 10000.0 &&
             feed.silverBarRate1kg > 10000.0
 

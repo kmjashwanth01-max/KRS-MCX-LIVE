@@ -161,8 +161,11 @@ class BullionAppWidgetProvider : AppWidgetProvider() {
             val marketOpen = marketStatus.isOpen
             val mode = marketStatus.mode
 
+            val currentSessionKey = WidgetPriceTracker.getTradingSessionDateKey()
             val baselines = WidgetPriceTracker.loadSessionBaselines(context)
             val sessionOpens = WidgetPriceTracker.loadSessionOpenPrices(context)
+                .takeIf { it.sessionDateKey == currentSessionKey }
+                ?: SessionOpenPrices()
             val indicativeRates = WidgetPriceTracker.loadIndicativeRates(context)
             val tickDeltas = WidgetPriceTracker.getCachedTickDeltas(context)
 
@@ -194,7 +197,7 @@ class BullionAppWidgetProvider : AppWidgetProvider() {
                 lastValidSyncMs = lastValidSyncMs,
                 tickDeltas = tickDeltas
             )
-            val widgetSig = "$gold10gStr|$silver1kgStr|$goldCentStr|$silverCentStr|${marketStatus.badgeText}|${display.goldTickMoveText}|${display.silverTickMoveText}|${display.goldCentTickMoveText}|${display.silverCentTickMoveText}|${display.goldChgText}|${display.silverChgText}|${display.goldCentChgText}|${display.silverCentChgText}|${display.footerSpotText}|${sessionOpens.sessionDateKey}|${display.statusText}|$directions"
+            val widgetSig = "$gold10gStr|$silver1kgStr|$goldCentStr|$silverCentStr|${marketStatus.badgeText}|${display.goldTickMoveText}|${display.silverTickMoveText}|${display.goldCentTickMoveText}|${display.silverCentTickMoveText}|${display.goldChgText}|${display.silverChgText}|${display.goldCentChgText}|${display.silverCentChgText}|${display.footerSpotText}|${sessionOpens.sessionDateKey}|${sessionOpens.gold999}|${sessionOpens.silver1kg}|${sessionOpens.spotGoldCent}|${sessionOpens.spotSilverCent}|${display.statusText}|$directions"
             if (!forceRender && lastWidgetSignatures[appWidgetId] == widgetSig) {
                 return
             }

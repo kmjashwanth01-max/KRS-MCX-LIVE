@@ -159,8 +159,11 @@ class SilverAppWidgetProvider : AppWidgetProvider() {
             val marketOpen = marketStatus.isOpen
             val mode = marketStatus.mode
             val physicalOpen = marketOpen && (!realResponseSeen || feed.hasPhysicalBullionQuotes)
+            val currentSessionKey = WidgetPriceTracker.getTradingSessionDateKey()
             val baselines = WidgetPriceTracker.loadSessionBaselines(context)
             val sessionOpens = WidgetPriceTracker.loadSessionOpenPrices(context)
+                .takeIf { it.sessionDateKey == currentSessionKey }
+                ?: SessionOpenPrices()
             val indicativeRates = WidgetPriceTracker.loadIndicativeRates(context)
             val tickDeltas = WidgetPriceTracker.getCachedTickDeltas(context)
 
@@ -193,7 +196,7 @@ class SilverAppWidgetProvider : AppWidgetProvider() {
                 MarketStatusMode.DATA_DELAYED -> if (syncTime.isNotBlank()) "Last valid $syncTime • ${marketStatus.nextTransitionShort}" else marketStatus.compactStatusLine
                 else -> if (syncTime.isNotBlank()) "${marketStatus.nextTransitionShort} • $syncTime" else marketStatus.nextTransitionShort
             }
-            val widgetSig = "${display.mcxSilverPrice}|${display.physicalSilver1kgPrice}|${display.silverCentPrice}|${display.marketBadgeText}|${display.mcxTickMoveText}|${display.physicalTickMoveText}|${display.centTickMoveText}|${display.mcxSilverChg}|${display.physicalSilver1kgChg}|${display.silverCentOpenClose}|${sessionOpens.sessionDateKey}|$statusStr|${display.mcxDirection}|${display.physicalDirection}|${display.centDirection}"
+            val widgetSig = "${display.mcxSilverPrice}|${display.physicalSilver1kgPrice}|${display.silverCentPrice}|${display.marketBadgeText}|${display.mcxTickMoveText}|${display.physicalTickMoveText}|${display.centTickMoveText}|${display.mcxSilverChg}|${display.physicalSilver1kgChg}|${display.silverCentOpenClose}|${sessionOpens.sessionDateKey}|${sessionOpens.mcxSilver}|${sessionOpens.silver1kg}|${sessionOpens.spotSilverCent}|$statusStr|${display.mcxDirection}|${display.physicalDirection}|${display.centDirection}"
             if (!forceRender && lastWidgetSignatures[appWidgetId] == widgetSig) {
                 return
             }

@@ -152,7 +152,7 @@ class WidgetLiveTickerService : Service() {
 
             if (shouldPollMcx) {
                 if (!isLiveWindow) lastOffHoursMcxMs = cycleStartMs
-                val rawFeed = withTimeoutOrNull(1850L) {
+                val rawFeed = withTimeoutOrNull(2600L) {
                     VijayBullionApiClient.fetchLatestBroadcast(isMarketOpen = isLiveWindow)
                 }
                 if (rawFeed != null) {
