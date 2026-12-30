@@ -38,31 +38,26 @@ fun PhysicalBullionTableView(
     modifier: Modifier = Modifier
 ) {
     val isDark = LocalIsDarkTheme.current
-    val tableBorderColor = if (isDark) {
-        BullionYellow.copy(alpha = 0.28f)
-    } else {
-        Color(0xFFD97706).copy(alpha = 0.35f)
-    }
-    val headerBgColor = BullionYellow
     val headerTextColor = Color(0xFF0B0F17)
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .terminalSurface(
-                shape = RoundedCornerShape(20.dp),
+            .liquidGlassSurface(
+                shape = RoundedCornerShape(22.dp),
                 isDarkMode = isDark,
                 accentTint = BullionYellow,
                 elevated = true,
-                borderWidth = 1.dp
+                borderWidth = 1.dp,
+                cornerRadiusDp = 22.dp
             )
             .testTag("physical_bullion_table_view")
     ) {
-        // Table Header Row (Always Yellow with BUY | SELL | H|L)
+        // Liquid Gold Glass Header Row (PHYSICAL BULLION | BUY | SELL | H|L)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(headerBgColor)
+                .liquidGlassGoldHeader(isDarkMode = isDark)
                 .padding(vertical = 10.dp, horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -100,12 +95,7 @@ fun PhysicalBullionTableView(
             )
         }
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(0.75.dp)
-                .background(tableBorderColor)
-        )
+        LiquidGlassDivider(accentTint = BullionYellow, isDarkMode = isDark)
 
         // Row 1: GOLD 999 (Always shows latest / last-updated rate)
         PhysicalBullionRowItem(
@@ -116,12 +106,7 @@ fun PhysicalBullionTableView(
             nameColor = if (isDark) GoldPrimary else GoldLightMode
         )
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(0.75.dp)
-                .background(tableBorderColor)
-        )
+        LiquidGlassDivider(accentTint = BullionYellow, isDarkMode = isDark)
 
         // Row 2: SILVER 1KG (Always shows latest / last-updated rate)
         PhysicalBullionRowItem(

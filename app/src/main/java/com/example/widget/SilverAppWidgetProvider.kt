@@ -128,12 +128,12 @@ class SilverAppWidgetProvider : AppWidgetProvider() {
                 mcxSilverOpenClose = "",
                 silverCentOpenClose = centOpenStr,
                 physicalSilverOpen = "",
-                mcxTickMoveText = WidgetPriceTracker.formatTickDeltaLine(tickDeltas.mcxSilver, twoDecimals = false, currencySymbol = "₹"),
-                physicalTickMoveText = WidgetPriceTracker.formatTickDeltaLine(tickDeltas.silver1kg, twoDecimals = false, currencySymbol = "₹"),
-                centTickMoveText = WidgetPriceTracker.formatTickDeltaLine(tickDeltas.spotSilverCent, twoDecimals = true, currencySymbol = "$"),
-                mcxTickDelta = tickDeltas.mcxSilver,
-                physicalTickDelta = tickDeltas.silver1kg,
-                centTickDelta = tickDeltas.spotSilverCent
+                mcxTickMoveText = WidgetPriceTracker.formatMovementLine(mcxMetrics, twoDecimals = false, currencySymbol = "₹"),
+                physicalTickMoveText = WidgetPriceTracker.formatMovementLine(physicalMetrics, twoDecimals = false, currencySymbol = "₹"),
+                centTickMoveText = WidgetPriceTracker.formatMovementLine(centMetrics, twoDecimals = true, currencySymbol = "$"),
+                mcxTickDelta = mcxMetrics.change,
+                physicalTickDelta = physicalMetrics.change,
+                centTickDelta = centMetrics.change
             )
         }
 
@@ -196,7 +196,7 @@ class SilverAppWidgetProvider : AppWidgetProvider() {
                 MarketStatusMode.DATA_DELAYED -> if (syncTime.isNotBlank()) "Last valid $syncTime • ${marketStatus.nextTransitionShort}" else marketStatus.compactStatusLine
                 else -> if (syncTime.isNotBlank()) "${marketStatus.nextTransitionShort} • $syncTime" else marketStatus.nextTransitionShort
             }
-            val widgetSig = "${display.mcxSilverPrice}|${display.physicalSilver1kgPrice}|${display.silverCentPrice}|${display.marketBadgeText}|${display.mcxTickMoveText}|${display.physicalTickMoveText}|${display.centTickMoveText}|${display.mcxSilverChg}|${display.physicalSilver1kgChg}|${display.silverCentOpenClose}|${sessionOpens.sessionDateKey}|${sessionOpens.mcxSilver}|${sessionOpens.silver1kg}|${sessionOpens.spotSilverCent}|$statusStr|${display.mcxDirection}|${display.physicalDirection}|${display.centDirection}"
+            val widgetSig = "${display.mcxSilverPrice}|${display.physicalSilver1kgPrice}|${display.silverCentPrice}|${display.marketBadgeText}|${display.mcxTickMoveText}|${display.physicalTickMoveText}|${display.centTickMoveText}|${display.mcxSilverChg}|${display.physicalSilver1kgChg}|${display.silverCentOpenClose}|${baselines.sessionDateKey}|${baselines.mcxSilver}|${baselines.silver1kg}|${baselines.spotSilverCent}|${sessionOpens.sessionDateKey}|${sessionOpens.mcxSilver}|${sessionOpens.silver1kg}|${sessionOpens.spotSilverCent}|$statusStr|${display.mcxDirection}|${display.physicalDirection}|${display.centDirection}"
             if (!forceRender && lastWidgetSignatures[appWidgetId] == widgetSig) {
                 return
             }

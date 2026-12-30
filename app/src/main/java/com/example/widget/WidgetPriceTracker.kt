@@ -163,6 +163,9 @@ object WidgetPriceTracker {
     private var cachedBaselines: MarketOpenBaselines? = null
 
     @Volatile
+    private var cachedLastLiveCloseBaselines: MarketOpenBaselines? = null
+
+    @Volatile
     private var cachedSessionOpens: SessionOpenPrices? = null
 
     @Volatile
@@ -204,6 +207,9 @@ object WidgetPriceTracker {
 
     @Volatile
     private var lastFeedPersistMs: Long = 0L
+
+    @Volatile
+    private var lastLiveClosePersistMs: Long = 0L
 
     @Volatile
     private var lastIndicativePersistMs: Long = 0L
@@ -696,6 +702,56 @@ object WidgetPriceTracker {
         return stored
     }
 
+    private fun loadLastLiveCloseBaselines(context: Context): MarketOpenBaselines {
+        cachedLastLiveCloseBaselines?.let { return it }
+        return try {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val dateKey = prefs.getString("last_live_close_session_date", "").orEmpty()
+            MarketOpenBaselines(
+                sessionDateKey = dateKey,
+                gold999 = prefs.getExactDouble("last_live_close_gold_999", 0.0),
+                silver1kg = prefs.getExactDouble("last_live_close_silver_1kg", 0.0),
+                mcxGold = prefs.getExactDouble("last_live_close_mcx_gold", 0.0),
+                mcxSilver = prefs.getExactDouble("last_live_close_mcx_silver", 0.0),
+                spotGoldCent = prefs.getExactDouble("last_live_close_spot_gold", 0.0),
+                spotSilverCent = prefs.getExactDouble("last_live_close_spot_silver", 0.0),
+                spotInr = prefs.getExactDouble("last_live_close_spot_inr", 0.0)
+            ).also { cachedLastLiveCloseBaselines = it }
+        } catch (_: Throwable) {
+            MarketOpenBaselines().also { cachedLastLiveCloseBaselines = it }
+        }
+    }
+
+    private fun saveLastLiveCloseBaselines(
+        context: Context,
+        baselines: MarketOpenBaselines,
+        force: Boolean = false
+    ) {
+        if (baselines.sessionDateKey.isBlank()) return
+        val prev = cachedLastLiveCloseBaselines
+        cachedLastLiveCloseBaselines = baselines
+        val nowMs = System.currentTimeMillis()
+        val sessionChanged = prev?.sessionDateKey != baselines.sessionDateKey
+        if (!force && !sessionChanged && lastLiveClosePersistMs > 0L && (nowMs - lastLiveClosePersistMs) < 3_000L) {
+            return
+        }
+        lastLiveClosePersistMs = nowMs
+        runCatching {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit().apply {
+                putString("last_live_close_session_date", baselines.sessionDateKey)
+                if (baselines.gold999 > 0.0) putExactDouble("last_live_close_gold_999", baselines.gold999)
+                if (baselines.silver1kg > 0.0) putExactDouble("last_live_close_silver_1kg", baselines.silver1kg)
+                if (baselines.mcxGold > 0.0) putExactDouble("last_live_close_mcx_gold", baselines.mcxGold)
+                if (baselines.mcxSilver > 0.0) putExactDouble("last_live_close_mcx_silver", baselines.mcxSilver)
+                if (baselines.spotGoldCent > 0.0) putExactDouble("last_live_close_spot_gold", baselines.spotGoldCent)
+                if (baselines.spotSilverCent > 0.0) putExactDouble("last_live_close_spot_silver", baselines.spotSilverCent)
+                if (baselines.spotInr > 0.0) putExactDouble("last_live_close_spot_inr", baselines.spotInr)
+                apply()
+            }
+        }
+    }
+
     private fun saveSessionBaselines(context: Context, baselines: MarketOpenBaselines) {
         cachedBaselines = baselines
         runCatching {
@@ -733,6 +789,10 @@ object WidgetPriceTracker {
         val incomingFromFeed = extractBaselinesFromFeed(sessionDateKey, feed)
         val prevIsReal = alreadyHasReal && prev != coldDefaults
         val prevFromFeed = if (prevIsReal) extractBaselinesFromFeed(sessionDateKey, prev) else incomingFromFeed
+        val storedLastLiveClose = loadLastLiveCloseBaselines(context)
+        val lastLiveForPriorSession = storedLastLiveClose.takeIf {
+            it.sessionDateKey.isNotBlank() && it.sessionDateKey == current.sessionDateKey
+        }
 
         val canRolloverOrLatchOpen = markRealApi &&
             !isColdDefault &&
@@ -746,18 +806,32 @@ object WidgetPriceTracker {
             current.sessionDateKey.isBlank() -> if (canRolloverOrLatchOpen) incomingFromFeed else current
 
             // New Market Open (new trading day at 09:00 AM IST) -> All 7 contracts roll prior session closing price into PrevClose
-            // Only roll over on a REAL live API feed so yesterday's cached feed never stamps today's baseline/open!
+            // Only roll over on a REAL live API feed so yesterday's cached feed or overnight offline ticks never corrupt today's baseline/open!
             current.sessionDateKey != sessionDateKey -> {
                 if (!canRolloverOrLatchOpen) return current
                 MarketOpenBaselines(
                     sessionDateKey = sessionDateKey,
-                    gold999 = prevFromFeed.gold999.takeIf { it > 0.0 } ?: incomingFromFeed.gold999,
-                    silver1kg = prevFromFeed.silver1kg.takeIf { it > 0.0 } ?: incomingFromFeed.silver1kg,
-                    mcxGold = prevFromFeed.mcxGold.takeIf { it > 0.0 } ?: incomingFromFeed.mcxGold,
-                    mcxSilver = prevFromFeed.mcxSilver.takeIf { it > 0.0 } ?: incomingFromFeed.mcxSilver,
-                    spotGoldCent = prevFromFeed.spotGoldCent.takeIf { it > 0.0 } ?: incomingFromFeed.spotGoldCent,
-                    spotSilverCent = prevFromFeed.spotSilverCent.takeIf { it > 0.0 } ?: incomingFromFeed.spotSilverCent,
-                    spotInr = prevFromFeed.spotInr.takeIf { it > 0.0 } ?: incomingFromFeed.spotInr
+                    gold999 = lastLiveForPriorSession?.gold999?.takeIf { it > 0.0 }
+                        ?: prevFromFeed.gold999.takeIf { it > 0.0 }
+                        ?: incomingFromFeed.gold999,
+                    silver1kg = lastLiveForPriorSession?.silver1kg?.takeIf { it > 0.0 }
+                        ?: prevFromFeed.silver1kg.takeIf { it > 0.0 }
+                        ?: incomingFromFeed.silver1kg,
+                    mcxGold = lastLiveForPriorSession?.mcxGold?.takeIf { it > 0.0 }
+                        ?: prevFromFeed.mcxGold.takeIf { it > 0.0 }
+                        ?: incomingFromFeed.mcxGold,
+                    mcxSilver = lastLiveForPriorSession?.mcxSilver?.takeIf { it > 0.0 }
+                        ?: prevFromFeed.mcxSilver.takeIf { it > 0.0 }
+                        ?: incomingFromFeed.mcxSilver,
+                    spotGoldCent = lastLiveForPriorSession?.spotGoldCent?.takeIf { it > 0.0 }
+                        ?: prevFromFeed.spotGoldCent.takeIf { it > 0.0 }
+                        ?: incomingFromFeed.spotGoldCent,
+                    spotSilverCent = lastLiveForPriorSession?.spotSilverCent?.takeIf { it > 0.0 }
+                        ?: prevFromFeed.spotSilverCent.takeIf { it > 0.0 }
+                        ?: incomingFromFeed.spotSilverCent,
+                    spotInr = lastLiveForPriorSession?.spotInr?.takeIf { it > 0.0 }
+                        ?: prevFromFeed.spotInr.takeIf { it > 0.0 }
+                        ?: incomingFromFeed.spotInr
                 )
             }
 
@@ -775,6 +849,13 @@ object WidgetPriceTracker {
 
         if (updated != current) {
             saveSessionBaselines(context, updated)
+        }
+        if (canRolloverOrLatchOpen) {
+            saveLastLiveCloseBaselines(
+                context = context,
+                baselines = incomingFromFeed,
+                force = (current.sessionDateKey != sessionDateKey || storedLastLiveClose.sessionDateKey != sessionDateKey)
+            )
         }
 
         // Maintain distinct current-session Opening Prices (`Open`) completely separate from Previous Day Close!
@@ -1109,11 +1190,20 @@ object WidgetPriceTracker {
             return localVal
         }
 
-        fun pickPrev(localVal: Double, cloudVal: Double, coldVal: Double): Double {
+        fun pickPrev(
+            localVal: Double,
+            cloudVal: Double,
+            coldVal: Double,
+            localOpenVal: Double,
+            cloudOpenVal: Double
+        ): Double {
             if (cloudVal <= 0.0 || !cloudVal.isFinite()) return localVal
             if (localVal <= 0.0 || !localVal.isFinite()) return cloudVal
             if (isColdDefaultRate(localVal, cloudVal, coldVal)) return cloudVal
             if (abs(cloudVal - coldVal) < 0.001 && abs(localVal - coldVal) > 0.001) return localVal
+            val localHasDistinctClose = !localSessionStale && localOpenVal > 0.0 && abs(localVal - localOpenVal) > 0.001
+            val cloudEqualsOpen = cloudOpenVal > 0.0 && abs(cloudVal - cloudOpenVal) <= 0.001
+            if (localHasDistinctClose && cloudEqualsOpen) return localVal
             if (localSessionStale || cloudEarlier) return cloudVal
             return localVal
         }
@@ -1139,13 +1229,13 @@ object WidgetPriceTracker {
 
         val updatedBaselines = MarketOpenBaselines(
             sessionDateKey = dateKey,
-            gold999 = pickPrev(localBaselines.gold999, shared.prevCloses.gold999, coldDefaults.goldBarRate10g),
-            silver1kg = pickPrev(localBaselines.silver1kg, shared.prevCloses.silver1kg, coldDefaults.silverBarRate1kg),
-            mcxGold = pickPrev(localBaselines.mcxGold, shared.prevCloses.mcxGold, coldDefaults.mcxGoldLtp),
-            mcxSilver = pickPrev(localBaselines.mcxSilver, shared.prevCloses.mcxSilver, coldDefaults.mcxSilverLtp),
-            spotGoldCent = pickPrev(localBaselines.spotGoldCent, shared.prevCloses.spotGoldCent, coldDefaults.spotGoldBid),
-            spotSilverCent = pickPrev(localBaselines.spotSilverCent, shared.prevCloses.spotSilverCent, coldDefaults.spotSilverBid),
-            spotInr = pickPrev(localBaselines.spotInr, shared.prevCloses.spotInr, coldDefaults.spotInrBid)
+            gold999 = pickPrev(localBaselines.gold999, shared.prevCloses.gold999, coldDefaults.goldBarRate10g, localOpens.gold999, shared.opens.gold999),
+            silver1kg = pickPrev(localBaselines.silver1kg, shared.prevCloses.silver1kg, coldDefaults.silverBarRate1kg, localOpens.silver1kg, shared.opens.silver1kg),
+            mcxGold = pickPrev(localBaselines.mcxGold, shared.prevCloses.mcxGold, coldDefaults.mcxGoldLtp, localOpens.mcxGold, shared.opens.mcxGold),
+            mcxSilver = pickPrev(localBaselines.mcxSilver, shared.prevCloses.mcxSilver, coldDefaults.mcxSilverLtp, localOpens.mcxSilver, shared.opens.mcxSilver),
+            spotGoldCent = pickPrev(localBaselines.spotGoldCent, shared.prevCloses.spotGoldCent, coldDefaults.spotGoldBid, localOpens.spotGoldCent, shared.opens.spotGoldCent),
+            spotSilverCent = pickPrev(localBaselines.spotSilverCent, shared.prevCloses.spotSilverCent, coldDefaults.spotSilverBid, localOpens.spotSilverCent, shared.opens.spotSilverCent),
+            spotInr = pickPrev(localBaselines.spotInr, shared.prevCloses.spotInr, coldDefaults.spotInrBid, localOpens.spotInr, shared.opens.spotInr)
         )
 
         fun refPrice(feedVal: Double, openVal: Double, cloudHigh: Double): Double {
@@ -2040,6 +2130,7 @@ object WidgetPriceTracker {
         cachedDirections = WidgetTickDirections()
         cachedTickDeltas = WidgetTickDeltas()
         cachedBaselines = null
+        cachedLastLiveCloseBaselines = null
         cachedSessionOpens = null
         cachedIndicativeRates = null
         cachedDailyHighLow = null
@@ -2051,6 +2142,7 @@ object WidgetPriceTracker {
         cachedLastSyncFailed = null
         lastValidSyncDiskWriteMs = 0L
         lastFeedPersistMs = 0L
+        lastLiveClosePersistMs = 0L
         lastIndicativePersistMs = 0L
         hasRealApi = false
         spotNineAmSchemaChecked = false

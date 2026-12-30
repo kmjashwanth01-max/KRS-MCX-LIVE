@@ -9,6 +9,9 @@ import androidx.compose.runtime.State
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
@@ -65,7 +68,7 @@ data class SmoothRateBoxColors(
 
 /**
  * Animates BUY/SELL/BID/ASK pills using a SINGLE float tween (instead of 3 separate color tweens)
- * so direction flips stay silky-smooth at v2.0 60-120fps with minimal animation overhead.
+ * so direction flips stay silky-smooth at 60-120fps with minimal animation overhead.
  */
 @Composable
 fun rememberSmoothRateBoxColors(
@@ -82,8 +85,8 @@ fun rememberSmoothRateBoxColors(
 }
 
 /**
- * Draws the animated rate pill fill and hairline border strictly in the GPU draw phase
- * (zero recomposition, zero layout invalidation during color transitions).
+ * Draws a translucent Apple Liquid Glass rate capsule (frosted fill + top optical specular sheen
+ * + glowing hairline rim) strictly in the GPU draw phase with zero recomposition during ticks.
  */
 fun Modifier.smoothRateBoxSurface(
     colors: SmoothRateBoxColors,
@@ -94,24 +97,39 @@ fun Modifier.smoothRateBoxSurface(
     val redBg = terminalRateBoxBg(isDarkMode = colors.isDark, isDown = true)
     val greenBorder = terminalRateBoxBorderColor(isDarkMode = colors.isDark, isDown = false)
     val redBorder = terminalRateBoxBorderColor(isDarkMode = colors.isDark, isDown = true)
+    val topSheenColor = if (colors.isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.45f)
+
     return this.drawBehind {
         val t = colors.downProgress.value
         val r = cornerRadius.toPx()
         val cr = CornerRadius(r, r)
+        val strokePx = borderWidth.toPx()
+        val inset = strokePx * 0.5f
+
         drawRoundRect(
             color = lerp(greenBg, redBg, t),
             cornerRadius = cr
         )
         drawRoundRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(topSheenColor, Color.Transparent),
+                startY = 0f,
+                endY = (size.height * 0.56f).coerceAtLeast(1f)
+            ),
+            cornerRadius = cr
+        )
+        drawRoundRect(
             color = lerp(greenBorder, redBorder, t),
+            topLeft = Offset(inset, inset),
+            size = Size((size.width - strokePx).coerceAtLeast(0f), (size.height - strokePx).coerceAtLeast(0f)),
             cornerRadius = cr,
-            style = Stroke(width = borderWidth.toPx())
+            style = Stroke(width = strokePx)
         )
     }
 }
 
 /**
- * Intentionally lightweight pass-through to preserve exact v2.0 scroll smoothness
+ * Intentionally lightweight pass-through to preserve 60-120fps scroll smoothness
  * without spawning per-row LaunchedEffect/Animatable overlays every second.
  */
 @Composable

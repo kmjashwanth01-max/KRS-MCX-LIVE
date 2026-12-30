@@ -99,7 +99,7 @@ fun CityRatesClosedCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(
-                    if (isDark) TerminalSurfaceTokens.DarkRedBoxBg else TerminalSurfaceTokens.LightRedBoxBg
+                    if (isDark) Color(0x4AEF4444) else Color(0x24DC2626)
                 )
                 .padding(horizontal = 14.dp, vertical = 16.dp)
                 .testTag("city_rates_closed_notice"),

@@ -129,14 +129,14 @@ class BullionAppWidgetProvider : AppWidgetProvider() {
                 silverCentMetrics = silverCentChg,
                 inrMetrics = inrChg,
                 footerSpotText = footerStr,
-                goldTickMoveText = WidgetPriceTracker.formatTickDeltaLine(tickDeltas.gold999, twoDecimals = false, currencySymbol = "₹"),
-                silverTickMoveText = WidgetPriceTracker.formatTickDeltaLine(tickDeltas.silver1kg, twoDecimals = false, currencySymbol = "₹"),
-                goldCentTickMoveText = WidgetPriceTracker.formatTickDeltaLine(tickDeltas.spotGoldCent, twoDecimals = true, currencySymbol = "$"),
-                silverCentTickMoveText = WidgetPriceTracker.formatTickDeltaLine(tickDeltas.spotSilverCent, twoDecimals = true, currencySymbol = "$"),
-                goldTickDelta = tickDeltas.gold999,
-                silverTickDelta = tickDeltas.silver1kg,
-                goldCentTickDelta = tickDeltas.spotGoldCent,
-                silverCentTickDelta = tickDeltas.spotSilverCent
+                goldTickMoveText = WidgetPriceTracker.formatMovementLine(goldChg, twoDecimals = false, currencySymbol = "₹"),
+                silverTickMoveText = WidgetPriceTracker.formatMovementLine(silverChg, twoDecimals = false, currencySymbol = "₹"),
+                goldCentTickMoveText = WidgetPriceTracker.formatMovementLine(goldCentChg, twoDecimals = true, currencySymbol = "$"),
+                silverCentTickMoveText = WidgetPriceTracker.formatMovementLine(silverCentChg, twoDecimals = true, currencySymbol = "$"),
+                goldTickDelta = goldChg.change,
+                silverTickDelta = silverChg.change,
+                goldCentTickDelta = goldCentChg.change,
+                silverCentTickDelta = silverCentChg.change
             )
         }
 
@@ -197,7 +197,7 @@ class BullionAppWidgetProvider : AppWidgetProvider() {
                 lastValidSyncMs = lastValidSyncMs,
                 tickDeltas = tickDeltas
             )
-            val widgetSig = "$gold10gStr|$silver1kgStr|$goldCentStr|$silverCentStr|${marketStatus.badgeText}|${display.goldTickMoveText}|${display.silverTickMoveText}|${display.goldCentTickMoveText}|${display.silverCentTickMoveText}|${display.goldChgText}|${display.silverChgText}|${display.goldCentChgText}|${display.silverCentChgText}|${display.footerSpotText}|${sessionOpens.sessionDateKey}|${sessionOpens.gold999}|${sessionOpens.silver1kg}|${sessionOpens.spotGoldCent}|${sessionOpens.spotSilverCent}|${display.statusText}|$directions"
+            val widgetSig = "$gold10gStr|$silver1kgStr|$goldCentStr|$silverCentStr|${marketStatus.badgeText}|${display.goldTickMoveText}|${display.silverTickMoveText}|${display.goldCentTickMoveText}|${display.silverCentTickMoveText}|${display.goldChgText}|${display.silverChgText}|${display.goldCentChgText}|${display.silverCentChgText}|${display.footerSpotText}|${baselines.sessionDateKey}|${baselines.gold999}|${baselines.silver1kg}|${baselines.spotGoldCent}|${baselines.spotSilverCent}|${sessionOpens.sessionDateKey}|${sessionOpens.gold999}|${sessionOpens.silver1kg}|${sessionOpens.spotGoldCent}|${sessionOpens.spotSilverCent}|${display.statusText}|$directions"
             if (!forceRender && lastWidgetSignatures[appWidgetId] == widgetSig) {
                 return
             }

@@ -458,12 +458,24 @@ fun MainAppScreen(
     var topChromeHeightDp by remember { mutableStateOf(168.dp) }
     var bottomDockHeightDp by remember { mutableStateOf(88.dp) }
 
-    val screenBg = if (isDarkMode) TerminalDarkBg else TerminalLightBg
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(screenBg)
-    ) {
+    val anyModalOpen = showAlertModal ||
+        showSettingsModal ||
+        shouldShowUpdateModal ||
+        (isAdminAccount && showAdminV4PublishPrompt) ||
+        (showAnnouncementLaunchDialog && (launchPopupAnnouncements.isNotEmpty() || announcements.isNotEmpty())) ||
+        (isAdminAccount && showBannerDeleteConfirm) ||
+        ((isAdminAccount || isVerifiedCloudAdmin) && showMainAdminVerifyDialog) ||
+        marketDepthContractId != null ||
+        showCreateAccountFromTools
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        LiquidGlassAmbientBackdrop(isDarkMode = isDarkMode)
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .appleModalBackdropBlur(isActive = anyModalOpen)
+        ) {
         val dynamicContentPadding = remember(topChromeHeightDp, bottomDockHeightDp) {
                     PaddingValues(
                         start = 12.dp,
@@ -663,15 +675,24 @@ fun MainAppScreen(
                     }
                 }
 
-                // 2. PINNED SOLID TOP HEADER: JASHX AI Rights, K.R.S. Header, Clock/Weather & Market Status Banner
-                val headerSurfaceColor = if (isDarkMode) TerminalSecondaryBg else TerminalLightCard
-                val headerDividerColor = if (isDarkMode) TerminalDivider else TerminalLightDivider
+                // 2. PINNED APPLE LIQUID GLASS TOP HEADER: JASHX AI Rights, K.R.S. Header, Clock/Weather & Market Status Banner
+                val headerGlassBrush = remember(isDarkMode) {
+                    if (isDarkMode) {
+                        Brush.verticalGradient(
+                            colors = listOf(Color(0xDC080C16), Color(0xBD0D1422))
+                        )
+                    } else {
+                        Brush.verticalGradient(
+                            colors = listOf(Color(0xECFFFFFF), Color(0xD4F1F5F9))
+                        )
+                    }
+                }
                 Column(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
                         .zIndex(2f)
-                        .background(headerSurfaceColor)
+                        .background(headerGlassBrush)
                         .onSizeChanged { size ->
                             val measured = with(density) { size.height.toDp() }
                             if (measured > 40.dp && kotlin.math.abs((measured - topChromeHeightDp).value) > 1f) {
@@ -684,7 +705,6 @@ fun MainAppScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(headerSurfaceColor)
                             .statusBarsPadding()
                     ) {
                         // Top-Most Legal Attribution Strip
@@ -754,9 +774,9 @@ fun MainAppScreen(
                                 }
                             }
 
-                            // Right: Static "Powered By JASHX AI" Attribution Badge (JASHX AI tab removed for peak smoothness)
+                            // Right: Frosted Liquid Glass "Powered By JASHX AI" Attribution Badge
                             val badgeShape = remember { RoundedCornerShape(18.dp) }
-                            val badgeBg = if (isDarkMode) Color(0xFF1A1D24) else Color(0xFFFEF3C7)
+                            val badgeBg = if (isDarkMode) Color(0xA6161F30) else Color(0xCCFEF3C7)
                             val badgeBorder = if (isDarkMode) GoldPrimary.copy(alpha = 0.65f) else Color(0xFFD97706).copy(alpha = 0.7f)
                             Box(
                                 modifier = Modifier
@@ -850,41 +870,46 @@ fun MainAppScreen(
 
                     // Real-Time Market Status & Running Advertisement Banner
                     FloatingAdvertisementBannerHost(viewModel = viewModel)
-                    HorizontalDivider(
-                        color = headerDividerColor,
-                        thickness = 1.dp
+                    LiquidGlassDivider(
+                        accentTint = GoldPrimary,
+                        isDarkMode = isDarkMode
                     )
                 }
 
-                // 3. SOLID DOCKED BOTTOM NAVIGATION BAR: Material 3 Bar + Creator Attribution
-                val navBarColor = if (isDarkMode) TerminalSecondaryBg else TerminalLightCard
-                val navBorderColor = if (isDarkMode) TerminalDivider else TerminalLightDivider
-                Surface(
-                    color = navBarColor,
-                    shadowElevation = if (isDarkMode) 0.dp else 6.dp,
+                // 3. FLOATING APPLE LIQUID GLASS NAVIGATION DOCK + Creator Attribution
+                val dockShape = remember { RoundedCornerShape(26.dp) }
+                Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .zIndex(2f)
+                        .navigationBarsPadding()
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
                         .onSizeChanged { size ->
                             val measured = with(density) { size.height.toDp() }
                             if (measured > 40.dp && kotlin.math.abs((measured - bottomDockHeightDp).value) > 1f) {
                                 bottomDockHeightDp = measured
                             }
-                        }
+                        },
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .navigationBarsPadding()
+                            .liquidGlassSurface(
+                                shape = dockShape,
+                                isDarkMode = isDarkMode,
+                                accentTint = GoldPrimary,
+                                elevated = true,
+                                borderWidth = 1.dp,
+                                cornerRadiusDp = 26.dp
+                            )
                     ) {
-                        HorizontalDivider(color = navBorderColor, thickness = 1.dp)
-
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 56.dp)
-                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                                .heightIn(min = 54.dp)
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
                             horizontalArrangement = Arrangement.SpaceEvenly,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -954,11 +979,12 @@ fun MainAppScreen(
                             fontSize = 9.5.sp,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(bottom = 3.dp)
+                                .padding(bottom = 5.dp)
                                 .testTag("footer_attribution")
                         )
                     }
                 }
+        } // End blurred main dashboard layer when modal is active
 
             // Price Alert Configuration Dialog
             if (showAlertModal) {
@@ -1241,12 +1267,23 @@ private fun TerminalNavDockItem(
         isDarkMode -> TextMutedSecondary
         else -> TitaniumLightTextSecondary
     }
-    val pillBg = if (selected) {
-        if (isDarkMode) GoldPrimary.copy(alpha = 0.16f) else GoldPrimary.copy(alpha = 0.20f)
+    val pillBrush = remember(selected, isDarkMode) {
+        if (selected) {
+            if (isDarkMode) {
+                Brush.verticalGradient(listOf(GoldPrimary.copy(alpha = 0.28f), GoldPrimary.copy(alpha = 0.12f)))
+            } else {
+                Brush.verticalGradient(listOf(GoldPrimary.copy(alpha = 0.34f), GoldPrimary.copy(alpha = 0.16f)))
+            }
+        } else {
+            Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
+        }
+    }
+    val pillBorder = if (selected) {
+        if (isDarkMode) Color.White.copy(alpha = 0.28f) else GoldLightMode.copy(alpha = 0.45f)
     } else {
         Color.Transparent
     }
-    val pillShape = RoundedCornerShape(14.dp)
+    val pillShape = RoundedCornerShape(16.dp)
 
     Column(
         modifier = modifier
@@ -1265,9 +1302,13 @@ private fun TerminalNavDockItem(
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .clip(RoundedCornerShape(12.dp))
-                .background(pillBg)
-                .padding(horizontal = 10.dp, vertical = 3.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(pillBrush, RoundedCornerShape(14.dp))
+                .then(
+                    if (selected) Modifier.border(0.75.dp, pillBorder, RoundedCornerShape(14.dp))
+                    else Modifier
+                )
+                .padding(horizontal = 12.dp, vertical = 3.dp)
         ) {
             icon(tint)
         }
@@ -1413,8 +1454,21 @@ private fun TerminalHeaderIconButton(
     testTag: String,
     content: @Composable BoxScope.() -> Unit
 ) {
-    val bgColor = if (isDarkMode) TerminalCardElevated else TerminalLightBg
-    val borderColor = if (isDarkMode) TerminalDivider else TerminalLightDivider
+    val bgBrush = remember(isDarkMode) {
+        if (isDarkMode) {
+            Brush.verticalGradient(listOf(Color(0xBA242D3F), Color(0x9E141B27)))
+        } else {
+            Brush.verticalGradient(listOf(Color(0xE6FFFFFF), Color(0xCCE8EEF6)))
+        }
+    }
+    val borderBrush = remember(isDarkMode) {
+        Brush.linearGradient(
+            listOf(
+                Color.White.copy(alpha = if (isDarkMode) 0.36f else 0.95f),
+                if (isDarkMode) Color.White.copy(alpha = 0.10f) else Color(0xFF94A3B8).copy(alpha = 0.30f)
+            )
+        )
+    }
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
@@ -1428,8 +1482,8 @@ private fun TerminalHeaderIconButton(
             modifier = Modifier
                 .size(34.dp)
                 .clip(CircleShape)
-                .background(bgColor, CircleShape)
-                .border(1.dp, borderColor, CircleShape),
+                .background(bgBrush, CircleShape)
+                .border(0.9.dp, borderBrush, CircleShape),
             content = content
         )
     }
@@ -1595,10 +1649,9 @@ private fun SettingsDialogHost(
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(if (isDarkMode) TerminalDarkBg else TerminalLightBg)
+            modifier = Modifier.fillMaxSize()
         ) {
+            LiquidGlassAmbientBackdrop(isDarkMode = isDarkMode)
             Scaffold(
                 topBar = {
                     TopAppBar(
@@ -1620,7 +1673,7 @@ private fun SettingsDialogHost(
                             }
                         },
                         colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = if (isDarkMode) TerminalSecondaryBg else TerminalLightCard
+                            containerColor = if (isDarkMode) Color(0xCC0A0F1A) else Color(0xE0FFFFFF)
                         )
                     )
                 },

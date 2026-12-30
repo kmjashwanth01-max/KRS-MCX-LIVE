@@ -39,31 +39,26 @@ fun SpotRatesCentTableView(
     modifier: Modifier = Modifier
 ) {
     val isDark = LocalIsDarkTheme.current
-    val tableBorderColor = if (isDark) {
-        BullionYellow.copy(alpha = 0.28f)
-    } else {
-        Color(0xFFD97706).copy(alpha = 0.35f)
-    }
-    val headerBgColor = BullionYellow
     val headerTextColor = Color(0xFF0B0F17)
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .terminalSurface(
-                shape = RoundedCornerShape(20.dp),
+            .liquidGlassSurface(
+                shape = RoundedCornerShape(22.dp),
                 isDarkMode = isDark,
                 accentTint = BullionYellow,
                 elevated = true,
-                borderWidth = 1.dp
+                borderWidth = 1.dp,
+                cornerRadiusDp = 22.dp
             )
             .testTag("spot_rates_cent_table_view")
     ) {
-        // Table Header (Always Yellow with SPOT CENT (1s) | BID | ASK | H|L)
+        // Liquid Gold Glass Header (SPOT CENT (1s) | BID | ASK | H|L)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(headerBgColor)
+                .liquidGlassGoldHeader(isDarkMode = isDark)
                 .padding(vertical = 10.dp, horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -101,12 +96,7 @@ fun SpotRatesCentTableView(
             )
         }
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(0.75.dp)
-                .background(tableBorderColor)
-        )
+        LiquidGlassDivider(accentTint = BullionYellow, isDarkMode = isDark)
 
         // Row 1: GOLD CENT ($) (Always shows latest / last-updated rate)
         SpotRateCentRowItem(
@@ -122,12 +112,7 @@ fun SpotRatesCentTableView(
             isSilverAccent = false
         )
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(0.75.dp)
-                .background(tableBorderColor)
-        )
+        LiquidGlassDivider(accentTint = BullionYellow, isDarkMode = isDark)
 
         // Row 2: SILVER CENT ($) (Always shows latest / last-updated rate)
         SpotRateCentRowItem(
@@ -143,12 +128,7 @@ fun SpotRatesCentTableView(
             isSilverAccent = true
         )
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(0.75.dp)
-                .background(tableBorderColor)
-        )
+        LiquidGlassDivider(accentTint = BullionYellow, isDarkMode = isDark)
 
         // Row 3: INR(₹) (Always shows latest / last-updated rate)
         SpotRateCentRowItem(

@@ -142,8 +142,8 @@ class GoldGraphAppWidgetProvider : AppWidgetProvider() {
                 badgeText = "● ${statusMode.label}",
                 displayDirection = displayDir,
                 changeMetrics = metrics,
-                tickMoveText = WidgetPriceTracker.formatTickDeltaLine(tickDeltas.gold999, twoDecimals = false, currencySymbol = "₹"),
-                tickDelta = tickDeltas.gold999
+                tickMoveText = WidgetPriceTracker.formatMovementLine(metrics, twoDecimals = false, currencySymbol = "₹"),
+                tickDelta = metrics.change
             )
         }
 

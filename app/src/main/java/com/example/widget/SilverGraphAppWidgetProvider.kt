@@ -127,8 +127,8 @@ class SilverGraphAppWidgetProvider : AppWidgetProvider() {
                 badgeText = "● ${statusMode.label}",
                 displayDirection = displayDir,
                 changeMetrics = metrics,
-                tickMoveText = WidgetPriceTracker.formatTickDeltaLine(tickDeltas.silver1kg, twoDecimals = false, currencySymbol = "₹"),
-                tickDelta = tickDeltas.silver1kg
+                tickMoveText = WidgetPriceTracker.formatMovementLine(metrics, twoDecimals = false, currencySymbol = "₹"),
+                tickDelta = metrics.change
             )
         }
 

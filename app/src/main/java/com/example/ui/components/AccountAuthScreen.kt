@@ -295,9 +295,9 @@ fun AccountAuthScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(TerminalDarkBg)
             .testTag("account_auth_screen")
     ) {
+        LiquidGlassAmbientBackdrop(isDarkMode = true)
         Column(
             modifier = Modifier
                 .fillMaxSize()

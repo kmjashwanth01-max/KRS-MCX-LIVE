@@ -265,29 +265,29 @@ class WidgetPriceTrackerRobolectricTest {
         composeRule.onNodeWithTag("promo_weekend_indicative_banner").assertDoesNotExist()
 
         assertEquals("Open: ₹132,900", readText("promo_gold_open"))
-        assertEquals("• ₹0", readText("promo_gold_move"))
+        assertEquals("▲ +₹1,910 (+1.44%)", readText("promo_gold_move"))
         composeRule.onNodeWithTag("promo_gold_close", useUnmergedTree = true).assertDoesNotExist()
 
         assertEquals("Open: ₹165,900", readText("promo_silver_open"))
-        assertEquals("• ₹0", readText("promo_silver_move"))
+        assertEquals("▼ -₹200 (-0.12%)", readText("promo_silver_move"))
         composeRule.onNodeWithTag("promo_silver_close", useUnmergedTree = true).assertDoesNotExist()
 
         assertEquals("Open: $4,055.00", readText("promo_gold_cent_open"))
-        assertEquals("• $0.00", readText("promo_gold_cent_move"))
+        assertEquals("▲ +$22.10 (+0.55%)", readText("promo_gold_cent_move"))
         composeRule.onNodeWithTag("promo_gold_cent_close", useUnmergedTree = true).assertDoesNotExist()
 
         assertEquals("Open: $52.00", readText("promo_silver_cent_open"))
-        assertEquals("• $0.00", readText("promo_silver_cent_move"))
+        assertEquals("• $0.00 (0.00%)", readText("promo_silver_cent_move"))
         composeRule.onNodeWithTag("promo_silver_cent_close", useUnmergedTree = true).assertDoesNotExist()
 
         assertEquals("Open: ₹164,600", readText("promo_mcx_silver_open"))
-        assertEquals("• ₹0", readText("promo_mcx_silver_move"))
+        assertEquals("• ₹0 (0.00%)", readText("promo_mcx_silver_move"))
         composeRule.onNodeWithTag("promo_mcx_silver_close", useUnmergedTree = true).assertDoesNotExist()
         assertEquals("Open: ₹165,900", readText("promo_phys_silver_open"))
-        assertEquals("• ₹0", readText("promo_phys_silver_move"))
+        assertEquals("▼ -₹200 (-0.12%)", readText("promo_phys_silver_move"))
         composeRule.onNodeWithTag("promo_phys_silver_close", useUnmergedTree = true).assertDoesNotExist()
         assertEquals("Open: $52.00", readText("promo_cent_silver_open"))
-        assertEquals("• $0.00", readText("promo_cent_silver_move"))
+        assertEquals("• $0.00 (0.00%)", readText("promo_cent_silver_move"))
         composeRule.onNodeWithTag("promo_cent_silver_close", useUnmergedTree = true).assertDoesNotExist()
         composeRule.onNodeWithTag("home_share_apk_btn", useUnmergedTree = true).assertDoesNotExist()
         composeRule.onNodeWithTag("home_save_apk_btn", useUnmergedTree = true).assertDoesNotExist()
@@ -346,27 +346,40 @@ class WidgetPriceTrackerRobolectricTest {
         assertEquals(85.0, deltasFlat.gold999, 0.01)
         assertEquals(-120.0, deltasFlat.silver1kg, 0.01)
 
+        val baselines = MarketOpenBaselines(
+            sessionDateKey = dateKey,
+            gold999 = feed0.goldBarRate10g,
+            silver1kg = feed0.silverBarRate1kg,
+            mcxGold = feed0.mcxGoldLtp,
+            mcxSilver = feed0.mcxSilverLtp,
+            spotGoldCent = feed0.spotGoldBid,
+            spotSilverCent = feed0.spotSilverBid,
+            spotInr = feed0.spotInrBid
+        )
+
         val bullionDisplay = BullionAppWidgetProvider.formatBullionRatesForWidget(
             feed = feed1,
             marketOpen = true,
             directions = dirsFlat,
+            baselines = baselines,
             tickDeltas = deltasFlat
         )
-        assertEquals("▲ +₹85", bullionDisplay.goldTickMoveText)
-        assertEquals("▼ -₹120", bullionDisplay.silverTickMoveText)
-        assertEquals("▲ +$1.25", bullionDisplay.goldCentTickMoveText)
-        assertEquals("▼ -$0.35", bullionDisplay.silverCentTickMoveText)
+        assertEquals("▲ +₹85.00 (+0.06%)", bullionDisplay.goldTickMoveText)
+        assertEquals("▼ -₹120 (-0.06%)", bullionDisplay.silverTickMoveText)
+        assertEquals("▲ +$1.25 (+0.03%)", bullionDisplay.goldCentTickMoveText)
+        assertEquals("▼ -$0.35 (-0.67%)", bullionDisplay.silverCentTickMoveText)
 
         val silverDisplay = SilverAppWidgetProvider.formatSilverRatesForWidget(
             feed = feed1,
             marketOpen = true,
             physicalOpen = true,
             directions = dirsFlat,
+            baselines = baselines,
             tickDeltas = deltasFlat
         )
-        assertEquals("▼ -₹95", silverDisplay.mcxTickMoveText)
-        assertEquals("▼ -₹120", silverDisplay.physicalTickMoveText)
-        assertEquals("▼ -$0.35", silverDisplay.centTickMoveText)
+        assertEquals("▼ -₹95.00 (-0.05%)", silverDisplay.mcxTickMoveText)
+        assertEquals("▼ -₹120 (-0.06%)", silverDisplay.physicalTickMoveText)
+        assertEquals("▼ -$0.35 (-0.67%)", silverDisplay.centTickMoveText)
 
         // Verify 1-second graph history updates cleanly at 1000ms intervals
         val goldPtsBefore = WidgetPriceTracker.loadGraphHistory(ctx, "gold_999").size
@@ -386,19 +399,21 @@ class WidgetPriceTrackerRobolectricTest {
         val goldGraphDisplay = GoldGraphAppWidgetProvider.formatGoldGraphDisplay(
             feed = feed1,
             directions = dirs1,
+            baselines = baselines,
             points = goldPts,
             tickDeltas = deltas1
         )
-        assertEquals("▲ +₹85", goldGraphDisplay.tickMoveText)
+        assertEquals("▲ +₹85.00 (+0.06%)", goldGraphDisplay.tickMoveText)
         assertEquals(85.0, goldGraphDisplay.tickDelta, 0.01)
 
         val silverGraphDisplay = SilverGraphAppWidgetProvider.formatSilverGraphDisplay(
             feed = feed1,
             directions = dirs1,
+            baselines = baselines,
             points = silverPts,
             tickDeltas = deltas1
         )
-        assertEquals("▼ -₹120", silverGraphDisplay.tickMoveText)
+        assertEquals("▼ -₹120 (-0.06%)", silverGraphDisplay.tickMoveText)
         assertEquals(-120.0, silverGraphDisplay.tickDelta, 0.01)
 
         val goldBitmap = WidgetGraphBitmapRenderer.renderGraphBitmap(
@@ -2048,6 +2063,167 @@ class WidgetPriceTrackerRobolectricTest {
             .performScrollTo()
             .assertIsDisplayed()
             .assertTextEquals("Open: ₹149,500")
+    }
+
+    @Test
+    fun allWidgets_displayCorrectDailyPriceChangeFromYesterdayNightClosingPrice() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        WidgetPriceTracker.resetForTesting(ctx)
+
+        val day1Key = "2026-12-29"
+        val day2Key = "2026-12-30"
+
+        // 1. Yesterday night final live closing prices: Silver 1kg = 150,000, Gold 999 = 128,000
+        val yesterdayNightClose = VijayBullionFeed(
+            goldBarRate10g = 128000.0,
+            silverBarRate1kg = 150000.0,
+            mcxGoldLtp = 127500.0,
+            mcxSilverLtp = 149000.0,
+            spotGoldBid = 3500.00,
+            spotSilverBid = 41.00,
+            spotInrBid = 85.00,
+            hasPhysicalBullionQuotes = true,
+            isBroadcastOpen = true,
+            isServerExplicitlyClosed = false,
+            isOfflineFeedActive = false,
+            hasPrimaryLiveGold = true,
+            hasPrimaryLiveSilver = true
+        )
+        WidgetPriceTracker.updateWithFeed(ctx, yesterdayNightClose, markRealApi = true, sessionDateKey = day1Key)
+
+        // Overnight offline/after-hours quote must NOT corrupt yesterday night's final closing baseline
+        val overnightOffline = yesterdayNightClose.copy(
+            goldBarRate10g = 128900.0,
+            silverBarRate1kg = 151200.0,
+            isBroadcastOpen = false,
+            isServerExplicitlyClosed = true,
+            isOfflineFeedActive = true
+        )
+        WidgetPriceTracker.updateWithFeed(ctx, overnightOffline, markRealApi = true, sessionDateKey = day1Key)
+        WidgetPriceTracker.updateWithFeed(ctx, overnightOffline, markRealApi = true, sessionDateKey = day2Key)
+
+        // 2. Today morning opening price: Silver 1kg opens at 153,000 (+3,000 vs 150,000 yesterday close!)
+        val todayOpenFeed = yesterdayNightClose.copy(
+            goldBarRate10g = 129500.0,
+            silverBarRate1kg = 153000.0,
+            mcxGoldLtp = 128500.0,
+            mcxSilverLtp = 152000.0,
+            spotGoldBid = 3525.00,
+            spotSilverBid = 42.00,
+            hasPrimaryLiveGold = true,
+            hasPrimaryLiveSilver = true
+        )
+        val dirsOpen = WidgetPriceTracker.updateWithFeed(ctx, todayOpenFeed, markRealApi = true, sessionDateKey = day2Key)
+        val baselines = WidgetPriceTracker.loadSessionBaselines(ctx)
+        val opens = WidgetPriceTracker.loadSessionOpenPrices(ctx)
+
+        assertEquals(day2Key, baselines.sessionDateKey)
+        assertEquals(150000.0, baselines.silver1kg, 0.01)
+        assertEquals(153000.0, opens.silver1kg, 0.01)
+        assertEquals(128000.0, baselines.gold999, 0.01)
+        assertEquals(129500.0, opens.gold999, 0.01)
+
+        // Verify ALL 4 AppWidgets display exact +₹3,000 (+2.00%) for Silver and +₹1,500 (+1.17%) for Gold
+        val bullionDisplay = BullionAppWidgetProvider.formatBullionRatesForWidget(
+            feed = todayOpenFeed,
+            marketOpen = true,
+            directions = dirsOpen,
+            baselines = baselines,
+            sessionOpens = opens
+        )
+        assertEquals("▲ +₹3,000 (+2.00%)", bullionDisplay.silverTickMoveText)
+        assertEquals(3000.0, bullionDisplay.silverTickDelta, 0.01)
+        assertEquals("▲ +₹1,500 (+1.17%)", bullionDisplay.goldTickMoveText)
+        assertEquals(1500.0, bullionDisplay.goldTickDelta, 0.01)
+        assertEquals("▲ +$25.00 (+0.71%)", bullionDisplay.goldCentTickMoveText)
+        assertEquals("▲ +$1.00 (+2.44%)", bullionDisplay.silverCentTickMoveText)
+
+        val silverDisplay = SilverAppWidgetProvider.formatSilverRatesForWidget(
+            feed = todayOpenFeed,
+            marketOpen = true,
+            physicalOpen = true,
+            directions = dirsOpen,
+            baselines = baselines,
+            sessionOpens = opens
+        )
+        assertEquals("▲ +₹3,000 (+2.01%)", silverDisplay.mcxTickMoveText)
+        assertEquals("▲ +₹3,000 (+2.00%)", silverDisplay.physicalTickMoveText)
+        assertEquals("▲ +$1.00 (+2.44%)", silverDisplay.centTickMoveText)
+        assertEquals(3000.0, silverDisplay.physicalTickDelta, 0.01)
+
+        val goldGraphDisplay = GoldGraphAppWidgetProvider.formatGoldGraphDisplay(
+            feed = todayOpenFeed,
+            directions = dirsOpen,
+            baselines = baselines,
+            sessionOpens = opens
+        )
+        assertEquals("▲ +₹1,500 (+1.17%)", goldGraphDisplay.tickMoveText)
+        assertEquals(1500.0, goldGraphDisplay.tickDelta, 0.01)
+
+        val silverGraphDisplay = SilverGraphAppWidgetProvider.formatSilverGraphDisplay(
+            feed = todayOpenFeed,
+            directions = dirsOpen,
+            baselines = baselines,
+            sessionOpens = opens
+        )
+        assertEquals("▲ +₹3,000 (+2.00%)", silverGraphDisplay.tickMoveText)
+        assertEquals(3000.0, silverGraphDisplay.tickDelta, 0.01)
+
+        // Verify live drop below yesterday's closing price (150,000 -> 149,000 => ▼ -₹1,000 (-0.67%))
+        val dropFeed = todayOpenFeed.copy(silverBarRate1kg = 149000.0)
+        val dropSilverGraph = SilverGraphAppWidgetProvider.formatSilverGraphDisplay(
+            feed = dropFeed,
+            directions = dirsOpen,
+            baselines = baselines,
+            sessionOpens = opens
+        )
+        assertEquals("▼ -₹1,000 (-0.67%)", dropSilverGraph.tickMoveText)
+        assertEquals(-1000.0, dropSilverGraph.tickDelta, 0.01)
+
+        // Verify HomeScreenWidgetPromoCard previews show the exact same +₹3,000 (+2.00%)
+        val goldContract = CommodityContract(
+            id = "gold_999", symbol = "GOLD 999", name = "Gold 999", expiry = "SPOT",
+            type = CommodityType.GOLD, unit = ContractUnit.TEN_GRAMS,
+            ltp = 129500.0, previousClose = 128000.0, high = 129500.0, low = 129500.0, open = 129500.0,
+            volume = 100L, openInterest = 100L, bidPrice = 129500.0, bidQty = 1, askPrice = 129500.0, askQty = 1
+        )
+        val silverContract = CommodityContract(
+            id = "silver_1kg", symbol = "SILVER 1KG", name = "Silver 1kg", expiry = "SPOT",
+            type = CommodityType.SILVER, unit = ContractUnit.KILOGRAM,
+            ltp = 153000.0, previousClose = 150000.0, high = 153000.0, low = 153000.0, open = 153000.0,
+            volume = 100L, openInterest = 100L, bidPrice = 153000.0, bidQty = 1, askPrice = 153000.0, askQty = 1
+        )
+        val mcxSilverContract = silverContract.copy(
+            id = "mcx_silver", symbol = "SILVERMCX", name = "Silver MCX",
+            ltp = 152000.0, previousClose = 149000.0, open = 152000.0, bidPrice = 152000.0, askPrice = 152000.0
+        )
+
+        composeRule.setContent {
+            KrsBullionTheme(darkTheme = true) {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    HomeScreenWidgetPromoCard(
+                        goldContract = goldContract,
+                        silverContract = silverContract,
+                        mcxSilverContract = mcxSilverContract,
+                        isMarketOpen = true,
+                        isPhysicalBullionOpen = true
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("promo_gold_move", useUnmergedTree = true)
+            .performScrollTo().assertTextEquals("▲ +₹1,500 (+1.17%)")
+        composeRule.onNodeWithTag("promo_silver_move", useUnmergedTree = true)
+            .performScrollTo().assertTextEquals("▲ +₹3,000 (+2.00%)")
+        composeRule.onNodeWithTag("promo_mcx_silver_move", useUnmergedTree = true)
+            .performScrollTo().assertTextEquals("▲ +₹3,000 (+2.01%)")
+        composeRule.onNodeWithTag("promo_phys_silver_move", useUnmergedTree = true)
+            .performScrollTo().assertTextEquals("▲ +₹3,000 (+2.00%)")
+        composeRule.onNodeWithTag("gold_graph_widget_preview_move", useUnmergedTree = true)
+            .performScrollTo().assertTextEquals("▲ +₹1,500 (+1.17%)")
+        composeRule.onNodeWithTag("silver_graph_widget_preview_move", useUnmergedTree = true)
+            .performScrollTo().assertTextEquals("▲ +₹3,000 (+2.00%)")
     }
 }
 

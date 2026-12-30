@@ -79,11 +79,11 @@ fun FloatingAdvertisementBanner(
     val isDark = LocalIsDarkTheme.current
     val topBarBg = when (marketStatusMode) {
         com.example.model.MarketStatusMode.LIVE_MARKET ->
-            if (isDark) Color(0xFF0A2616) else Color(0xFFD1FAE5)
+            if (isDark) Color(0x960A2818) else Color(0xC8D1FAE5)
         com.example.model.MarketStatusMode.DATA_DELAYED ->
-            if (isDark) Color(0xFF2B1807) else Color(0xFFFEF3C7)
+            if (isDark) Color(0x962B1A08) else Color(0xC8FEF3C7)
         com.example.model.MarketStatusMode.MARKET_CLOSED ->
-            if (isDark) Color(0xFF2E0B10) else Color(0xFFFEE2E2)
+            if (isDark) Color(0x962E0B12) else Color(0xC8FEE2E2)
     }
 
     val accentColor = when (marketStatusMode) {
@@ -93,16 +93,16 @@ fun FloatingAdvertisementBanner(
     }
 
     val pillBgColor = when (marketStatusMode) {
-        com.example.model.MarketStatusMode.LIVE_MARKET -> Color(0xFF0D5426)
-        com.example.model.MarketStatusMode.DATA_DELAYED -> Color(0xFF66330A)
-        com.example.model.MarketStatusMode.MARKET_CLOSED -> Color(0xFF8B1212)
+        com.example.model.MarketStatusMode.LIVE_MARKET -> Color(0xDF0D5426)
+        com.example.model.MarketStatusMode.DATA_DELAYED -> Color(0xDF66330A)
+        com.example.model.MarketStatusMode.MARKET_CLOSED -> Color(0xDF8B1212)
     }
 
     val marqueeBg = when (marketStatusMode) {
         com.example.model.MarketStatusMode.LIVE_MARKET ->
-            if (isDark) Color(0xFF082012) else Color(0xFFBBF7D0)
+            if (isDark) Color(0x88071E12) else Color(0xB8BBF7D0)
         else ->
-            if (isDark) Color(0xFF24090D) else Color(0xFFFECACA)
+            if (isDark) Color(0x8824090E) else Color(0xB8FECACA)
     }
 
     val marqueeAccentColor = when (marketStatusMode) {
@@ -171,6 +171,14 @@ fun FloatingAdvertisementBanner(
     val pillShape = remember { RoundedCornerShape(10.dp) }
     val badgeShape = remember { RoundedCornerShape(8.dp) }
     val liveChipShape = remember { RoundedCornerShape(5.dp) }
+    val bannerBorderBrush = remember(isDark, accentColor) {
+        androidx.compose.ui.graphics.Brush.linearGradient(
+            listOf(
+                Color.White.copy(alpha = if (isDark) 0.30f else 0.90f),
+                accentColor.copy(alpha = 0.45f)
+            )
+        )
+    }
 
     Column(
         modifier = modifier
@@ -178,7 +186,7 @@ fun FloatingAdvertisementBanner(
             .padding(horizontal = 8.dp)
             .clip(bannerShape)
             .background(topBarBg, bannerShape)
-            .border(0.85.dp, accentColor.copy(alpha = 0.42f), bannerShape)
+            .border(0.9.dp, bannerBorderBrush, bannerShape)
             .clickable {
                 try {
                     val intent = Intent(Intent.ACTION_SENDTO).apply {
