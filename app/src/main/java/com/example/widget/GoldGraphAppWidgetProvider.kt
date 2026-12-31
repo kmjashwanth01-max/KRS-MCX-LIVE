@@ -113,10 +113,10 @@ class GoldGraphAppWidgetProvider : AppWidgetProvider() {
             val displayDir = WidgetPriceTracker.resolveDisplayDirection(
                 tickDir = directions.gold999,
                 currentPrice = price,
-                previousClosePrice = prevClose,
+                previousClosePrice = open,
                 openPrice = open
             )
-            val metrics = WidgetPriceTracker.computePriceChange(price, prevClose)
+            val metrics = WidgetPriceTracker.computePriceChange(price, open)
             val compactTime = WidgetPriceTracker.formatCompactIstTime(lastValidSyncMs)
             val statusStr = when (statusMode) {
                 MarketStatusMode.DATA_DELAYED ->
@@ -168,6 +168,8 @@ class GoldGraphAppWidgetProvider : AppWidgetProvider() {
             val mode = marketStatus.mode
             val currentSessionKey = WidgetPriceTracker.getTradingSessionDateKey()
             val baselines = WidgetPriceTracker.loadSessionBaselines(context)
+                .takeIf { it.sessionDateKey == currentSessionKey }
+                ?: MarketOpenBaselines()
             val sessionOpens = WidgetPriceTracker.loadSessionOpenPrices(context)
                 .takeIf { it.sessionDateKey == currentSessionKey }
                 ?: SessionOpenPrices()
@@ -242,7 +244,7 @@ class GoldGraphAppWidgetProvider : AppWidgetProvider() {
                 WidgetGraphBitmapRenderer.renderGraphBitmap(
                     points = history,
                     currentPrice = feed.goldBarRate10g,
-                    prevClose = prevClose,
+                    prevClose = openPrice,
                     openPrice = openPrice,
                     direction = display.displayDirection,
                     frameBorderColor = Color.argb(135, 255, 215, 0)

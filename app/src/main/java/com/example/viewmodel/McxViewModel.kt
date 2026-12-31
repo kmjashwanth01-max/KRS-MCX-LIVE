@@ -85,6 +85,11 @@ class McxViewModel(application: Application? = null) : AndroidViewModel(applicat
     val liveIstClock: StateFlow<String> = repository.liveIstClock
     val marketSessionDetail: StateFlow<String> = repository.marketSessionDetail
     val priceAlerts: StateFlow<List<com.example.data.ActivePriceAlert>> = repository.priceAlerts
+    val aiPriceMonitorState: StateFlow<com.example.data.AiPriceMonitorState> = com.example.data.AiPriceMonitor.state
+
+    fun triggerAiPriceAudit() {
+        com.example.data.AiPriceMonitor.triggerManualAudit()
+    }
 
     private val _selectedContractId = MutableStateFlow("gold_999")
     val selectedContractId: StateFlow<String> = _selectedContractId.asStateFlow()

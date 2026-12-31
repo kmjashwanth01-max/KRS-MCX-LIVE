@@ -67,6 +67,9 @@ class KrsApplication : Application() {
                 com.example.ui.components.prewarmPromoDiskSnapshot(this@KrsApplication)
             }
             runCatching {
+                com.example.data.AiPriceMonitor.ensureAlwaysActive(this@KrsApplication)
+            }
+            runCatching {
                 NotificationHelper.createNotificationChannel(this@KrsApplication)
                 com.example.util.MarketSessionAlertScheduler.scheduleNextAlerts(this@KrsApplication)
                 com.example.util.MarketSessionAlertScheduler.checkAndDispatchDueSessionAlert(this@KrsApplication)

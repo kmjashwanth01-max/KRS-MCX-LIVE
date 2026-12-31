@@ -108,10 +108,15 @@ fun prewarmPromoDiskSnapshot(context: Context) {
     if (cachedPromoDiskSnapshot != null) return
     runCatching {
         val appCtx = context.applicationContext
+        val currentSessionKey = WidgetPriceTracker.getTradingSessionDateKey()
         cachedPromoDiskSnapshot = PromoDiskSnapshot(
             lastFeed = WidgetPriceTracker.loadLastFeed(appCtx),
-            baselines = WidgetPriceTracker.loadSessionBaselines(appCtx),
-            sessionOpens = WidgetPriceTracker.loadSessionOpenPrices(appCtx),
+            baselines = WidgetPriceTracker.loadSessionBaselines(appCtx)
+                .takeIf { it.sessionDateKey == currentSessionKey }
+                ?: com.example.widget.MarketOpenBaselines(),
+            sessionOpens = WidgetPriceTracker.loadSessionOpenPrices(appCtx)
+                .takeIf { it.sessionDateKey == currentSessionKey }
+                ?: com.example.widget.SessionOpenPrices(),
             indicative = WidgetPriceTracker.loadIndicativeRates(appCtx),
             syncMs = WidgetPriceTracker.getLastValidSyncMs(appCtx),
             goldHistory = WidgetPriceTracker.loadGraphHistory(appCtx, "gold_999"),
@@ -192,14 +197,16 @@ private fun rememberPromoDiskSnapshot(
     val context = LocalContext.current
     val currentSessionKey = WidgetPriceTracker.getTradingSessionDateKey()
     val liveOpens = WidgetPriceTracker.loadSessionOpenPrices(context)
+        .takeIf { it.sessionDateKey == currentSessionKey }
+        ?: com.example.widget.SessionOpenPrices()
     val liveBaselines = WidgetPriceTracker.loadSessionBaselines(context)
+        .takeIf { it.sessionDateKey == currentSessionKey }
+        ?: com.example.widget.MarketOpenBaselines()
     val liveSyncMs = WidgetPriceTracker.getLastValidSyncMs(context)
     val initial = cachedPromoDiskSnapshot
     val sessionStale = initial != null && (
         initial.sessionOpens != liveOpens ||
             initial.baselines != liveBaselines ||
-            initial.sessionOpens.sessionDateKey != currentSessionKey ||
-            initial.baselines.sessionDateKey != currentSessionKey ||
             liveSyncMs > initial.syncMs
         )
     val shouldLoad = initial == null ||
@@ -226,8 +233,12 @@ private fun rememberPromoDiskSnapshot(
         val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             PromoDiskSnapshot(
                 lastFeed = WidgetPriceTracker.loadLastFeed(context),
-                baselines = WidgetPriceTracker.loadSessionBaselines(context),
-                sessionOpens = WidgetPriceTracker.loadSessionOpenPrices(context),
+                baselines = WidgetPriceTracker.loadSessionBaselines(context)
+                    .takeIf { it.sessionDateKey == currentSessionKey }
+                    ?: com.example.widget.MarketOpenBaselines(),
+                sessionOpens = WidgetPriceTracker.loadSessionOpenPrices(context)
+                    .takeIf { it.sessionDateKey == currentSessionKey }
+                    ?: com.example.widget.SessionOpenPrices(),
                 indicative = if (!hasIndicative) WidgetPriceTracker.loadIndicativeRates(context) else initial?.indicative,
                 syncMs = WidgetPriceTracker.getLastValidSyncMs(context),
                 goldHistory = if (needGoldHistory) WidgetPriceTracker.loadGraphHistory(context, "gold_999") else initial?.goldHistory.orEmpty(),
@@ -500,7 +511,7 @@ fun BullionRatesWidgetPromoCard(
                         val goldVal = goldContract?.ltp ?: persistedFeed?.goldBarRate10g ?: 126650.0
                         val goldPrevClose = resolvePreviousClosePrice(goldContract, baselines.gold999, goldVal)
                         val goldOpenVal = resolveOpenPrice(goldContract, sessionOpens.gold999, goldVal)
-                        val goldColor = tickColor(goldTick, goldVal, goldPrevClose, goldOpenVal)
+                        val goldColor = tickColor(goldTick, goldVal, goldOpenVal, goldOpenVal)
                         Column(
                             modifier = Modifier
                                 .weight(1f)
@@ -518,7 +529,7 @@ fun BullionRatesWidgetPromoCard(
                                 fontWeight = FontWeight.ExtraBold,
                                 modifier = Modifier.testTag("promo_gold_price")
                             )
-                            val goldMetrics = WidgetPriceTracker.computePriceChange(goldVal, goldPrevClose)
+                            val goldMetrics = WidgetPriceTracker.computePriceChange(goldVal, goldOpenVal)
                             Text(
                                 text = WidgetPriceTracker.formatMovementLine(goldMetrics, twoDecimals = false, currencySymbol = "₹"),
                                 color = Color(WidgetPriceTracker.colorForTickDelta(goldMetrics.change)),
@@ -545,7 +556,7 @@ fun BullionRatesWidgetPromoCard(
                         val silverVal = silverContract?.ltp ?: persistedFeed?.silverBarRate1kg ?: 153611.0
                         val silverPrevClose = resolvePreviousClosePrice(silverContract, baselines.silver1kg, silverVal)
                         val silverOpenVal = resolveOpenPrice(silverContract, sessionOpens.silver1kg, silverVal)
-                        val silverColor = tickColor(silverTick, silverVal, silverPrevClose, silverOpenVal)
+                        val silverColor = tickColor(silverTick, silverVal, silverOpenVal, silverOpenVal)
                         Column(
                             modifier = Modifier
                                 .weight(1f)
@@ -563,7 +574,7 @@ fun BullionRatesWidgetPromoCard(
                                 fontWeight = FontWeight.ExtraBold,
                                 modifier = Modifier.testTag("promo_silver_price")
                             )
-                            val silverMetrics = WidgetPriceTracker.computePriceChange(silverVal, silverPrevClose)
+                            val silverMetrics = WidgetPriceTracker.computePriceChange(silverVal, silverOpenVal)
                             Text(
                                 text = WidgetPriceTracker.formatMovementLine(silverMetrics, twoDecimals = false, currencySymbol = "₹"),
                                 color = Color(WidgetPriceTracker.colorForTickDelta(silverMetrics.change)),
@@ -598,7 +609,7 @@ fun BullionRatesWidgetPromoCard(
                         val spotGoldVal = spotGoldContract?.ltp ?: persistedFeed?.spotGoldBid ?: 3537.83
                         val spotGoldPrevClose = resolvePreviousClosePrice(spotGoldContract, baselines.spotGoldCent, spotGoldVal)
                         val spotGoldOpenVal = resolveOpenPrice(spotGoldContract, sessionOpens.spotGoldCent, spotGoldVal)
-                        val spotGoldColor = tickColor(spotGoldTick, spotGoldVal, spotGoldPrevClose, spotGoldOpenVal)
+                        val spotGoldColor = tickColor(spotGoldTick, spotGoldVal, spotGoldOpenVal, spotGoldOpenVal)
                         Column(
                             modifier = Modifier
                                 .weight(1f)
@@ -616,7 +627,7 @@ fun BullionRatesWidgetPromoCard(
                                 fontWeight = FontWeight.ExtraBold,
                                 modifier = Modifier.testTag("promo_gold_cent_price")
                             )
-                            val spotGoldMetrics = WidgetPriceTracker.computePriceChange(spotGoldVal, spotGoldPrevClose)
+                            val spotGoldMetrics = WidgetPriceTracker.computePriceChange(spotGoldVal, spotGoldOpenVal)
                             Text(
                                 text = WidgetPriceTracker.formatMovementLine(spotGoldMetrics, twoDecimals = true, currencySymbol = "$"),
                                 color = Color(WidgetPriceTracker.colorForTickDelta(spotGoldMetrics.change)),
@@ -643,7 +654,7 @@ fun BullionRatesWidgetPromoCard(
                         val spotSilverVal = spotSilverContract?.ltp ?: persistedFeed?.spotSilverBid ?: 41.22
                         val spotSilverPrevClose = resolvePreviousClosePrice(spotSilverContract, baselines.spotSilverCent, spotSilverVal)
                         val spotSilverOpenVal = resolveOpenPrice(spotSilverContract, sessionOpens.spotSilverCent, spotSilverVal)
-                        val spotSilverColor = tickColor(spotSilverTick, spotSilverVal, spotSilverPrevClose, spotSilverOpenVal)
+                        val spotSilverColor = tickColor(spotSilverTick, spotSilverVal, spotSilverOpenVal, spotSilverOpenVal)
                         Column(
                             modifier = Modifier
                                 .weight(1f)
@@ -661,7 +672,7 @@ fun BullionRatesWidgetPromoCard(
                                 fontWeight = FontWeight.ExtraBold,
                                 modifier = Modifier.testTag("promo_silver_cent_price")
                             )
-                            val spotSilverMetrics = WidgetPriceTracker.computePriceChange(spotSilverVal, spotSilverPrevClose)
+                            val spotSilverMetrics = WidgetPriceTracker.computePriceChange(spotSilverVal, spotSilverOpenVal)
                             Text(
                                 text = WidgetPriceTracker.formatMovementLine(spotSilverMetrics, twoDecimals = true, currencySymbol = "$"),
                                 color = Color(WidgetPriceTracker.colorForTickDelta(spotSilverMetrics.change)),
@@ -844,19 +855,19 @@ fun BullionRatesWidgetPromoCard(
                     val mcxSilverVal = mcxSilverContract?.ltp ?: persistedFeed?.mcxSilverLtp ?: 147813.0
                     val mcxSilverPrevClose = resolvePreviousClosePrice(mcxSilverContract, baselines.mcxSilver, mcxSilverVal)
                     val mcxSilverOpenVal = resolveOpenPrice(mcxSilverContract, sessionOpens.mcxSilver, mcxSilverVal)
-                    val mcxSilverColor = tickColor(mcxSilverTick, mcxSilverVal, mcxSilverPrevClose, mcxSilverOpenVal)
+                    val mcxSilverColor = tickColor(mcxSilverTick, mcxSilverVal, mcxSilverOpenVal, mcxSilverOpenVal)
 
                     val physSilverTick = silverContract?.bidTickDirection
                     val physSilverVal = silverContract?.ltp ?: persistedFeed?.silverBarRate1kg ?: 153611.0
                     val physSilverPrevClose = resolvePreviousClosePrice(silverContract, baselines.silver1kg, physSilverVal)
                     val physSilverOpenVal = resolveOpenPrice(silverContract, sessionOpens.silver1kg, physSilverVal)
-                    val physSilverColor = tickColor(physSilverTick, physSilverVal, physSilverPrevClose, physSilverOpenVal)
+                    val physSilverColor = tickColor(physSilverTick, physSilverVal, physSilverOpenVal, physSilverOpenVal)
 
                     val silverCentTick = spotSilverContract?.bidTickDirection
                     val silverCentVal = spotSilverContract?.ltp ?: persistedFeed?.spotSilverBid ?: 41.22
                     val silverCentPrevClose = resolvePreviousClosePrice(spotSilverContract, baselines.spotSilverCent, silverCentVal)
                     val silverCentOpenVal = resolveOpenPrice(spotSilverContract, sessionOpens.spotSilverCent, silverCentVal)
-                    val silverCentColor = tickColor(silverCentTick, silverCentVal, silverCentPrevClose, silverCentOpenVal)
+                    val silverCentColor = tickColor(silverCentTick, silverCentVal, silverCentOpenVal, silverCentOpenVal)
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -882,7 +893,7 @@ fun BullionRatesWidgetPromoCard(
                                 fontSize = 17.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )
-                            val mcxSilverMetrics = WidgetPriceTracker.computePriceChange(mcxSilverVal, mcxSilverPrevClose)
+                            val mcxSilverMetrics = WidgetPriceTracker.computePriceChange(mcxSilverVal, mcxSilverOpenVal)
                             Text(
                                 text = WidgetPriceTracker.formatMovementLine(mcxSilverMetrics, twoDecimals = false, currencySymbol = "₹"),
                                 color = Color(WidgetPriceTracker.colorForTickDelta(mcxSilverMetrics.change)),
@@ -929,7 +940,7 @@ fun BullionRatesWidgetPromoCard(
                                 fontSize = 17.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )
-                            val physSilverMetrics = WidgetPriceTracker.computePriceChange(physSilverVal, physSilverPrevClose)
+                            val physSilverMetrics = WidgetPriceTracker.computePriceChange(physSilverVal, physSilverOpenVal)
                             Text(
                                 text = WidgetPriceTracker.formatMovementLine(physSilverMetrics, twoDecimals = false, currencySymbol = "₹"),
                                 color = Color(WidgetPriceTracker.colorForTickDelta(physSilverMetrics.change)),
@@ -999,7 +1010,7 @@ fun BullionRatesWidgetPromoCard(
                                 fontSize = 21.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )
-                            val silverCentMetrics = WidgetPriceTracker.computePriceChange(silverCentVal, silverCentPrevClose)
+                            val silverCentMetrics = WidgetPriceTracker.computePriceChange(silverCentVal, silverCentOpenVal)
                             Text(
                                 text = WidgetPriceTracker.formatMovementLine(silverCentMetrics, twoDecimals = true, currencySymbol = "$"),
                                 color = Color(WidgetPriceTracker.colorForTickDelta(silverCentMetrics.change)),
@@ -1247,19 +1258,19 @@ private fun LiveGraphWidgetPromoSection(
     val currentVal = contract?.ltp ?: fallbackPrice
     val prevClose = resolvePreviousClosePrice(contract, baselinePrice, currentVal)
     val openVal = resolveOpenPrice(contract, openBaseline, currentVal)
-    val changeMetrics = WidgetPriceTracker.computePriceChange(currentVal, prevClose)
+    val changeMetrics = WidgetPriceTracker.computePriceChange(currentVal, openVal)
     val displayDir = WidgetPriceTracker.resolveDisplayDirection(
         tickDir = contract?.bidTickDirection,
         currentPrice = currentVal,
-        previousClosePrice = prevClose,
+        previousClosePrice = openVal,
         openPrice = openVal
     )
     val targetPriceColor = if (displayDir == PriceTickDirection.DOWN) Color(0xFFFF5252) else MarketGreen
     val priceColorState = rememberSmoothMarketColor(targetPriceColor)
     val priceColor by priceColorState
     val changeColor by rememberSmoothMarketColor(Color(WidgetPriceTracker.colorForTickDelta(changeMetrics.change)))
-    val series = remember(historyPoints, currentVal, prevClose, openVal) {
-        WidgetGraphBitmapRenderer.buildEffectiveSeries(historyPoints, currentVal, prevClose, openVal)
+    val series = remember(historyPoints, currentVal, openVal) {
+        WidgetGraphBitmapRenderer.buildEffectiveSeries(historyPoints, currentVal, openVal, openVal)
     }
     val highVal = remember(series, currentVal, openVal, contract?.high) {
         maxOf(currentVal, openVal, series.maxOfOrNull { it.price } ?: currentVal, contract?.high ?: currentVal)

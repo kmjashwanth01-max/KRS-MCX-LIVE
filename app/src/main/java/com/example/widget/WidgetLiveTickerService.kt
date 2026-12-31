@@ -213,10 +213,28 @@ class WidgetLiveTickerService : Service() {
                 newFeed = feedToRender,
                 markRealApi = (markSynced == true)
             )
-            BullionAppWidgetProvider.updateAllWidgetsWithDirections(appCtx, feedToRender, dirs, markSynced)
-            SilverAppWidgetProvider.updateAllWidgetsWithDirections(appCtx, feedToRender, dirs, markSynced)
-            GoldGraphAppWidgetProvider.updateAllWidgetsWithDirections(appCtx, feedToRender, dirs, markSynced)
-            SilverGraphAppWidgetProvider.updateAllWidgetsWithDirections(appCtx, feedToRender, dirs, markSynced)
+            var verifiedFeed = feedToRender
+            runCatching {
+                val sessionKey = WidgetPriceTracker.getTradingSessionDateKey(cal)
+                val monitorResult = com.example.data.AiPriceMonitor.verifyTick(
+                    feed = feedToRender,
+                    sessionDateKey = sessionKey,
+                    sessionOpens = WidgetPriceTracker.loadSessionOpenPrices(appCtx),
+                    baselines = WidgetPriceTracker.loadSessionBaselines(appCtx),
+                    dailyHighLow = WidgetPriceTracker.loadDailyCommodityHighLow(appCtx, sessionKey),
+                    isMarketOpen = isLiveWindow,
+                    lastValidSyncMs = WidgetPriceTracker.getLastValidSyncMs(appCtx),
+                    context = appCtx,
+                    allowCloudAudit = false
+                )
+                if (monitorResult.didAutoFix) {
+                    verifiedFeed = monitorResult.healedFeed
+                }
+            }
+            BullionAppWidgetProvider.updateAllWidgetsWithDirections(appCtx, verifiedFeed, dirs, markSynced)
+            SilverAppWidgetProvider.updateAllWidgetsWithDirections(appCtx, verifiedFeed, dirs, markSynced)
+            GoldGraphAppWidgetProvider.updateAllWidgetsWithDirections(appCtx, verifiedFeed, dirs, markSynced)
+            SilverGraphAppWidgetProvider.updateAllWidgetsWithDirections(appCtx, verifiedFeed, dirs, markSynced)
         }
 
         private suspend fun runSharedTickerLoop(appCtx: Context) {

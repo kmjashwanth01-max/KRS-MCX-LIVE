@@ -868,6 +868,9 @@ fun MainAppScreen(
                         }
                     }
 
+                    // Mini Always-Active AI Gold & Silver Price Monitor (pinned at top of app)
+                    HomeAiPriceMonitorSection(viewModel = viewModel)
+
                     // Real-Time Market Status & Running Advertisement Banner
                     FloatingAdvertisementBannerHost(viewModel = viewModel)
                     LiquidGlassDivider(
@@ -1999,6 +2002,15 @@ private fun LiveDashboardTabContent(
             Spacer(modifier = Modifier.height(16.dp))
         }
     }
+}
+
+@Composable
+private fun HomeAiPriceMonitorSection(viewModel: McxViewModel) {
+    val monitorState by viewModel.aiPriceMonitorState.collectAsState()
+    AiPriceMonitorBanner(
+        state = monitorState,
+        onAuditNow = { viewModel.triggerAiPriceAudit() }
+    )
 }
 
 @Composable

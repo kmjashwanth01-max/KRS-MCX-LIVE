@@ -211,6 +211,10 @@ object VijayBullionApiClient {
         return sdf.format(Date())
     }
 
+    suspend fun fetchPrimaryVijaySnapshot(): VijayBullionFeed? = withContext(Dispatchers.IO) {
+        fetchVijayRawBroadcast()
+    }
+
     private fun fetchVijayRawBroadcast(): VijayBullionFeed? {
         return try {
             val mediaType = "application/json".toMediaType()
@@ -1042,16 +1046,23 @@ object VijayBullionApiClient {
     ): VijayBullionFeed {
         var corrected = false
 
+        val fallbackIsReal = !isColdDefaultFeed(fallback)
+
         // 1. Sanitize Physical Indian Bullion (Gold 999 10g & Silver 1kg) with 35-year future-proof ranges
-        val validGold10g = if (parsed.goldBarRate10g in 10000.0..5000000.0) {
+        // plus a conservative ±35% single-tick spike guard against verified prior ticks.
+        val goldSpikeOk = !fallbackIsReal || fallback.goldBarRate10g <= 10000.0 ||
+            parsed.goldBarRate10g in (fallback.goldBarRate10g * 0.65)..(fallback.goldBarRate10g * 1.35)
+        val validGold10g = if (parsed.goldBarRate10g in 10000.0..5000000.0 && goldSpikeOk) {
             parsed.goldBarRate10g
         } else {
             corrected = true
             fallback.goldBarRate10g
         }
-        var validGoldBuy10g = if (parsed.goldBarBuy10g in 10000.0..5000000.0) {
+        var validGoldBuy10g = if (parsed.goldBarBuy10g in 10000.0..5000000.0 &&
+            (!fallbackIsReal || fallback.goldBarRate10g <= 10000.0 || parsed.goldBarBuy10g in (validGold10g * 0.65)..(validGold10g * 1.35))
+        ) {
             parsed.goldBarBuy10g
-        } else if (parsed.goldBarRate10g !in 10000.0..5000000.0 && fallback.goldBarBuy10g in 10000.0..5000000.0) {
+        } else if ((!goldSpikeOk || parsed.goldBarRate10g !in 10000.0..5000000.0) && fallback.goldBarBuy10g in 10000.0..5000000.0) {
             fallback.goldBarBuy10g
         } else {
             0.0
@@ -1061,15 +1072,19 @@ object VijayBullionApiClient {
             validGoldBuy10g = validGold10g
         }
 
-        val validSilver1kg = if (parsed.silverBarRate1kg in 10000.0..10000000.0) {
+        val silverSpikeOk = !fallbackIsReal || fallback.silverBarRate1kg <= 10000.0 ||
+            parsed.silverBarRate1kg in (fallback.silverBarRate1kg * 0.65)..(fallback.silverBarRate1kg * 1.35)
+        val validSilver1kg = if (parsed.silverBarRate1kg in 10000.0..10000000.0 && silverSpikeOk) {
             parsed.silverBarRate1kg
         } else {
             corrected = true
             fallback.silverBarRate1kg
         }
-        var validSilverBuy1kg = if (parsed.silverBarBuy1kg in 10000.0..10000000.0) {
+        var validSilverBuy1kg = if (parsed.silverBarBuy1kg in 10000.0..10000000.0 &&
+            (!fallbackIsReal || fallback.silverBarRate1kg <= 10000.0 || parsed.silverBarBuy1kg in (validSilver1kg * 0.65)..(validSilver1kg * 1.35))
+        ) {
             parsed.silverBarBuy1kg
-        } else if (parsed.silverBarRate1kg !in 10000.0..10000000.0 && fallback.silverBarBuy1kg in 10000.0..10000000.0) {
+        } else if ((!silverSpikeOk || parsed.silverBarRate1kg !in 10000.0..10000000.0) && fallback.silverBarBuy1kg in 10000.0..10000000.0) {
             fallback.silverBarBuy1kg
         } else {
             0.0
@@ -1078,8 +1093,6 @@ object VijayBullionApiClient {
             corrected = true
             validSilverBuy1kg = validSilver1kg
         }
-
-        val fallbackIsReal = !isColdDefaultFeed(fallback)
 
         val validGoldHigh10g = when {
             parsed.goldBarHigh10g in (validGold10g * 0.90)..(validGold10g * 1.10) -> maxOf(parsed.goldBarHigh10g, validGold10g)

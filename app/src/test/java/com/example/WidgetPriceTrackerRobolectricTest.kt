@@ -22,6 +22,7 @@ import com.example.model.IndicativeInrRates
 import com.example.model.MarketStatusMode
 import com.example.model.PricePoint
 import com.example.model.PriceTickDirection
+import com.example.ui.components.AiPriceMonitorBanner
 import com.example.ui.components.HomeScreenWidgetPromoCard
 import com.example.ui.components.LiveChartsDashboardView
 import com.example.ui.components.LiveTickChart
@@ -41,10 +42,12 @@ import com.example.widget.WidgetGraphBitmapRenderer
 import com.example.widget.WidgetPriceTracker
 import com.example.widget.WidgetTickDirections
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -154,16 +157,16 @@ class WidgetPriceTrackerRobolectricTest {
                 lastValidSyncMs = 1796000000000L
             )
 
-            // All widgets display ONLY Live Price + Market Open price (no Close or movement line in widgets)
+            // All widgets display Live Price + Session Open + movement strictly vs Open (Current - Open)
             assertEquals("Open: ₹133,000", bullionDisplay.goldChgText)
             assertEquals("", bullionDisplay.goldSubText)
-            assertEquals("▲ +₹1,910 (+1.44%)", WidgetPriceTracker.formatMovementLine(bullionDisplay.goldMetrics, twoDecimals = false, currencySymbol = "₹"))
+            assertEquals("▲ +₹1,150 (+0.86%)", WidgetPriceTracker.formatMovementLine(bullionDisplay.goldMetrics, twoDecimals = false, currencySymbol = "₹"))
             assertEquals("Open: ₹165,850", bullionDisplay.silverChgText)
             assertEquals("", bullionDisplay.silverSubText)
-            assertEquals("▼ -₹100 (-0.06%)", WidgetPriceTracker.formatMovementLine(bullionDisplay.silverMetrics, twoDecimals = false, currencySymbol = "₹"))
+            assertEquals("▼ -₹50.00 (-0.03%)", WidgetPriceTracker.formatMovementLine(bullionDisplay.silverMetrics, twoDecimals = false, currencySymbol = "₹"))
             assertEquals("Open: $4,060.00", bullionDisplay.goldCentChgText)
             assertEquals("", bullionDisplay.goldCentSubText)
-            assertEquals("▲ +$22.10 (+0.55%)", WidgetPriceTracker.formatMovementLine(bullionDisplay.goldCentMetrics, twoDecimals = true, currencySymbol = "$"))
+            assertEquals("▲ +$12.10 (+0.30%)", WidgetPriceTracker.formatMovementLine(bullionDisplay.goldCentMetrics, twoDecimals = true, currencySymbol = "$"))
             assertEquals("Open: $52.00", bullionDisplay.silverCentChgText)
             assertEquals("", bullionDisplay.silverCentSubText)
             assertEquals("• $0.00 (0.00%)", WidgetPriceTracker.formatMovementLine(bullionDisplay.silverCentMetrics, twoDecimals = true, currencySymbol = "$"))
@@ -188,7 +191,7 @@ class WidgetPriceTrackerRobolectricTest {
             assertEquals("• ₹0 (0.00%)", WidgetPriceTracker.formatMovementLine(silverDisplay.mcxChangeMetrics, twoDecimals = false, currencySymbol = "₹"))
             assertEquals("Open: ₹165,850", silverDisplay.physicalSilver1kgChg)
             assertEquals("", silverDisplay.physicalSilverOpen)
-            assertEquals("▼ -₹100 (-0.06%)", WidgetPriceTracker.formatMovementLine(silverDisplay.physicalChangeMetrics, twoDecimals = false, currencySymbol = "₹"))
+            assertEquals("▼ -₹50.00 (-0.03%)", WidgetPriceTracker.formatMovementLine(silverDisplay.physicalChangeMetrics, twoDecimals = false, currencySymbol = "₹"))
             assertEquals("Open: $52.00", silverDisplay.silverCentOpenClose)
             assertEquals("", silverDisplay.silverCentChg)
             assertEquals("• $0.00 (0.00%)", WidgetPriceTracker.formatMovementLine(silverDisplay.centChangeMetrics, twoDecimals = true, currencySymbol = "$"))
@@ -265,15 +268,15 @@ class WidgetPriceTrackerRobolectricTest {
         composeRule.onNodeWithTag("promo_weekend_indicative_banner").assertDoesNotExist()
 
         assertEquals("Open: ₹132,900", readText("promo_gold_open"))
-        assertEquals("▲ +₹1,910 (+1.44%)", readText("promo_gold_move"))
+        assertEquals("▲ +₹1,250 (+0.94%)", readText("promo_gold_move"))
         composeRule.onNodeWithTag("promo_gold_close", useUnmergedTree = true).assertDoesNotExist()
 
         assertEquals("Open: ₹165,900", readText("promo_silver_open"))
-        assertEquals("▼ -₹200 (-0.12%)", readText("promo_silver_move"))
+        assertEquals("▼ -₹100 (-0.06%)", readText("promo_silver_move"))
         composeRule.onNodeWithTag("promo_silver_close", useUnmergedTree = true).assertDoesNotExist()
 
         assertEquals("Open: $4,055.00", readText("promo_gold_cent_open"))
-        assertEquals("▲ +$22.10 (+0.55%)", readText("promo_gold_cent_move"))
+        assertEquals("▲ +$17.10 (+0.42%)", readText("promo_gold_cent_move"))
         composeRule.onNodeWithTag("promo_gold_cent_close", useUnmergedTree = true).assertDoesNotExist()
 
         assertEquals("Open: $52.00", readText("promo_silver_cent_open"))
@@ -281,10 +284,10 @@ class WidgetPriceTrackerRobolectricTest {
         composeRule.onNodeWithTag("promo_silver_cent_close", useUnmergedTree = true).assertDoesNotExist()
 
         assertEquals("Open: ₹164,600", readText("promo_mcx_silver_open"))
-        assertEquals("• ₹0 (0.00%)", readText("promo_mcx_silver_move"))
+        assertEquals("▼ -₹100 (-0.06%)", readText("promo_mcx_silver_move"))
         composeRule.onNodeWithTag("promo_mcx_silver_close", useUnmergedTree = true).assertDoesNotExist()
         assertEquals("Open: ₹165,900", readText("promo_phys_silver_open"))
-        assertEquals("▼ -₹200 (-0.12%)", readText("promo_phys_silver_move"))
+        assertEquals("▼ -₹100 (-0.06%)", readText("promo_phys_silver_move"))
         composeRule.onNodeWithTag("promo_phys_silver_close", useUnmergedTree = true).assertDoesNotExist()
         assertEquals("Open: $52.00", readText("promo_cent_silver_open"))
         assertEquals("• $0.00 (0.00%)", readText("promo_cent_silver_move"))
@@ -2123,7 +2126,7 @@ class WidgetPriceTrackerRobolectricTest {
         assertEquals(128000.0, baselines.gold999, 0.01)
         assertEquals(129500.0, opens.gold999, 0.01)
 
-        // Verify ALL 4 AppWidgets display exact +₹3,000 (+2.00%) for Silver and +₹1,500 (+1.17%) for Gold
+        // Verify ALL 4 AppWidgets compute movement strictly against the displayed session Open price
         val bullionDisplay = BullionAppWidgetProvider.formatBullionRatesForWidget(
             feed = todayOpenFeed,
             marketOpen = true,
@@ -2131,12 +2134,12 @@ class WidgetPriceTrackerRobolectricTest {
             baselines = baselines,
             sessionOpens = opens
         )
-        assertEquals("▲ +₹3,000 (+2.00%)", bullionDisplay.silverTickMoveText)
-        assertEquals(3000.0, bullionDisplay.silverTickDelta, 0.01)
-        assertEquals("▲ +₹1,500 (+1.17%)", bullionDisplay.goldTickMoveText)
-        assertEquals(1500.0, bullionDisplay.goldTickDelta, 0.01)
-        assertEquals("▲ +$25.00 (+0.71%)", bullionDisplay.goldCentTickMoveText)
-        assertEquals("▲ +$1.00 (+2.44%)", bullionDisplay.silverCentTickMoveText)
+        assertEquals("• ₹0 (0.00%)", bullionDisplay.silverTickMoveText)
+        assertEquals(0.0, bullionDisplay.silverTickDelta, 0.01)
+        assertEquals("• ₹0 (0.00%)", bullionDisplay.goldTickMoveText)
+        assertEquals(0.0, bullionDisplay.goldTickDelta, 0.01)
+        assertEquals("• $0.00 (0.00%)", bullionDisplay.goldCentTickMoveText)
+        assertEquals("• $0.00 (0.00%)", bullionDisplay.silverCentTickMoveText)
 
         val silverDisplay = SilverAppWidgetProvider.formatSilverRatesForWidget(
             feed = todayOpenFeed,
@@ -2146,10 +2149,10 @@ class WidgetPriceTrackerRobolectricTest {
             baselines = baselines,
             sessionOpens = opens
         )
-        assertEquals("▲ +₹3,000 (+2.01%)", silverDisplay.mcxTickMoveText)
-        assertEquals("▲ +₹3,000 (+2.00%)", silverDisplay.physicalTickMoveText)
-        assertEquals("▲ +$1.00 (+2.44%)", silverDisplay.centTickMoveText)
-        assertEquals(3000.0, silverDisplay.physicalTickDelta, 0.01)
+        assertEquals("• ₹0 (0.00%)", silverDisplay.mcxTickMoveText)
+        assertEquals("• ₹0 (0.00%)", silverDisplay.physicalTickMoveText)
+        assertEquals("• $0.00 (0.00%)", silverDisplay.centTickMoveText)
+        assertEquals(0.0, silverDisplay.physicalTickDelta, 0.01)
 
         val goldGraphDisplay = GoldGraphAppWidgetProvider.formatGoldGraphDisplay(
             feed = todayOpenFeed,
@@ -2157,8 +2160,8 @@ class WidgetPriceTrackerRobolectricTest {
             baselines = baselines,
             sessionOpens = opens
         )
-        assertEquals("▲ +₹1,500 (+1.17%)", goldGraphDisplay.tickMoveText)
-        assertEquals(1500.0, goldGraphDisplay.tickDelta, 0.01)
+        assertEquals("• ₹0 (0.00%)", goldGraphDisplay.tickMoveText)
+        assertEquals(0.0, goldGraphDisplay.tickDelta, 0.01)
 
         val silverGraphDisplay = SilverGraphAppWidgetProvider.formatSilverGraphDisplay(
             feed = todayOpenFeed,
@@ -2166,10 +2169,10 @@ class WidgetPriceTrackerRobolectricTest {
             baselines = baselines,
             sessionOpens = opens
         )
-        assertEquals("▲ +₹3,000 (+2.00%)", silverGraphDisplay.tickMoveText)
-        assertEquals(3000.0, silverGraphDisplay.tickDelta, 0.01)
+        assertEquals("• ₹0 (0.00%)", silverGraphDisplay.tickMoveText)
+        assertEquals(0.0, silverGraphDisplay.tickDelta, 0.01)
 
-        // Verify live drop below yesterday's closing price (150,000 -> 149,000 => ▼ -₹1,000 (-0.67%))
+        // Verify live drop below today's open price (153,000 -> 149,000 => ▼ -₹4,000 (-2.61%))
         val dropFeed = todayOpenFeed.copy(silverBarRate1kg = 149000.0)
         val dropSilverGraph = SilverGraphAppWidgetProvider.formatSilverGraphDisplay(
             feed = dropFeed,
@@ -2177,10 +2180,10 @@ class WidgetPriceTrackerRobolectricTest {
             baselines = baselines,
             sessionOpens = opens
         )
-        assertEquals("▼ -₹1,000 (-0.67%)", dropSilverGraph.tickMoveText)
-        assertEquals(-1000.0, dropSilverGraph.tickDelta, 0.01)
+        assertEquals("▼ -₹4,000 (-2.61%)", dropSilverGraph.tickMoveText)
+        assertEquals(-4000.0, dropSilverGraph.tickDelta, 0.01)
 
-        // Verify HomeScreenWidgetPromoCard previews show the exact same +₹3,000 (+2.00%)
+        // Verify HomeScreenWidgetPromoCard previews match the widgets strictly (Current - Open)
         val goldContract = CommodityContract(
             id = "gold_999", symbol = "GOLD 999", name = "Gold 999", expiry = "SPOT",
             type = CommodityType.GOLD, unit = ContractUnit.TEN_GRAMS,
@@ -2213,17 +2216,283 @@ class WidgetPriceTrackerRobolectricTest {
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("promo_gold_move", useUnmergedTree = true)
-            .performScrollTo().assertTextEquals("▲ +₹1,500 (+1.17%)")
+            .performScrollTo().assertTextEquals("• ₹0 (0.00%)")
         composeRule.onNodeWithTag("promo_silver_move", useUnmergedTree = true)
-            .performScrollTo().assertTextEquals("▲ +₹3,000 (+2.00%)")
+            .performScrollTo().assertTextEquals("• ₹0 (0.00%)")
         composeRule.onNodeWithTag("promo_mcx_silver_move", useUnmergedTree = true)
-            .performScrollTo().assertTextEquals("▲ +₹3,000 (+2.01%)")
+            .performScrollTo().assertTextEquals("• ₹0 (0.00%)")
         composeRule.onNodeWithTag("promo_phys_silver_move", useUnmergedTree = true)
-            .performScrollTo().assertTextEquals("▲ +₹3,000 (+2.00%)")
+            .performScrollTo().assertTextEquals("• ₹0 (0.00%)")
         composeRule.onNodeWithTag("gold_graph_widget_preview_move", useUnmergedTree = true)
-            .performScrollTo().assertTextEquals("▲ +₹1,500 (+1.17%)")
+            .performScrollTo().assertTextEquals("• ₹0 (0.00%)")
         composeRule.onNodeWithTag("silver_graph_widget_preview_move", useUnmergedTree = true)
-            .performScrollTo().assertTextEquals("▲ +₹3,000 (+2.00%)")
+            .performScrollTo().assertTextEquals("• ₹0 (0.00%)")
+    }
+
+    @Test
+    fun userScenario_open150390Current151900_ignoresStaleBaselineAndAiMonitorGuards() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        WidgetPriceTracker.resetForTesting(ctx)
+        com.example.data.AiPriceMonitor.resetForTesting()
+
+        val todayKey = "2026-12-30"
+        val staleYesterdayKey = "2026-12-28"
+
+        val feed = VijayBullionFeed(
+            goldBarRate10g = 151900.0,
+            goldBarBuy10g = 151800.0,
+            silverBarRate1kg = 151900.0,
+            silverBarBuy1kg = 151800.0,
+            mcxGoldBid = 151800.0,
+            mcxGoldAsk = 151900.0,
+            mcxGoldLtp = 151900.0,
+            mcxSilverBid = 151800.0,
+            mcxSilverAsk = 151900.0,
+            mcxSilverLtp = 151900.0,
+            spotGoldBid = 3525.00,
+            spotGoldAsk = 3525.50,
+            spotSilverBid = 42.00,
+            spotSilverAsk = 42.05,
+            spotInrBid = 85.00,
+            spotInrAsk = 85.05,
+            hasPhysicalBullionQuotes = true,
+            isBroadcastOpen = true,
+            hasPrimaryLiveGold = true,
+            hasPrimaryLiveSilver = true
+        )
+        val opens = SessionOpenPrices(
+            sessionDateKey = todayKey,
+            gold999 = 150390.0,
+            silver1kg = 150390.0,
+            mcxGold = 150390.0,
+            mcxSilver = 150390.0,
+            spotGoldCent = 3500.00,
+            spotSilverCent = 41.00,
+            spotInr = 85.00
+        )
+        // Simulate stale baseline that used to produce ±₹3,900 difference (151,900 - 148,000 = +3,900 / 151,900 - 155,800 = -3,900)
+        val staleBaselines = MarketOpenBaselines(
+            sessionDateKey = staleYesterdayKey,
+            gold999 = 148000.0,
+            silver1kg = 155800.0,
+            mcxGold = 148000.0,
+            mcxSilver = 155800.0,
+            spotGoldCent = 3400.00,
+            spotSilverCent = 45.00,
+            spotInr = 84.00
+        )
+
+        val bullion = BullionAppWidgetProvider.formatBullionRatesForWidget(
+            feed = feed,
+            marketOpen = true,
+            baselines = staleBaselines,
+            sessionOpens = opens
+        )
+        assertEquals("▲ +₹1,510 (+1.00%)", bullion.goldTickMoveText)
+        assertEquals("Open: ₹150,390", bullion.goldChgText)
+        assertEquals("▲ +₹1,510 (+1.00%)", bullion.silverTickMoveText)
+
+        val silver = SilverAppWidgetProvider.formatSilverRatesForWidget(
+            feed = feed,
+            marketOpen = true,
+            physicalOpen = true,
+            baselines = staleBaselines,
+            sessionOpens = opens
+        )
+        assertEquals("▲ +₹1,510 (+1.00%)", silver.mcxTickMoveText)
+        assertEquals("▲ +₹1,510 (+1.00%)", silver.physicalTickMoveText)
+
+        val goldGraph = GoldGraphAppWidgetProvider.formatGoldGraphDisplay(
+            feed = feed,
+            baselines = staleBaselines,
+            sessionOpens = opens
+        )
+        assertEquals("▲ +₹1,510 (+1.00%)", goldGraph.tickMoveText)
+        assertEquals("Open: ₹150,390", goldGraph.openText)
+
+        val silverGraph = SilverGraphAppWidgetProvider.formatSilverGraphDisplay(
+            feed = feed,
+            baselines = staleBaselines,
+            sessionOpens = opens
+        )
+        assertEquals("▲ +₹1,510 (+1.00%)", silverGraph.tickMoveText)
+        assertEquals("Open: ₹150,390", silverGraph.openText)
+
+        // Verify AiPriceMonitor catches the stale prior-day baseline, AUTO-FIXES & persists it, and verifies exact +₹1,510 math
+        val result = com.example.data.AiPriceMonitor.verifyTick(
+            feed = feed,
+            sessionDateKey = todayKey,
+            sessionOpens = opens,
+            baselines = staleBaselines,
+            isMarketOpen = true,
+            context = ctx,
+            allowCloudAudit = false
+        )
+        assertTrue(result.didAutoFix)
+        assertTrue(result.autoHealedCount >= 1)
+        assertEquals(todayKey, result.healedBaselines.sessionDateKey)
+        assertEquals(150390.0, result.healedBaselines.gold999, 0.01)
+        assertEquals(150390.0, result.healedBaselines.silver1kg, 0.01)
+        assertEquals(todayKey, WidgetPriceTracker.loadSessionBaselines(ctx).sessionDateKey)
+        assertEquals(150390.0, WidgetPriceTracker.loadSessionBaselines(ctx).gold999, 0.01)
+        val monState = com.example.data.AiPriceMonitor.state.value
+        assertEquals("Gold: Open ₹150,390 → ₹151,900 (+₹1,510, +1.00%)", monState.goldVerificationLine)
+        assertEquals("Silver: Open ₹150,390 → ₹151,900 (+₹1,510, +1.00%)", monState.silverVerificationLine)
+        assertTrue(monState.paritySummaryLine.contains("XAU Parity"))
+        assertTrue(
+            "Expected 150,390 in '${monState.lastAutoFixSummary}'",
+            monState.lastAutoFixSummary.contains("150,390")
+        )
+
+        // Verify inverted bid/ask is auto-healed directly
+        val invertedFeed = feed.copy(mcxGoldBid = 152500.0, mcxGoldAsk = 151900.0)
+        val invertedRes = com.example.data.AiPriceMonitor.verifyTick(
+            feed = invertedFeed,
+            sessionDateKey = todayKey,
+            sessionOpens = opens,
+            baselines = result.healedBaselines,
+            isMarketOpen = true,
+            context = ctx,
+            allowCloudAudit = false
+        )
+        assertTrue(invertedRes.didAutoFix)
+        assertEquals(151900.0, invertedRes.healedFeed.mcxGoldBid, 0.01)
+        assertEquals(152500.0, invertedRes.healedFeed.mcxGoldAsk, 0.01)
+
+        // Verify autoCorrectAndValidateFeed blocks extreme 10x single-tick spike
+        val spike = feed.copy(goldBarRate10g = 1519000.0)
+        val sanitized = com.example.data.VijayBullionApiClient.autoCorrectAndValidateFeed(spike, feed)
+        assertEquals(151900.0, sanitized.goldBarRate10g, 0.01)
+        assertTrue(sanitized.isAutoCorrected)
+        assertEquals("Au +₹1,510 (+1.0%) • Ag +₹1,510 (+1.0%)", monState.miniSummaryLine)
+    }
+
+    @Test
+    fun aiPriceMonitorMiniBar_displaysCompactHeaderAndExpandsToBullionDetailsAndTrigger() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        com.example.data.AiPriceMonitor.resetForTesting()
+        val todayKey = WidgetPriceTracker.getTradingSessionDateKey()
+        val feed = VijayBullionFeed(
+            goldBarRate10g = 151900.0,
+            goldBarBuy10g = 152400.0, // Invalid Buy > Sell should auto-clamp
+            silverBarRate1kg = 151900.0,
+            silverBarBuy1kg = 151800.0,
+            mcxGoldBid = 151800.0,
+            mcxGoldAsk = 151900.0,
+            mcxGoldLtp = 151900.0,
+            mcxSilverBid = 151800.0,
+            mcxSilverAsk = 151900.0,
+            mcxSilverLtp = 151900.0,
+            spotGoldBid = 3525.00,
+            spotGoldAsk = 3525.50,
+            spotSilverBid = 42.00,
+            spotSilverAsk = 42.05,
+            spotInrBid = 85.00,
+            spotInrAsk = 85.05,
+            hasPhysicalBullionQuotes = true,
+            isBroadcastOpen = true
+        )
+        val opens = SessionOpenPrices(
+            sessionDateKey = todayKey,
+            gold999 = 150390.0,
+            silver1kg = 150390.0,
+            mcxGold = 150390.0,
+            mcxSilver = 150390.0,
+            spotGoldCent = 3500.00,
+            spotSilverCent = 41.00,
+            spotInr = 85.00
+        )
+        val baselines = MarketOpenBaselines(
+            sessionDateKey = todayKey,
+            gold999 = 150390.0,
+            silver1kg = 150390.0,
+            mcxGold = 150390.0,
+            mcxSilver = 150390.0,
+            spotGoldCent = 3500.00,
+            spotSilverCent = 41.00,
+            spotInr = 85.00
+        )
+        val res = com.example.data.AiPriceMonitor.verifyTick(
+            feed = feed,
+            sessionDateKey = todayKey,
+            sessionOpens = opens,
+            baselines = baselines,
+            isMarketOpen = true,
+            context = ctx,
+            allowCloudAudit = false
+        )
+        assertTrue(res.didAutoFix)
+        assertEquals(151900.0, res.healedFeed.goldBarBuy10g, 0.01)
+
+        val state = com.example.data.AiPriceMonitor.state.value.copy(isWebPriceVerified = true)
+        var manualClicks = 0
+        composeRule.setContent {
+            KrsBullionTheme(darkTheme = true) {
+                AiPriceMonitorBanner(
+                    state = state,
+                    onAuditNow = { manualClicks++ }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("ai_price_monitor_banner").assertIsDisplayed()
+        composeRule.onNodeWithTag("ai_monitor_status_text", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .assertTextContains("JASHX AI", substring = true)
+        composeRule.onNodeWithTag("ai_monitor_mini_summary", useUnmergedTree = true)
+            .assertIsDisplayed()
+        // Details & button stay collapsed in mini mode until tapped
+        composeRule.onNodeWithTag("ai_monitor_gold_line").assertDoesNotExist()
+        composeRule.onNodeWithTag("ai_monitor_audit_now_button").assertDoesNotExist()
+
+        // Tap mini bar to expand details
+        composeRule.onNodeWithTag("ai_monitor_toggle_row").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("ai_monitor_gold_line").assertIsDisplayed()
+        composeRule.onNodeWithTag("ai_monitor_silver_line").assertIsDisplayed()
+        composeRule.onNodeWithTag("ai_monitor_parity_line").assertIsDisplayed()
+        composeRule.onNodeWithTag("ai_monitor_audit_now_button")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        assertEquals(1, manualClicks)
+    }
+
+    @Test
+    fun aiPriceMonitor_quotaCooldown_staysLiveWithAmberNoticeAndNoRedError() {
+        com.example.data.JashxAiEngine.clearTierCooldowns()
+        com.example.data.JashxAiEngine.markTierQuotaCooldown(com.example.data.AiTier.LITE, 60_000L)
+        assertFalse(com.example.data.JashxAiEngine.isTierAvailable(com.example.data.AiTier.LITE))
+        assertTrue(com.example.data.JashxAiEngine.isQuotaOrRateLimitFailure(IllegalStateException("HTTP 429 quota exceeded")))
+        com.example.data.JashxAiEngine.clearTierCooldowns()
+
+        val cooldownState = com.example.data.AiPriceMonitorState(
+            status = com.example.data.AiMonitorStatus.MONITORING,
+            isActive = true,
+            isWebPriceVerified = true,
+            isQuotaCooldown = true,
+            quotaRetryTimeIst = "05:30:00 PM",
+            aiError = "AI rate limit reached — 1s auto-fix & live bullion internet feeds remain active. Auto-retry at 05:30:00 PM.",
+            miniSummaryLine = "Au +₹1,510 (+1.0%) • Ag +₹900 (+0.6%)",
+            goldVerificationLine = "Gold: Open ₹150,390 → ₹151,900 (+₹1,510, +1.00%)"
+        )
+        composeRule.setContent {
+            KrsBullionTheme(darkTheme = true) {
+                AiPriceMonitorBanner(state = cooldownState, onAuditNow = {})
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("ai_monitor_status_text", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .assertTextContains("Live", substring = true)
+        composeRule.onNodeWithTag("ai_monitor_cooldown_badge", useUnmergedTree = true)
+            .assertIsDisplayed()
+        composeRule.onNodeWithTag("ai_monitor_toggle_row").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("ai_monitor_cooldown_text").assertIsDisplayed()
+        composeRule.onNodeWithTag("ai_monitor_error_text").assertDoesNotExist()
     }
 }
 

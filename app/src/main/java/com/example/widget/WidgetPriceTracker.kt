@@ -752,7 +752,8 @@ object WidgetPriceTracker {
         }
     }
 
-    private fun saveSessionBaselines(context: Context, baselines: MarketOpenBaselines) {
+    internal fun saveSessionBaselines(context: Context, baselines: MarketOpenBaselines) {
+        ensureSpotNineAmSchemaMigrated(context)
         cachedBaselines = baselines
         runCatching {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -928,6 +929,26 @@ object WidgetPriceTracker {
         if (updatedOpens != currentOpens) {
             saveSessionOpenPrices(context, updatedOpens)
         }
+        // Keep session baselines aligned when a primary live feed upgrades a pre-primary opening rate
+        // on the SAME trading day so stale fallback baselines never create bogus price-difference jumps.
+        val isSameSessionUpgrade = currentOpens.sessionDateKey == sessionDateKey
+        if (isSameSessionUpgrade && (shouldUpgradeGoldFromPrimary || shouldUpgradeSilverFromPrimary)) {
+            val syncedBaselines = updated.copy(
+                gold999 = if (shouldUpgradeGoldFromPrimary && !goldFromPrimaryToday && abs(updated.gold999 - currentOpens.gold999) < 0.001) {
+                    incomingFromFeed.gold999
+                } else {
+                    updated.gold999
+                },
+                silver1kg = if (shouldUpgradeSilverFromPrimary && !silverFromPrimaryToday && abs(updated.silver1kg - currentOpens.silver1kg) < 0.001) {
+                    incomingFromFeed.silver1kg
+                } else {
+                    updated.silver1kg
+                }
+            )
+            if (syncedBaselines != updated) {
+                saveSessionBaselines(context, syncedBaselines)
+            }
+        }
         if (prefs != null && (feedSuppliesPrimaryGold || feedSuppliesPrimarySilver)) {
             val rolledSession = currentOpens.sessionDateKey != sessionDateKey
             val markGold = feedSuppliesPrimaryGold && (rolledSession || !goldFromPrimaryToday)
@@ -986,6 +1007,7 @@ object WidgetPriceTracker {
 
     @Synchronized
     fun saveSessionOpenPrices(context: Context, opens: SessionOpenPrices) {
+        ensureSpotNineAmSchemaMigrated(context)
         cachedSessionOpens = opens
         runCatching {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -1072,12 +1094,20 @@ object WidgetPriceTracker {
         )
         saveDailyCommodityHighLow(context, updatedHl)
 
+        val sameSessionBaseline = currentBaselines.sessionDateKey == sessionDateKey
+        fun keepIfHealthy(candidate: Double, anchorOpen: Double): Double {
+            if (!sameSessionBaseline || candidate <= 10000.0 || !candidate.isFinite()) return anchorOpen
+            if (anchorOpen <= 10000.0) return candidate
+            val drift = abs(candidate - anchorOpen) / anchorOpen
+            return if (drift <= 0.15) candidate else anchorOpen
+        }
+
         val normalizedBaselines = currentBaselines.copy(
             sessionDateKey = sessionDateKey,
-            gold999 = currentBaselines.gold999.takeIf { it > 10000.0 } ?: newGoldOpen,
-            silver1kg = currentBaselines.silver1kg.takeIf { it > 10000.0 } ?: newSilverOpen,
-            mcxGold = currentBaselines.mcxGold.takeIf { it > 10000.0 } ?: newMcxGoldOpen,
-            mcxSilver = currentBaselines.mcxSilver.takeIf { it > 10000.0 } ?: newMcxSilverOpen
+            gold999 = keepIfHealthy(currentBaselines.gold999, newGoldOpen),
+            silver1kg = keepIfHealthy(currentBaselines.silver1kg, newSilverOpen),
+            mcxGold = keepIfHealthy(currentBaselines.mcxGold, newMcxGoldOpen),
+            mcxSilver = keepIfHealthy(currentBaselines.mcxSilver, newMcxSilverOpen)
         )
         if (normalizedBaselines != currentBaselines) {
             saveSessionBaselines(context, normalizedBaselines)

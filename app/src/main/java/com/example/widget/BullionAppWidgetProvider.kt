@@ -63,7 +63,7 @@ class BullionAppWidgetProvider : AppWidgetProvider() {
             lastValidSyncMs: Long = 0L,
             tickDeltas: WidgetTickDeltas = WidgetTickDeltas()
         ): BullionWidgetDisplay {
-            // Daily movement vs Previous Trading Day Close; Open shows current trading session's opening price
+            // Movement strictly matches the displayed session Open price (Current - Open)
             val prevCloseGold = baselines?.gold999?.takeIf { it > 0.0 } ?: feed.goldBarRate10g
             val prevCloseSilver = baselines?.silver1kg?.takeIf { it > 0.0 } ?: feed.silverBarRate1kg
 
@@ -79,15 +79,11 @@ class BullionAppWidgetProvider : AppWidgetProvider() {
                 ?: baselines?.spotInr?.takeIf { it > 0.0 }
                 ?: feed.spotInrBid
 
-            val prevCloseGoldCent = (baselines?.spotGoldCent ?: 0.0).takeIf { it > 0.0 } ?: openGoldCent
-            val prevCloseSilverCent = (baselines?.spotSilverCent ?: 0.0).takeIf { it > 0.0 } ?: openSilverCent
-            val prevCloseInr = (baselines?.spotInr ?: 0.0).takeIf { it > 0.0 } ?: openInr
-
-            val goldChg = WidgetPriceTracker.computePriceChange(feed.goldBarRate10g, prevCloseGold)
-            val silverChg = WidgetPriceTracker.computePriceChange(feed.silverBarRate1kg, prevCloseSilver)
-            val goldCentChg = WidgetPriceTracker.computePriceChange(feed.spotGoldBid, prevCloseGoldCent)
-            val silverCentChg = WidgetPriceTracker.computePriceChange(feed.spotSilverBid, prevCloseSilverCent)
-            val inrChg = WidgetPriceTracker.computePriceChange(feed.spotInrBid, prevCloseInr)
+            val goldChg = WidgetPriceTracker.computePriceChange(feed.goldBarRate10g, openGold)
+            val silverChg = WidgetPriceTracker.computePriceChange(feed.silverBarRate1kg, openSilver)
+            val goldCentChg = WidgetPriceTracker.computePriceChange(feed.spotGoldBid, openGoldCent)
+            val silverCentChg = WidgetPriceTracker.computePriceChange(feed.spotSilverBid, openSilverCent)
+            val inrChg = WidgetPriceTracker.computePriceChange(feed.spotInrBid, openInr)
 
             val openGoldStr = String.format(Locale.US, "%,.0f", openGold)
             val openSilverStr = String.format(Locale.US, "%,.0f", openSilver)
@@ -163,6 +159,8 @@ class BullionAppWidgetProvider : AppWidgetProvider() {
 
             val currentSessionKey = WidgetPriceTracker.getTradingSessionDateKey()
             val baselines = WidgetPriceTracker.loadSessionBaselines(context)
+                .takeIf { it.sessionDateKey == currentSessionKey }
+                ?: MarketOpenBaselines()
             val sessionOpens = WidgetPriceTracker.loadSessionOpenPrices(context)
                 .takeIf { it.sessionDateKey == currentSessionKey }
                 ?: SessionOpenPrices()
@@ -212,29 +210,33 @@ class BullionAppWidgetProvider : AppWidgetProvider() {
                 MarketStatusMode.MARKET_CLOSED -> Color.parseColor("#FF8A80")
                 MarketStatusMode.DATA_DELAYED -> Color.parseColor("#FFB74D")
             }
+            val resolvedOpenGold = sessionOpens.gold999.takeIf { it > 0.0 } ?: baselines.gold999
+            val resolvedOpenSilver = sessionOpens.silver1kg.takeIf { it > 0.0 } ?: baselines.silver1kg
+            val resolvedOpenGoldCent = sessionOpens.spotGoldCent.takeIf { it > 0.0 } ?: baselines.spotGoldCent
+            val resolvedOpenSilverCent = sessionOpens.spotSilverCent.takeIf { it > 0.0 } ?: baselines.spotSilverCent
             val goldDisplayDir = WidgetPriceTracker.resolveDisplayDirection(
                 directions.gold999,
                 feed.goldBarRate10g,
-                baselines.gold999,
-                sessionOpens.gold999
+                resolvedOpenGold,
+                resolvedOpenGold
             )
             val silverDisplayDir = WidgetPriceTracker.resolveDisplayDirection(
                 directions.silver1kg,
                 feed.silverBarRate1kg,
-                baselines.silver1kg,
-                sessionOpens.silver1kg
+                resolvedOpenSilver,
+                resolvedOpenSilver
             )
             val spotGoldDisplayDir = WidgetPriceTracker.resolveDisplayDirection(
                 directions.spotGoldCent,
                 feed.spotGoldBid,
-                baselines.spotGoldCent,
-                sessionOpens.spotGoldCent
+                resolvedOpenGoldCent,
+                resolvedOpenGoldCent
             )
             val spotSilverDisplayDir = WidgetPriceTracker.resolveDisplayDirection(
                 directions.spotSilverCent,
                 feed.spotSilverBid,
-                baselines.spotSilverCent,
-                sessionOpens.spotSilverCent
+                resolvedOpenSilverCent,
+                resolvedOpenSilverCent
             )
 
             // Card 1: GOLD 999 (10g) — Live Price + 1s Tick Delta + Market Open

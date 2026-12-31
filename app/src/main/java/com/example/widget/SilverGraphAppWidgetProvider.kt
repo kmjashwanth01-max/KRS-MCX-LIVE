@@ -98,10 +98,10 @@ class SilverGraphAppWidgetProvider : AppWidgetProvider() {
             val displayDir = WidgetPriceTracker.resolveDisplayDirection(
                 tickDir = directions.silver1kg,
                 currentPrice = price,
-                previousClosePrice = prevClose,
+                previousClosePrice = open,
                 openPrice = open
             )
-            val metrics = WidgetPriceTracker.computePriceChange(price, prevClose)
+            val metrics = WidgetPriceTracker.computePriceChange(price, open)
             val compactTime = WidgetPriceTracker.formatCompactIstTime(lastValidSyncMs)
             val statusStr = when (statusMode) {
                 MarketStatusMode.DATA_DELAYED ->
@@ -153,6 +153,8 @@ class SilverGraphAppWidgetProvider : AppWidgetProvider() {
             val mode = marketStatus.mode
             val currentSessionKey = WidgetPriceTracker.getTradingSessionDateKey()
             val baselines = WidgetPriceTracker.loadSessionBaselines(context)
+                .takeIf { it.sessionDateKey == currentSessionKey }
+                ?: MarketOpenBaselines()
             val sessionOpens = WidgetPriceTracker.loadSessionOpenPrices(context)
                 .takeIf { it.sessionDateKey == currentSessionKey }
                 ?: SessionOpenPrices()
@@ -227,7 +229,7 @@ class SilverGraphAppWidgetProvider : AppWidgetProvider() {
                 WidgetGraphBitmapRenderer.renderGraphBitmap(
                     points = history,
                     currentPrice = feed.silverBarRate1kg,
-                    prevClose = prevClose,
+                    prevClose = openPrice,
                     openPrice = openPrice,
                     direction = display.displayDirection,
                     frameBorderColor = Color.argb(135, 147, 197, 253)

@@ -82,6 +82,7 @@ class SilverAppWidgetProvider : AppWidgetProvider() {
                 "Spot Cent/Oz • Last"
             }
 
+            // Movement strictly matches the displayed session Open price (Current - Open)
             val prevCloseMcxSilver = baselines?.mcxSilver?.takeIf { it > 0.0 } ?: mcxLtp
             val prevClosePhysicalSilver = baselines?.silver1kg?.takeIf { it > 0.0 } ?: feed.silverBarRate1kg
 
@@ -90,11 +91,10 @@ class SilverAppWidgetProvider : AppWidgetProvider() {
             val openCentSilver = sessionOpens?.spotSilverCent?.takeIf { it > 0.0 }
                 ?: baselines?.spotSilverCent?.takeIf { it > 0.0 }
                 ?: feed.spotSilverBid
-            val prevCloseCentSilver = (baselines?.spotSilverCent ?: 0.0).takeIf { it > 0.0 } ?: openCentSilver
 
-            val mcxMetrics = WidgetPriceTracker.computePriceChange(mcxLtp, prevCloseMcxSilver)
-            val physicalMetrics = WidgetPriceTracker.computePriceChange(feed.silverBarRate1kg, prevClosePhysicalSilver)
-            val centMetrics = WidgetPriceTracker.computePriceChange(feed.spotSilverBid, prevCloseCentSilver)
+            val mcxMetrics = WidgetPriceTracker.computePriceChange(mcxLtp, openMcxSilver)
+            val physicalMetrics = WidgetPriceTracker.computePriceChange(feed.silverBarRate1kg, openPhysicalSilver)
+            val centMetrics = WidgetPriceTracker.computePriceChange(feed.spotSilverBid, openCentSilver)
 
             val mcxOpenStr = "Open: ₹${String.format(Locale.US, "%,.0f", openMcxSilver)}"
             val physicalOpenStr = "Open: ₹${String.format(Locale.US, "%,.0f", openPhysicalSilver)}"
@@ -161,6 +161,8 @@ class SilverAppWidgetProvider : AppWidgetProvider() {
             val physicalOpen = marketOpen && (!realResponseSeen || feed.hasPhysicalBullionQuotes)
             val currentSessionKey = WidgetPriceTracker.getTradingSessionDateKey()
             val baselines = WidgetPriceTracker.loadSessionBaselines(context)
+                .takeIf { it.sessionDateKey == currentSessionKey }
+                ?: MarketOpenBaselines()
             val sessionOpens = WidgetPriceTracker.loadSessionOpenPrices(context)
                 .takeIf { it.sessionDateKey == currentSessionKey }
                 ?: SessionOpenPrices()
@@ -210,23 +212,26 @@ class SilverAppWidgetProvider : AppWidgetProvider() {
                 MarketStatusMode.MARKET_CLOSED -> Color.parseColor("#FF8A80")
                 MarketStatusMode.DATA_DELAYED -> Color.parseColor("#FFB74D")
             }
+            val resolvedOpenMcx = sessionOpens.mcxSilver.takeIf { it > 0.0 } ?: baselines.mcxSilver
+            val resolvedOpenPhys = sessionOpens.silver1kg.takeIf { it > 0.0 } ?: baselines.silver1kg
+            val resolvedOpenCent = sessionOpens.spotSilverCent.takeIf { it > 0.0 } ?: baselines.spotSilverCent
             val mcxDisplayDir = WidgetPriceTracker.resolveDisplayDirection(
                 display.mcxDirection,
                 if (feed.mcxSilverLtp > 10000.0) feed.mcxSilverLtp else feed.mcxSilverBid,
-                baselines.mcxSilver,
-                sessionOpens.mcxSilver
+                resolvedOpenMcx,
+                resolvedOpenMcx
             )
             val physDisplayDir = WidgetPriceTracker.resolveDisplayDirection(
                 display.physicalDirection,
                 feed.silverBarRate1kg,
-                baselines.silver1kg,
-                sessionOpens.silver1kg
+                resolvedOpenPhys,
+                resolvedOpenPhys
             )
             val centDisplayDir = WidgetPriceTracker.resolveDisplayDirection(
                 display.centDirection,
                 feed.spotSilverBid,
-                baselines.spotSilverCent,
-                sessionOpens.spotSilverCent
+                resolvedOpenCent,
+                resolvedOpenCent
             )
 
             // Box 1: Silver MCX (1kg) — Live Price + 1s Tick Delta + Market Open

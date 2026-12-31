@@ -828,6 +828,29 @@ class McxRatesRepository(private val context: Context? = null) {
                     generateOrderBook(liveFeed)
                     checkPriceAlerts()
                 }
+                val ctxForMonitor = context
+                var effectiveWidgetFeed = liveFeed
+                if (ctxForMonitor != null) {
+                    runCatching {
+                        AiPriceMonitor.ensureAlwaysActive(ctxForMonitor)
+                        val monitorResult = AiPriceMonitor.verifyTick(
+                            feed = liveFeed,
+                            sessionDateKey = currentSessionKey,
+                            sessionOpens = WidgetPriceTracker.loadSessionOpenPrices(ctxForMonitor),
+                            baselines = WidgetPriceTracker.loadSessionBaselines(ctxForMonitor),
+                            dailyHighLow = activeDailyHighLow,
+                            isMarketOpen = _isMarketOpen.value,
+                            lastValidSyncMs = _lastValidSyncMs.value,
+                            context = ctxForMonitor
+                        )
+                        if (monitorResult.didAutoFix && monitorResult.healedFeed != liveFeed) {
+                            effectiveWidgetFeed = monitorResult.healedFeed
+                            lastValidFeed = monitorResult.healedFeed
+                            _activeVijayFeed.value = monitorResult.healedFeed
+                            updateContractsFromFeed(monitorResult.healedFeed, isInitial = false)
+                        }
+                    }
+                }
                 val nowWidgetMs = System.currentTimeMillis()
                 val widgetMinIntervalMs = if (com.example.KrsApplication.isAppInForeground && !feedChanged && !metaChanged) 10_000L else 950L
                 val ctx = context
@@ -837,10 +860,10 @@ class McxRatesRepository(private val context: Context? = null) {
                 ) {
                     val widgetSynced = rawFeed != null || (hasReceivedRealApiResponse && !isLastFetchFailed)
                     val dirs = WidgetPriceTracker.getCachedDirections(ctx)
-                    runCatching { BullionAppWidgetProvider.updateAllWidgetsWithDirections(ctx, liveFeed, dirs, widgetSynced) }
-                    runCatching { SilverAppWidgetProvider.updateAllWidgetsWithDirections(ctx, liveFeed, dirs, widgetSynced) }
-                    runCatching { GoldGraphAppWidgetProvider.updateAllWidgetsWithDirections(ctx, liveFeed, dirs, widgetSynced) }
-                    runCatching { SilverGraphAppWidgetProvider.updateAllWidgetsWithDirections(ctx, liveFeed, dirs, widgetSynced) }
+                    runCatching { BullionAppWidgetProvider.updateAllWidgetsWithDirections(ctx, effectiveWidgetFeed, dirs, widgetSynced) }
+                    runCatching { SilverAppWidgetProvider.updateAllWidgetsWithDirections(ctx, effectiveWidgetFeed, dirs, widgetSynced) }
+                    runCatching { GoldGraphAppWidgetProvider.updateAllWidgetsWithDirections(ctx, effectiveWidgetFeed, dirs, widgetSynced) }
+                    runCatching { SilverGraphAppWidgetProvider.updateAllWidgetsWithDirections(ctx, effectiveWidgetFeed, dirs, widgetSynced) }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -921,7 +944,8 @@ class McxRatesRepository(private val context: Context? = null) {
                     sessionDateKey = currentSessionKey
                 )
             } else {
-                loaded
+                loaded.takeIf { it.sessionDateKey == currentSessionKey }
+                    ?: com.example.widget.MarketOpenBaselines()
             }
         } else {
             com.example.widget.MarketOpenBaselines()
